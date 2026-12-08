@@ -1,10 +1,17 @@
-import "@fontsource-variable/instrument-sans";
+import "@fontsource-variable/manrope";
 import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/500.css";
 import "antd/dist/reset.css";
 import "@/styles/global.css";
 import "@/styles/pages.css";
 import "@/styles/chat.css";
+import "@/features/approvals/approvals.css";
+import "@/features/incidents/incidents.css";
+import "@/features/inspections/inspections.css";
+import "@/features/knowledge/knowledge.css";
+import "@/features/settings/settings.css";
+import "@/features/targets/targets.css";
+import "@/styles/refine.css";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ConfigProvider } from "antd";

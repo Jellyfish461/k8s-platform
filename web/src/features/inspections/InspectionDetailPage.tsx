@@ -32,7 +32,6 @@ import {
   inspectionStatusMeta,
   statusLabel,
 } from "./status";
-import "./inspections.css";
 
 function CheckRow({ check }: { check: InspectionCheck }) {
   const meta = inspectionStatusMeta[check.status];
@@ -149,7 +148,7 @@ export function InspectionDetailPage() {
       <PageHead
         kicker={`INSPECTION / ${report.id}`}
         title={report.target_name}
-        description={report.summary}
+        description={`${report.summary} 巡检按计划检查中间件关键指标；越阈值的检查项会合成巡检发现信号，并按收敛规则归入故障。处置仍需经护栏与审批。`}
         actions={
           <>
             <Button
@@ -237,9 +236,6 @@ export function InspectionDetailPage() {
           </span>
           <div>
             <strong>本次巡检发现需要关注的检查项。</strong>
-            <p>
-              越阈值的检查项已合成为巡检发现信号，并按收敛规则归入故障；处置仍需经护栏与审批。
-            </p>
           </div>
         </div>
       ) : null}

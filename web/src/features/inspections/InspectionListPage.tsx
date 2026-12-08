@@ -22,7 +22,6 @@ import { StatStrip } from "@/components/StatStrip";
 import { formatDuration } from "@/lib/format";
 
 import { InspectionPill, inspectionStatusMeta, statusRank } from "./status";
-import "./inspections.css";
 
 function checkDistribution(report: InspectionReport) {
   const counts = { ok: 0, warn: 0, crit: 0 };

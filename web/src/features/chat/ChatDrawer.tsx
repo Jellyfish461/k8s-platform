@@ -24,6 +24,7 @@ import remarkGfm from "remark-gfm";
 import { api } from "@/api/endpoints";
 import type { Message, PageContext } from "@/api/types";
 import { hasRole, useAuth } from "@/auth/AuthProvider";
+import { HelpHint } from "@/components/Primitives";
 import { ToolCallCard, toolCallToCard } from "@/components/ToolCallCard";
 import { relativeTime } from "@/components/Primitives";
 import { useChatUi, type ChatPageContext } from "@/features/chat/ChatContext";
@@ -321,8 +322,10 @@ export function ChatDrawer() {
           </span>
           <span className="chat-drawer-copy">
             <strong>Agent 会话</strong>
-            <small>只读工具优先 · 写入一律经护栏与审批</small>
           </span>
+          <HelpHint title="Agent 会话">
+            优先调用只读工具读取故障与信号；任何写入都会变成待审批操作，不会直接执行。
+          </HelpHint>
           <span className="status-pill" data-tone="info">
             pi runtime
           </span>

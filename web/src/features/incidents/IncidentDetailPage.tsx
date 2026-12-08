@@ -51,6 +51,7 @@ import {
   ConfidenceBar,
   EmptyState,
   ErrorState,
+  HelpHint,
   IncidentStatusPill,
   LoadingState,
   Section,
@@ -66,8 +67,6 @@ import { ToolCallCard } from "@/components/ToolCallCard";
 import { useChatUi } from "@/features/chat/ChatContext";
 import { useAgentRun } from "@/features/chat/useAgentRun";
 import { formatDuration, formatNumber } from "@/lib/format";
-
-import "./incidents.css";
 
 type Remediation = Diagnosis["remediation"][number];
 type OperationTool =
@@ -254,6 +253,8 @@ function SignalsSection({ signals }: { signals: Signal[] }) {
         </>
       }
       aside={`${signals.length} 条 · ${suppressed} 条抑制`}
+      helpTitle="信号"
+      help="告警、事件与巡检发现会按故障归并；重复信号只保留一处并累计次数，被上游根因抑制的信号会保留但弱化显示。"
       className="signals-section"
     >
       {signals.length ? (
@@ -551,6 +552,8 @@ function TimelineSection({ detail }: { detail: IncidentDetail }) {
     <Section
       title="时间线"
       aside={`${entries.length} 个事件`}
+      helpTitle="时间线"
+      help="按时间汇总信号、诊断、操作、审批与关闭记录，用来还原故障从发现到处置的完整过程。"
       className="timeline-section"
     >
       {entries.length ? (
@@ -604,6 +607,8 @@ function OperationsSection({
     <Section
       title="相关操作"
       aside={`${operations.length} 条`}
+      helpTitle="相关操作"
+      help="与当前故障关联的只读工具与写入操作。写入操作会经历审批、执行与结果回写，审批不可绕过护栏。"
       className="operations-section"
     >
       {operations.length ? (
@@ -750,6 +755,8 @@ function LogsSection({ incidentId }: { incidentId: string }) {
           />
         </div>
       }
+      helpTitle="相关日志"
+      help="按 Pod 与时间窗查询 Loki 日志，用于核对崩溃、重启或异常退出前的最后输出。"
       className="logs-section"
     >
       {logsQuery.isLoading ? (
@@ -831,6 +838,8 @@ function MetricsSection({ incidentId }: { incidentId: string }) {
           />
         </div>
       }
+      helpTitle="关键指标"
+      help="展示与故障最相关的 Prometheus 指标。时间窗切换只影响当前面板，不改变诊断结论。"
       className="metrics-section"
     >
       {metricsQuery.isLoading ? (
@@ -1205,6 +1214,8 @@ function RunPanel({
           <span className="run-mode-chip">diagnose · 只读工具</span>
         </>
       }
+      helpTitle="Agent 运行"
+      help="一键诊断只允许只读工具。运行中的文本与工具卡片实时出现，结果会写回为 Agent 诊断；写入建议仍需另走审批。"
       aside={
         <div className="run-head-actions">
           <span className="run-status" data-phase={run.phase}>
@@ -1454,6 +1465,10 @@ export function IncidentDetailPage() {
                 onClick={() => void detailQuery.refetch()}
               />
             </Tooltip>
+            <HelpHint title="故障详情">
+              同时查看信号、规则诊断与 Agent 诊断。一键诊断只运行只读工具；
+              处置提议必须发起为操作并经人工审批。
+            </HelpHint>
           </div>
         </div>
 
@@ -1537,7 +1552,9 @@ export function IncidentDetailPage() {
           <div className="diagnosis-column-head">
             <span className="diagnosis-column-kicker">BASELINE</span>
             <strong>规则诊断</strong>
-            <span>零命中也会产出“原因未知 + 通用步骤”兜底。</span>
+            <HelpHint title="规则诊断">
+              规则随故障创建与信号变化自动求值；零命中也会产出“原因未知 + 通用步骤”兜底。
+            </HelpHint>
           </div>
           <DiagnosisCard
             diagnosis={diagnoses.rules}
@@ -1552,7 +1569,9 @@ export function IncidentDetailPage() {
           <div className="diagnosis-column-head">
             <span className="diagnosis-column-kicker">PI AGENT</span>
             <strong>Agent 诊断</strong>
-            <span>只读工具排查，Write 工具在 diagnose 模式不可见。</span>
+            <HelpHint title="Agent 诊断">
+              只读工具排查；diagnose 模式下写入工具不可见，结果会与规则诊断并列写回故障。
+            </HelpHint>
           </div>
           <DiagnosisCard
             diagnosis={diagnoses.agent}
@@ -1585,9 +1604,6 @@ export function IncidentDetailPage() {
       </div>
 
       <div className="detail-foot">
-        <span>
-          <SafetyCertificateOutlined /> 所有写入工具经审批与护栏；诊断运行只读。
-        </span>
         <span className="mono">incident {incident.id}</span>
       </div>
 

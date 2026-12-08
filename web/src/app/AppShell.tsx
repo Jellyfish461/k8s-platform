@@ -23,7 +23,6 @@ import {
 import { api } from "@/api/endpoints";
 import { useMockSettings } from "@/api/mock/MockProvider";
 import { MockControls } from "@/components/MockControls";
-import { MockRibbon } from "@/components/Primitives";
 import { hasRole, useAuth } from "@/auth/AuthProvider";
 import { useChatUi } from "@/features/chat/ChatContext";
 import type { Role } from "@/api/types";
@@ -93,6 +92,8 @@ export function AppShell() {
   const [mockOpen, setMockOpen] = useState(false);
   const [query, setQuery] = useState("");
   const meta = pageMeta(location.pathname);
+  const isDetailPage =
+    location.pathname.split("/").filter(Boolean).length > 1;
 
   useEffect(() => {
     const parts = location.pathname.split("/").filter(Boolean);
@@ -232,8 +233,12 @@ export function AppShell() {
       <div className="workspace">
         <header className="topbar">
           <div className="topbar-context">
-            <span className="topbar-title">{meta.title}</span>
-            <span className="topbar-slash">/</span>
+            {isDetailPage ? (
+              <>
+                <span className="topbar-title">{meta.title}</span>
+                <span className="topbar-slash">/</span>
+              </>
+            ) : null}
             <span className="topbar-sub">{meta.sub}</span>
           </div>
           <div className="topbar-spacer" />
@@ -241,12 +246,11 @@ export function AppShell() {
             className="global-search"
             allowClear
             prefix={<SearchOutlined />}
-            placeholder="搜索故障编号、工作负载…"
+            placeholder="搜索故障或工作负载"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onPressEnter={submitSearch}
           />
-          {allMocked ? <MockRibbon>OpenAPI mock</MockRibbon> : null}
           <Tooltip title="Mock 与演示状态">
             <button
               className="topbar-button"
@@ -255,6 +259,7 @@ export function AppShell() {
             >
               <ExperimentOutlined />
               <span>演示控制</span>
+              {allMocked ? <span className="topbar-live-dot" /> : null}
             </button>
           </Tooltip>
           <button

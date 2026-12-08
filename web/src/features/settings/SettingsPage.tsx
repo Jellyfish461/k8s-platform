@@ -32,6 +32,7 @@ import type { Setting } from "@/api/types";
 import {
   EmptyState,
   ErrorState,
+  HelpHint,
   LoadingState,
   PageHead,
   StatusPill,
@@ -39,8 +40,6 @@ import {
   relativeTime,
 } from "@/components/Primitives";
 import { hasRole, useAuth } from "@/auth/AuthProvider";
-
-import "./settings.css";
 
 type WhitelistEntry = Setting["whitelist"][number];
 
@@ -224,7 +223,7 @@ export function SettingsPage() {
     <div className="settings-page">
       <PageHead
         kicker="SETTINGS / GUARDRAILS"
-        title="自动执行与白名单"
+        title="设置"
         description="默认关闭。开启后，只有工具与参数都匹配白名单的写入才可能跳过人工审批；受保护命名空间与护栏永远优先。"
         actions={
           <>
@@ -270,18 +269,20 @@ export function SettingsPage() {
                     低风险白名单自动执行
                     {dirty ? <span className="settings-dirty">未保存</span> : null}
                   </div>
-                  <p>
+                </div>
+                <div className="settings-auto-actions">
+                  <HelpHint title="自动执行">
                     仅对匹配工具与参数模式的操作生效。自动执行仍会记录为操作并标记
                     <code>auto</code>，不会跳过执行前护栏校验。
-                  </p>
+                  </HelpHint>
+                  <Switch
+                    checked={enabled}
+                    onChange={(value) => {
+                      setEnabled(value);
+                      setSaveError(null);
+                    }}
+                  />
                 </div>
-                <Switch
-                  checked={enabled}
-                  onChange={(value) => {
-                    setEnabled(value);
-                    setSaveError(null);
-                  }}
-                />
               </div>
 
               <div className="settings-auto-state" data-enabled={enabled}>
@@ -311,17 +312,20 @@ export function SettingsPage() {
                     白名单
                     <span className="settings-count">{whitelist.length}</span>
                   </div>
-                  <div className="settings-section-copy">
-                    参数模式留空表示该工具全部参数。建议限定 namespace 与 workload。
-                  </div>
                 </div>
-                <Button
-                  type="primary"
-                  icon={<PlusOutlined />}
-                  onClick={openCreate}
-                >
-                  新增白名单
-                </Button>
+                <div className="settings-section-head-actions">
+                  <HelpHint title="白名单">
+                    参数模式留空表示该工具全部参数。建议限定 namespace 与 workload；
+                    白名单只决定是否需要审批，不改变护栏。
+                  </HelpHint>
+                  <Button
+                    type="primary"
+                    icon={<PlusOutlined />}
+                    onClick={openCreate}
+                  >
+                    新增白名单
+                  </Button>
+                </div>
               </div>
 
               {whitelist.length === 0 ? (
@@ -471,11 +475,11 @@ export function SettingsPage() {
               <div className="settings-rail-head">
                 <LockOutlined />
                 <span>护栏 · 不可配置</span>
+                <HelpHint title="护栏">
+                  护栏在工具层实现，先于审批与白名单。开启自动执行或批准操作，都不能
+                  绕过受保护命名空间。
+                </HelpHint>
               </div>
-              <p className="settings-rail-copy">
-                护栏在工具层实现，先于审批与白名单。开启自动执行或批准操作，都不能
-                绕过受保护命名空间。
-              </p>
               <div className="protected-list">
                 <div className="protected-ns">
                   <LockOutlined />
@@ -494,19 +498,20 @@ export function SettingsPage() {
               <div className="settings-rail-head">
                 <SafetyCertificateOutlined />
                 <span>审批策略</span>
+                <HelpHint title="审批策略">
+                  写入默认进入人工审批；审批者不能批准自己发起的操作；白名单命中的
+                  低风险模式才可能自动执行，并仍保留完整操作记录。
+                </HelpHint>
               </div>
               <ul className="settings-policy-list">
                 <li>
                   <strong>审批者 ≠ 发起者</strong>
-                  <span>自己发起的操作不能自己批准。</span>
                 </li>
                 <li>
                   <strong>写入默认待审批</strong>
-                  <span>只有白名单命中的低风险模式才可能自动执行。</span>
                 </li>
                 <li>
                   <strong>自动执行仍留痕</strong>
-                  <span>操作记录标记 auto，可追溯发起者与结果。</span>
                 </li>
               </ul>
             </section>

@@ -1,33 +1,38 @@
 :root {
   font-family:
-    "Instrument Sans Variable", "Instrument Sans", "PingFang SC",
+    "Manrope Variable", Manrope, "Microsoft YaHei UI", "PingFang SC",
     "Microsoft YaHei", sans-serif;
-  color: #17211e;
-  background: #eff0ea;
+  color: #18211d;
+  background: #f3f5f1;
+  font-weight: 500;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  --ink: #17211e;
-  --ink-soft: #53605a;
-  --ink-faint: #7e8983;
-  --paper: #eff0ea;
-  --surface: #fbfbf6;
-  --surface-muted: #f3f4ee;
-  --line: #cfd4c9;
-  --line-soft: #e1e4dc;
-  --teal: #0d5c58;
-  --teal-dark: #123c38;
-  --teal-pale: #e3eeea;
-  --critical: #b54136;
-  --critical-pale: #f6e4e0;
-  --warning: #b67625;
-  --warning-pale: #f7ead8;
-  --ok: #2c7354;
-  --ok-pale: #e2efe7;
-  --info: #2f6488;
-  --info-pale: #e4edf3;
-  --nav: #14211e;
-  --nav-soft: #1c2d28;
+  --ink: #18211d;
+  --ink-soft: #58645d;
+  --ink-faint: #849089;
+  --paper: #f3f5f1;
+  --surface: #ffffff;
+  --surface-muted: #f7f8f4;
+  --line: #e2e7df;
+  --line-soft: #edf0ea;
+  --teal: #0d5b55;
+  --teal-dark: #084641;
+  --teal-pale: #e8f2ef;
+  --critical: #b4483c;
+  --critical-pale: #fbecea;
+  --warning: #b07a33;
+  --warning-pale: #fbf2e4;
+  --ok: #2e7253;
+  --ok-pale: #e9f3ed;
+  --info: #356b8e;
+  --info-pale: #eaf1f6;
+  --nav: #14231f;
+  --nav-soft: #1c2f29;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --shadow-pop: 0 24px 70px rgba(18, 33, 29, 0.14);
   --mono: "IBM Plex Mono", "SFMono-Regular", Consolas, monospace;
 }
 
@@ -45,9 +50,12 @@ body,
 body {
   min-width: 320px;
   background:
-    radial-gradient(circle at 1px 1px, rgba(23, 33, 30, 0.045) 1px, transparent 0)
-      0 0 / 22px 22px,
+    radial-gradient(circle at 88% -8%, rgba(13, 91, 85, 0.075), transparent 34%),
     var(--paper);
+  font-size: 14.5px;
+  font-weight: 500;
+  line-height: 1.55;
+  letter-spacing: -0.012em;
 }
 
 button,

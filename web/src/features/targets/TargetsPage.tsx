@@ -39,6 +39,7 @@ import { hasRole, useAuth } from "@/auth/AuthProvider";
 import {
   EmptyState,
   ErrorState,
+  HelpHint,
   LoadingState,
   PageHead,
   StatusPill,
@@ -50,8 +51,6 @@ import { JsonBlock } from "@/components/JsonBlock";
 import { StatStrip } from "@/components/StatStrip";
 import { useChatUi } from "@/features/chat/ChatContext";
 import { formatDuration } from "@/lib/format";
-
-import "./targets.css";
 
 type TargetKind = Target["kind"];
 type MiddlewareType = NonNullable<Target["type"]>;
@@ -487,7 +486,13 @@ export function TargetsPage() {
                 <span className="target-group-kicker">CLUSTER</span>
                 <h2>业务集群</h2>
               </div>
-              <span className="mono-meta">{clusters.length} 个目标</span>
+              <div className="target-group-tools">
+                <span className="mono-meta">{clusters.length} 个目标</span>
+                <HelpHint title="业务集群">
+                  用于只读 K8s 资源与一键诊断。平台只保存 kubeconfig 路径引用，
+                  不复制集群凭据。
+                </HelpHint>
+              </div>
             </div>
             <div className="target-grid target-grid--cluster">
               {clusters.map(renderCard)}
@@ -500,7 +505,13 @@ export function TargetsPage() {
                 <span className="target-group-kicker">MIDDLEWARE</span>
                 <h2>中间件目标</h2>
               </div>
-              <span className="mono-meta">{middlewares.length} 个目标</span>
+              <div className="target-group-tools">
+                <span className="mono-meta">{middlewares.length} 个目标</span>
+                <HelpHint title="中间件目标">
+                  只记录地址与 Secret 引用；测试连接或采集时再从业务集群现取凭据，
+                  平台数据库不保存密码。
+                </HelpHint>
+              </div>
             </div>
             <div className="target-grid">{middlewares.map(renderCard)}</div>
           </section>

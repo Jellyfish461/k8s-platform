@@ -26,6 +26,7 @@ import { JsonBlock } from "@/components/JsonBlock";
 import {
   EmptyState,
   ErrorState,
+  HelpHint,
   LoadingState,
   PageHead,
   StatusPill,
@@ -35,8 +36,6 @@ import {
 } from "@/components/Primitives";
 import { StatStrip } from "@/components/StatStrip";
 import { formatDuration } from "@/lib/format";
-
-import "./approvals.css";
 
 type OperationStatus = Operation["status"];
 type DecisionAction = "approve" | "reject";
@@ -248,15 +247,9 @@ export function ApprovalQueuePage() {
         title="审批队列"
         description="所有写入操作在这里停下，等待一个人做决定。审批者不能审批自己发起的高危操作；受保护命名空间的写入由工具层硬拒绝，审批无法绕过。"
         actions={
-          <>
-            <StatusPill tone="info">
-              <SafetyCertificateOutlined />
-              审批者 ≠ 发起者
-            </StatusPill>
-            <Button icon={<ReloadOutlined />} onClick={refreshAll}>
-              刷新
-            </Button>
-          </>
+          <Button icon={<ReloadOutlined />} onClick={refreshAll}>
+            刷新
+          </Button>
         }
       />
 
@@ -314,7 +307,12 @@ export function ApprovalQueuePage() {
                 待审批
                 <span className="approval-count">{pending.length}</span>
               </div>
-              <span className="mono-meta">按等待时长</span>
+              <div className="split-pane-tools">
+                <span className="mono-meta">按等待时长</span>
+                <HelpHint title="待审批">
+                  所有写入操作先在这里停下。队列按等待时长排序，等待越久越靠前。
+                </HelpHint>
+              </div>
             </div>
 
             <div className="approval-list">
@@ -542,13 +540,15 @@ function OperationDetail({
               </span>
             </div>
           </div>
-          <StatusPill tone={meta.tone}>{meta.label}</StatusPill>
+          <div className="approval-detail-actions">
+            <StatusPill tone={meta.tone}>{meta.label}</StatusPill>
+            <HelpHint title="操作详情">
+              {pending
+                ? "这是一条等待人工决定的写入操作。请在批准前核对参数、目标与发起者。"
+                : "这条操作已经完成决策，下面保留完整的参数、审批与执行结果。"}
+            </HelpHint>
+          </div>
         </div>
-        <p className="approval-detail-copy">
-          {pending
-            ? "这是一条等待人工决定的写入操作。请在批准前核对参数、目标与发起者。"
-            : "这条操作已经完成决策，下面保留完整的参数、审批与执行结果。"}
-        </p>
       </header>
 
       <div className="approval-facts">

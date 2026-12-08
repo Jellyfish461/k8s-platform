@@ -19,7 +19,7 @@ import {
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import dayjs, { type Dayjs } from "dayjs";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import { api } from "@/api/endpoints";
@@ -38,8 +38,6 @@ import {
 import { StatStrip } from "@/components/StatStrip";
 import { useChatUi } from "@/features/chat/ChatContext";
 import { formatNumber } from "@/lib/format";
-
-import "./incidents.css";
 
 type IncidentStatus = Incident["status"];
 type Severity = Incident["severity"];
@@ -277,6 +275,20 @@ export function IncidentListPage() {
   const counts = query.data?.counts;
   const items = query.data?.items ?? [];
   const filterCount = activeFilterCount(filters);
+  const [advancedOpen, setAdvancedOpen] = useState(() =>
+    Boolean(
+      filters.namespace.length ||
+        filters.workload.length ||
+        filters.node.length ||
+        filters.targetId ||
+        filters.signalKind.length ||
+        filters.source.length ||
+        filters.rootCauseTag.length ||
+        filters.from ||
+        filters.to ||
+        filters.sort !== "opened_at_desc",
+    ),
+  );
 
   const columns: ColumnsType<Incident> = [
     {
@@ -486,117 +498,131 @@ export function IncidentListPage() {
               style={{ minWidth: 154 }}
             />
           </div>
-          <div className="filter-field">
-            <span className="filter-label">排序</span>
-            <Select
-              options={sortOptions}
-              value={filters.sort}
-              onChange={(value) => update({ sort: value })}
-              style={{ minWidth: 124 }}
-            />
-          </div>
-          <div className="filter-field filter-time">
-            <span className="filter-label">开启时间</span>
-            <DatePicker.RangePicker
-              allowEmpty={[true, true]}
-              value={
-                filters.from || filters.to
-                  ? [
-                      filters.from ? dayjs(filters.from) : null,
-                      filters.to ? dayjs(filters.to) : null,
-                    ]
-                  : null
-              }
-              onChange={(dates) => {
-                const [start, end] = (dates ?? [null, null]) as [
-                  Dayjs | null,
-                  Dayjs | null,
-                ];
-                update({
-                  from: start?.startOf("day").toISOString(),
-                  to: end?.endOf("day").toISOString(),
-                });
-              }}
-            />
-          </div>
+          <button
+            type="button"
+            className={`filter-more-button${advancedOpen ? " is-open" : ""}`}
+            aria-expanded={advancedOpen}
+            onClick={() => setAdvancedOpen((value) => !value)}
+          >
+            <FilterOutlined />
+            更多筛选
+            {filterCount ? (
+              <span className="filter-more-count">{filterCount}</span>
+            ) : null}
+          </button>
         </div>
 
-        <div className="filter-row filter-row--secondary">
-          <span className="filter-secondary-label">
-            <FilterOutlined />
-            收敛维度
-          </span>
-          <Select
-            mode="multiple"
-            allowClear
-            placeholder="命名空间"
-            options={facets.namespaces.map((value) => ({
-              label: value,
-              value,
-            }))}
-            value={filters.namespace}
-            onChange={(value) => update({ namespace: value })}
-            className="filter-compact"
-          />
-          <Select
-            mode="multiple"
-            allowClear
-            placeholder="工作负载"
-            options={facets.workloads.map((value) => ({
-              label: value,
-              value,
-            }))}
-            value={filters.workload}
-            onChange={(value) => update({ workload: value })}
-            className="filter-compact"
-          />
-          <Select
-            mode="multiple"
-            allowClear
-            placeholder="节点"
-            options={facets.nodes.map((value) => ({ label: value, value }))}
-            value={filters.node}
-            onChange={(value) => update({ node: value })}
-            className="filter-compact"
-          />
-          <Select
-            allowClear
-            placeholder="目标"
-            options={facets.targets.map((target) => ({
-              label: target.name,
-              value: target.id,
-            }))}
-            value={filters.targetId || undefined}
-            onChange={(value) => update({ targetId: value ?? "" })}
-            className="filter-compact"
-          />
-          <Select
-            mode="multiple"
-            allowClear
-            placeholder="信号类型"
-            options={signalKindOptions}
-            value={filters.signalKind}
-            onChange={(value) => update({ signalKind: value })}
-            className="filter-compact"
-          />
-          <Select
-            mode="multiple"
-            allowClear
-            placeholder="来源"
-            options={sourceOptions}
-            value={filters.source}
-            onChange={(value) => update({ source: value })}
-            className="filter-compact"
-          />
-          <Select
-            mode="multiple"
-            allowClear
-            placeholder="根因标签"
-            options={facets.tags.map((value) => ({ label: value, value }))}
-            value={filters.rootCauseTag}
-            onChange={(value) => update({ rootCauseTag: value })}
-            className="filter-compact filter-compact--wide"
-          />
+        <div
+          className={`filter-advanced-wrap${advancedOpen ? " is-open" : ""}`}
+        >
+          <div>
+            <div className="filter-advanced">
+              <div className="filter-field">
+                <span className="filter-label">排序</span>
+                <Select
+                  options={sortOptions}
+                  value={filters.sort}
+                  onChange={(value) => update({ sort: value })}
+                  style={{ minWidth: 124 }}
+                />
+              </div>
+              <div className="filter-field filter-time">
+                <span className="filter-label">开启时间</span>
+                <DatePicker.RangePicker
+                  allowEmpty={[true, true]}
+                  value={
+                    filters.from || filters.to
+                      ? [
+                          filters.from ? dayjs(filters.from) : null,
+                          filters.to ? dayjs(filters.to) : null,
+                        ]
+                      : null
+                  }
+                  onChange={(dates) => {
+                    const [start, end] = (dates ?? [null, null]) as [
+                      Dayjs | null,
+                      Dayjs | null,
+                    ];
+                    update({
+                      from: start?.startOf("day").toISOString(),
+                      to: end?.endOf("day").toISOString(),
+                    });
+                  }}
+                />
+              </div>
+              <Select
+                mode="multiple"
+                allowClear
+                placeholder="命名空间"
+                options={facets.namespaces.map((value) => ({
+                  label: value,
+                  value,
+                }))}
+                value={filters.namespace}
+                onChange={(value) => update({ namespace: value })}
+                className="filter-compact"
+              />
+              <Select
+                mode="multiple"
+                allowClear
+                placeholder="工作负载"
+                options={facets.workloads.map((value) => ({
+                  label: value,
+                  value,
+                }))}
+                value={filters.workload}
+                onChange={(value) => update({ workload: value })}
+                className="filter-compact"
+              />
+              <Select
+                mode="multiple"
+                allowClear
+                placeholder="节点"
+                options={facets.nodes.map((value) => ({ label: value, value }))}
+                value={filters.node}
+                onChange={(value) => update({ node: value })}
+                className="filter-compact"
+              />
+              <Select
+                allowClear
+                placeholder="目标"
+                options={facets.targets.map((target) => ({
+                  label: target.name,
+                  value: target.id,
+                }))}
+                value={filters.targetId || undefined}
+                onChange={(value) => update({ targetId: value ?? "" })}
+                className="filter-compact"
+              />
+              <Select
+                mode="multiple"
+                allowClear
+                placeholder="信号类型"
+                options={signalKindOptions}
+                value={filters.signalKind}
+                onChange={(value) => update({ signalKind: value })}
+                className="filter-compact"
+              />
+              <Select
+                mode="multiple"
+                allowClear
+                placeholder="来源"
+                options={sourceOptions}
+                value={filters.source}
+                onChange={(value) => update({ source: value })}
+                className="filter-compact"
+              />
+              <Select
+                mode="multiple"
+                allowClear
+                placeholder="根因标签"
+                options={facets.tags.map((value) => ({ label: value, value }))}
+                value={filters.rootCauseTag}
+                onChange={(value) => update({ rootCauseTag: value })}
+                className="filter-compact filter-compact--wide"
+              />
+            </div>
+          </div>
         </div>
 
         <div className="filter-summary">
@@ -611,11 +637,8 @@ export function IncidentListPage() {
                 <CloseCircleOutlined /> 清空
               </button>
             </>
-          ) : (
-            <span className="quiet">按时间窗、状态与收敛维度切分问题</span>
-          )}
+          ) : null}
           <span className="filter-summary-spacer" />
-          <span className="mono-meta">点击行查看信号与诊断</span>
         </div>
       </div>
 
@@ -682,10 +705,6 @@ export function IncidentListPage() {
           <span className="dot dot--live" /> 信号持续收敛中
         </span>
         <span className="mono">自动刷新间隔 30s</span>
-        <span className="incident-foot-spacer" />
-        <span className="quiet">
-          严重级别 = 故障内信号最高级；重复告警只保留一行并累计次数。
-        </span>
       </div>
     </div>
   );

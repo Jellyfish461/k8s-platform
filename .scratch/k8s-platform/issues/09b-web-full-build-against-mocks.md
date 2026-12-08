@@ -29,3 +29,4 @@
 - 2026-12-08 22:18 +08:00: done。故障列表/详情、审批、设置、巡检列表/详情、知识库、目标管理、全局聊天全部完成；三角色可见性与保护路由通过浏览器冒烟；mock 覆盖 OpenAPI 44 operations、每接口开关与 SSE 五态工具卡片。`pnpm typecheck`、`pnpm test`（7 条）、`pnpm build` 通过；浏览器冒烟 9/9 通过（登录跳转、故障详情、一键诊断、聊天流式、中止、viewer 重定向、mock error/empty）。
 - 修复：中止按钮此前在 `starting` 阶段已显示但 `run.id` 尚未返回，点击会被静默忽略；现在仅在拿到运行 ID 后显示，并让中止状态保留到持久消息出现。
 - 截图：`docs/assets/demo-web/` 共 10 张（login / incidents / incident-detail / chat / approvals / settings / inspections / inspection-detail / knowledge / targets）。录屏按用户 2026-12-08 指示改为现场验收，不提交视频。
+- 2026-12-08 22:55 +08:00: 视觉简约化改版。Manrope 可变字体与更重字重、增加留白和圆角；页面/区块说明统一收进右上角 `?` 点击弹层并带展开动效；故障高级筛选折叠、统计说明改为 Tooltip；巡检详情去掉常驻解释横幅。10 张演示截图已刷新。质量门禁：`pnpm typecheck` / `pnpm test`（7 条）/ `pnpm build`、`go test ./...`、OpenAPI 44 operations 同步检查、浏览器冒烟 9/9 通过；720px 无页面级横向溢出。

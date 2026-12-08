@@ -4,7 +4,7 @@ import {
   InboxOutlined,
   ReloadOutlined,
 } from "@ant-design/icons";
-import { Button } from "antd";
+import { Button, Popover } from "antd";
 import dayjs from "dayjs";
 import relativeTimePlugin from "dayjs/plugin/relativeTime";
 import "dayjs/locale/zh-cn";
@@ -16,6 +16,39 @@ dayjs.extend(relativeTimePlugin);
 dayjs.locale("zh-cn");
 
 export type Tone = "critical" | "warning" | "ok" | "info" | "neutral" | "ink";
+
+export function HelpHint({
+  title,
+  children,
+  label,
+}: {
+  title: string;
+  children: ReactNode;
+  label?: string;
+}) {
+  return (
+    <Popover
+      trigger="click"
+      placement="bottomRight"
+      arrow={false}
+      overlayClassName="help-popover-layer"
+      content={
+        <div className="help-popover" role="note">
+          <div className="help-popover-title">{title}</div>
+          <div className="help-popover-body">{children}</div>
+        </div>
+      }
+    >
+      <button
+        type="button"
+        className="help-hint"
+        aria-label={`查看${label ?? title}说明`}
+      >
+        ?
+      </button>
+    </Popover>
+  );
+}
 
 export function StatusPill({
   tone = "neutral",
@@ -76,12 +109,20 @@ export function PageHead({
 }) {
   return (
     <header className="page-head">
-      <div>
-        <div className="page-kicker">{kicker}</div>
+      <div className="page-head-main">
+        <span className="page-kicker" aria-hidden>
+          {kicker}
+        </span>
         <h1 className="page-title">{title}</h1>
-        {description ? <p className="page-description">{description}</p> : null}
       </div>
-      {actions ? <div className="page-actions">{actions}</div> : null}
+      <div className="page-head-side">
+        {actions ? <div className="page-actions">{actions}</div> : null}
+        {description ? (
+          <HelpHint title={title} label={title}>
+            {description}
+          </HelpHint>
+        ) : null}
+      </div>
     </header>
   );
 }
@@ -89,11 +130,15 @@ export function PageHead({
 export function Section({
   title,
   aside,
+  help,
+  helpTitle,
   children,
   className = "",
 }: {
   title: ReactNode;
   aside?: ReactNode;
+  help?: ReactNode;
+  helpTitle?: string;
   children: ReactNode;
   className?: string;
 }) {
@@ -101,7 +146,14 @@ export function Section({
     <section className={`surface ${className}`}>
       <div className="section-head">
         <div className="section-title">{title}</div>
-        {aside ? <div className="section-aside">{aside}</div> : null}
+        {aside || help ? (
+          <div className="section-head-side">
+            {aside ? <div className="section-aside">{aside}</div> : null}
+            {help ? (
+              <HelpHint title={helpTitle ?? "说明"}>{help}</HelpHint>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       {children}
     </section>

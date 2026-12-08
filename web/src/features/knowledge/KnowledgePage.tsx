@@ -41,8 +41,6 @@ import {
 import { StatStrip } from "@/components/StatStrip";
 import { useChatUi } from "@/features/chat/ChatContext";
 
-import "./knowledge.css";
-
 type KnowledgeType = KnowledgeEntry["type"];
 type KnowledgeStatus = KnowledgeEntry["status"];
 type MiddlewareType = NonNullable<KnowledgeEntry["middleware_type"]>;
