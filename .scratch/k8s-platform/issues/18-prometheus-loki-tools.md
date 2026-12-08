@@ -1,0 +1,14 @@
+# 18: Prometheus / Loki 查询工具与日志面板
+
+**What to build:** 可观测查询门面（不落盘、实时查）：目标（cluster）配置中含 Prometheus 与 Loki 地址；`mcp-server` 提供 `query_metrics`（PromQL、start/end/step）与 `query_logs`（LogQL、namespace / pod / 时间范围、条数上限）两个只读工具，带超时与结果截断；platform 提供按故障作用域的代理接口（故障内 workload × 故障时间窗）；故障详情页新增“相关日志”与“关键指标”两个面板（默认时间窗为故障打开前后 30 分钟，可调）。
+
+**Blocked by:** 10, 04
+
+**Status:** ready-for-agent
+
+- [ ] 从故障详情点开“相关日志”能看到该故障 Pod 的日志；“关键指标”显示重启次数 / CPU / 内存三条曲线
+- [ ] `query_metrics`、`query_logs` 经 MCP 调用可用，鉴权与操作记录同 10；非法 PromQL/LogQL 返回结构化错误
+- [ ] 超时（默认 10s）与截断（日志 500 条、指标点数上限）生效并有提示
+- [ ] Prometheus / Loki 不可达时工具返回可读错误，页面面板显示“不可用”而非崩溃
+- [ ] 测试（MCP 缝，Prometheus / Loki 用接口替身）：成功、非法查询、超时
+- [ ] 若 09b 已完成：故障详情的“相关日志” / “关键指标”面板从 mock 切到真实数据；否则做最小面板

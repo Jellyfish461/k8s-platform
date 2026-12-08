@@ -1,0 +1,321 @@
+package api
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"k8s-platform/internal/auth"
+	"k8s-platform/internal/store"
+)
+
+type Options struct {
+	Version     string
+	CORSOrigins []string
+}
+
+type server struct {
+	repo   store.Repository
+	signer *auth.Signer
+	opts   Options
+}
+
+func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.Engine {
+	if opts.Version == "" {
+		opts.Version = "dev"
+	}
+	s := &server{repo: repo, signer: signer, opts: opts}
+
+	router := gin.New()
+	router.Use(gin.Recovery())
+	router.Use(cors(opts.CORSOrigins))
+	_ = router.SetTrustedProxies(nil)
+
+	router.GET("/healthz", s.health)
+
+	api := router.Group("/api/v1")
+	api.POST("/auth/login", s.login)
+
+	authenticated := api.Group("")
+	authenticated.Use(auth.RequireBearer(signer))
+	authenticated.GET("/auth/me", s.me)
+	authenticated.POST("/auth/logout", s.logout)
+	authenticated.GET("/incidents", s.listIncidents)
+	authenticated.GET("/incidents/:id", s.getIncident)
+	authenticated.GET("/operations", s.listOperations)
+	authenticated.GET("/approvals", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.listApprovals)
+	authenticated.POST("/operations/:id/approve", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.approveOperation)
+	authenticated.POST("/operations/:id/reject", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.rejectOperation)
+	authenticated.GET("/settings/auto-execution", auth.RequireRoles(auth.RoleAdmin), s.getAutoExecution)
+	authenticated.PUT("/settings/auto-execution", auth.RequireRoles(auth.RoleAdmin), s.putAutoExecution)
+
+	return router
+}
+
+func (s *server) health(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{
+		"status":  "ok",
+		"service": "platform",
+		"version": s.opts.Version,
+	})
+}
+
+type loginRequest struct {
+	Email    string `json:"email" binding:"required,email"`
+	Password string `json:"password" binding:"required"`
+}
+
+func (s *server) login(c *gin.Context) {
+	var request loginRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", "请输入有效的邮箱和密码")
+		return
+	}
+
+	user, err := s.repo.FindUserByEmail(c.Request.Context(), strings.TrimSpace(request.Email))
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(c, http.StatusUnauthorized, "invalid_credentials", "邮箱或密码不正确")
+		return
+	}
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, "login_failed", "登录服务暂不可用")
+		return
+	}
+	if !auth.VerifyPassword(user.PasswordHash, request.Password) {
+		writeError(c, http.StatusUnauthorized, "invalid_credentials", "邮箱或密码不正确")
+		return
+	}
+
+	token, expiresAt, err := s.signer.Sign(auth.Identity{
+		UserID: user.ID,
+		Email:  user.Email,
+		Name:   user.DisplayName,
+		Role:   user.Role,
+	})
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, "token_failed", "登录凭据签发失败")
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"token":      token,
+		"expires_at": expiresAt.UTC().Format(time.RFC3339),
+		"user":       userResponse(user),
+	})
+}
+
+func (s *server) me(c *gin.Context) {
+	identity, _ := auth.IdentityFrom(c)
+	c.JSON(http.StatusOK, gin.H{
+		"user": gin.H{
+			"id":           identity.UserID,
+			"email":        identity.Email,
+			"display_name": identity.Name,
+			"role":         identity.Role,
+		},
+	})
+}
+
+func (s *server) logout(c *gin.Context) {
+	c.Status(http.StatusNoContent)
+}
+
+func (s *server) listIncidents(c *gin.Context) {
+	page, pageSize := pagination(c)
+	c.JSON(http.StatusOK, gin.H{
+		"items":      []any{},
+		"total":      0,
+		"page":       page,
+		"page_size":  pageSize,
+		"server_now": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (s *server) getIncident(c *gin.Context) {
+	writeError(c, http.StatusNotFound, "not_found", "故障不存在")
+}
+
+func (s *server) listOperations(c *gin.Context) {
+	operations, err := s.repo.ListOperations(c.Request.Context(), store.OperationFilter{
+		Status: strings.TrimSpace(c.Query("status")),
+		Limit:  queryInt(c, "limit", 100),
+	})
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, "list_failed", "读取操作列表失败")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": operations})
+}
+
+func (s *server) listApprovals(c *gin.Context) {
+	operations, err := s.repo.ListOperations(c.Request.Context(), store.OperationFilter{
+		Status: "pending_approval",
+		Limit:  100,
+	})
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, "list_failed", "读取审批队列失败")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": operations})
+}
+
+type decisionRequest struct {
+	Reason string `json:"reason"`
+}
+
+func (s *server) approveOperation(c *gin.Context) {
+	s.decideOperation(c, true)
+}
+
+func (s *server) rejectOperation(c *gin.Context) {
+	s.decideOperation(c, false)
+}
+
+func (s *server) decideOperation(c *gin.Context, approve bool) {
+	identity, _ := auth.IdentityFrom(c)
+	var request decisionRequest
+	if err := decodeOptionalJSON(c, &request); err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", "请求内容格式不正确")
+		return
+	}
+	if !approve && strings.TrimSpace(request.Reason) == "" {
+		writeError(c, http.StatusBadRequest, "reason_required", "拒绝操作必须填写理由")
+		return
+	}
+
+	operation, err := s.repo.DecideOperation(c.Request.Context(), store.Decision{
+		OperationID:  c.Param("id"),
+		ApproverID:   identity.UserID,
+		ApproverName: identity.Name,
+		Approve:      approve,
+		Reason:       strings.TrimSpace(request.Reason),
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			writeError(c, http.StatusNotFound, "not_found", "操作不存在")
+		case errors.Is(err, store.ErrSelfApproval):
+			writeError(c, http.StatusForbidden, "self_approval_forbidden", "不能审批自己发起的操作")
+		case errors.Is(err, store.ErrReasonNeeded):
+			writeError(c, http.StatusBadRequest, "reason_required", "拒绝操作必须填写理由")
+		case errors.Is(err, store.ErrConflict):
+			writeError(c, http.StatusConflict, "invalid_state", "操作已处理或当前状态不可审批")
+		default:
+			writeError(c, http.StatusInternalServerError, "decision_failed", "审批操作失败")
+		}
+		return
+	}
+	c.JSON(http.StatusOK, operation)
+}
+
+func (s *server) getAutoExecution(c *gin.Context) {
+	settings, err := s.repo.GetAutoExecution(c.Request.Context())
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, "settings_failed", "读取自治设置失败")
+		return
+	}
+	c.JSON(http.StatusOK, settings)
+}
+
+func (s *server) putAutoExecution(c *gin.Context) {
+	var settings store.AutoExecution
+	if err := c.ShouldBindJSON(&settings); err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", "自治设置格式不正确")
+		return
+	}
+	if settings.Whitelist == nil {
+		settings.Whitelist = []store.WhitelistRule{}
+	}
+	saved, err := s.repo.SaveAutoExecution(c.Request.Context(), settings)
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, "settings_failed", "保存自治设置失败")
+		return
+	}
+	c.JSON(http.StatusOK, saved)
+}
+
+func userResponse(user store.User) gin.H {
+	return gin.H{
+		"id":           user.ID,
+		"email":        user.Email,
+		"display_name": user.DisplayName,
+		"role":         user.Role,
+	}
+}
+
+func pagination(c *gin.Context) (int, int) {
+	page := queryInt(c, "page", 1)
+	if page < 1 {
+		page = 1
+	}
+	pageSize := queryInt(c, "page_size", 20)
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+	return page, pageSize
+}
+
+func queryInt(c *gin.Context, key string, fallback int) int {
+	raw := c.Query(key)
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	return value
+}
+
+func decodeOptionalJSON(c *gin.Context, target any) error {
+	err := c.ShouldBindJSON(target)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
+}
+
+func writeError(c *gin.Context, status int, code, message string) {
+	c.JSON(status, gin.H{
+		"error": gin.H{
+			"code":    code,
+			"message": message,
+		},
+	})
+}
+
+func cors(origins []string) gin.HandlerFunc {
+	allowed := make(map[string]struct{}, len(origins))
+	for _, origin := range origins {
+		origin = strings.TrimSpace(origin)
+		if origin != "" {
+			allowed[origin] = struct{}{}
+		}
+	}
+
+	return func(c *gin.Context) {
+		origin := c.GetHeader("Origin")
+		if origin != "" {
+			if _, ok := allowed[origin]; ok {
+				c.Header("Access-Control-Allow-Origin", origin)
+				c.Header("Vary", "Origin")
+				c.Header("Access-Control-Allow-Credentials", "true")
+				c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+				c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			}
+		}
+		if c.Request.Method == http.MethodOptions {
+			c.AbortWithStatus(http.StatusNoContent)
+			return
+		}
+		c.Next()
+	}
+}

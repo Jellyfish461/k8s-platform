@@ -1,0 +1,14 @@
+# 21: 中间件目标、直连采集器、secretRef 与目标页
+
+**What to build:** 平台“看见”中间件的能力：目标（kind=middleware）注册表（类型、地址、端口、secretRef 指向 `middleware` 命名空间的 Secret 名与键）；连接时经 client-go 现取凭据并短暂缓存，绝不持久化；四个直连采集器——Redis（内存使用、maxmemory 策略、连接数、驱逐数）、Kafka（消费组延迟，经 sarama 读取 offset 与 lag）、MySQL（慢查询：performance_schema 摘要或慢日志表、连接数）、Nginx（stub_status 指标 + 经 client-go exec 在 Nginx Pod 内执行 `nginx -t`）；API `GET /targets/{id}/status`；`get_target_status` 工具；目标管理页支持列表、新增、编辑、测试连接，并展示最近一次状态。
+
+**Blocked by:** 05, 12
+
+**Status:** ready-for-agent
+
+- [ ] 目标管理页能新增四个中间件目标（只填地址与 secretRef），点“测试连接”成功；PG 与日志中无任何中间件密码
+- [ ] `get_target_status` 对 Redis 返回内存/连接信息，对 Kafka 返回消费组延迟，对 MySQL 返回慢查询 Top N，对 Nginx 返回 stub_status 与 `nginx -t` 结果
+- [ ] 把 Nginx 配置改坏后，`nginx -t` 结果为失败且信息可读
+- [ ] secretRef 指向不存在的 Secret 时错误可读，不崩溃
+- [ ] 测试（MCP 缝，采集器用接口替身 + 一个 testcontainers Redis 真连）：四类状态、错误路径、凭据不落盘断言
+- [ ] 若 09b 已完成：目标管理页（表单、测试连接、状态）从 mock 切到真实数据；否则做最小页面

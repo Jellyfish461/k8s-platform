@@ -1,0 +1,56 @@
+import "@fontsource-variable/instrument-sans";
+import "@fontsource/ibm-plex-mono/400.css";
+import "@fontsource/ibm-plex-mono/500.css";
+import "antd/dist/reset.css";
+import "@/styles/global.css";
+import "@/styles/pages.css";
+import "@/styles/chat.css";
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ConfigProvider } from "antd";
+import zhCN from "antd/locale/zh_CN";
+import React from "react";
+import ReactDOM from "react-dom/client";
+import { BrowserRouter } from "react-router-dom";
+
+import { App } from "@/app/App";
+import { AuthProvider } from "@/auth/AuthProvider";
+import { MockProvider } from "@/api/mock/MockProvider";
+import { theme } from "@/theme";
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: 1,
+      staleTime: 15_000,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
+
+async function enableMocking() {
+  if (import.meta.env.VITE_DISABLE_MOCKS === "true") return;
+  const { worker } = await import("@/api/mock/browser");
+  await worker.start({
+    onUnhandledRequest: "bypass",
+    serviceWorker: { url: "/mockServiceWorker.js" },
+  });
+}
+
+void enableMocking().finally(() => {
+  ReactDOM.createRoot(document.getElementById("root")!).render(
+    <React.StrictMode>
+      <ConfigProvider locale={zhCN} theme={theme}>
+        <QueryClientProvider client={queryClient}>
+          <BrowserRouter>
+            <MockProvider>
+              <AuthProvider>
+                <App />
+              </AuthProvider>
+            </MockProvider>
+          </BrowserRouter>
+        </QueryClientProvider>
+      </ConfigProvider>
+    </React.StrictMode>,
+  );
+});

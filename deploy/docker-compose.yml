@@ -1,0 +1,94 @@
+name: k8s-platform
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${PLATFORM_PG_USER:?set PLATFORM_PG_USER in deploy/.env}
+      POSTGRES_PASSWORD: ${PLATFORM_PG_PASSWORD:?set PLATFORM_PG_PASSWORD in deploy/.env}
+      POSTGRES_DB: ${PLATFORM_PG_DATABASE:?set PLATFORM_PG_DATABASE in deploy/.env}
+    volumes:
+      - platform_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "no", "--requirepass", "${PLATFORM_REDIS_PASSWORD:?set PLATFORM_REDIS_PASSWORD in deploy/.env}"]
+    environment:
+      PLATFORM_REDIS_PASSWORD: ${PLATFORM_REDIS_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$PLATFORM_REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  platform:
+    image: ${PLATFORM_IMAGE:-k8s-platform/platform:dev}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.platform
+    env_file:
+      - .env
+    environment:
+      PLATFORM_DATABASE_URL: postgres://${PLATFORM_PG_USER}:${PLATFORM_PG_PASSWORD}@postgres:5432/${PLATFORM_PG_DATABASE}?sslmode=disable
+      PLATFORM_HTTP_ADDR: :8080
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  mcp-server:
+    image: ${MCP_SERVER_IMAGE:-k8s-platform/mcp-server:dev}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.mcp-server
+    env_file:
+      - .env
+    environment:
+      MCP_HTTP_ADDR: :8081
+    depends_on:
+      platform:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/healthz >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  agent:
+    image: ${AGENT_IMAGE:-k8s-platform/agent:dev}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.agent
+    env_file:
+      - .env
+    environment:
+      AGENT_PORT: "8090"
+    depends_on:
+      mcp-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8090/healthz >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  platform_pg_data:

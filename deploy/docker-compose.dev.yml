@@ -1,0 +1,36 @@
+name: k8s-platform
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${PLATFORM_PG_USER:?set PLATFORM_PG_USER in deploy/.env}
+      POSTGRES_PASSWORD: ${PLATFORM_PG_PASSWORD:?set PLATFORM_PG_PASSWORD in deploy/.env}
+      POSTGRES_DB: ${PLATFORM_PG_DATABASE:?set PLATFORM_PG_DATABASE in deploy/.env}
+    ports:
+      - "127.0.0.1:15432:5432"
+    volumes:
+      - platform_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "no", "--requirepass", "${PLATFORM_REDIS_PASSWORD:?set PLATFORM_REDIS_PASSWORD in deploy/.env}"]
+    environment:
+      PLATFORM_REDIS_PASSWORD: ${PLATFORM_REDIS_PASSWORD}
+    ports:
+      - "127.0.0.1:16379:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$PLATFORM_REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  platform_pg_data:

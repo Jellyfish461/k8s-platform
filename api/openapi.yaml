@@ -1,0 +1,3205 @@
+openapi: 3.1.0
+info:
+  title: k8s-platform API
+  version: 0.1.0
+  description: |
+    云原生运维智能诊断与自治平台的唯一前后端契约。
+
+    - 浏览器接口统一位于 `/api/v1`，使用用户 JWT。
+    - 平台内部签发短期会话 token 供 Agent 调用 MCP；会话 token 不出现在浏览器请求中。
+    - SSE 端点直接输出 `event: <type>` 与 `data: <RunEvent JSON>` 帧。
+    - 所有时间均为 RFC 3339 / ISO 8601，服务端返回 UTC。
+servers:
+  - url: /
+tags:
+  - name: System
+    description: 健康检查与进程元数据。
+  - name: Auth
+    description: 用户 JWT 登录、当前用户与注销。
+  - name: Users
+    description: 管理员维护平台用户与角色。
+  - name: Incidents
+    description: 故障查询、详情、关闭、诊断写回与案例沉淀。
+  - name: Signals
+    description: 故障内告警、事件与巡检发现的只读查询。
+  - name: Observability
+    description: 按故障作用域实时查询 Prometheus 与 Loki，不落盘。
+  - name: Targets
+    description: 集群与中间件目标、连接测试及最近状态。
+  - name: Operations
+    description: 工具调用记录、处置发起与审批执行结果。
+  - name: Approvals
+    description: 高危操作的人工审批队列。
+  - name: Settings
+    description: 管理员设置；自动执行白名单默认关闭。
+  - name: Inspections
+    description: 中间件巡检报告与检查项。
+  - name: Knowledge
+    description: SOP、案例、全文搜索与案例草稿。
+  - name: Conversations
+    description: 用户与 Agent 的会话及消息恢复。
+  - name: Agent Runs
+    description: chat / diagnose 运行控制与 SSE 事件流。
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      tags: [System]
+      operationId: healthz
+      summary: 健康检查
+      security: []
+      responses:
+        "200":
+          description: 服务健康
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+                  service:
+                    type: string
+                    examples: [platform]
+        "500":
+          description: 服务未就绪
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: 使用邮箱和密码登录
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: 登录成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/auth/me:
+    get:
+      tags: [Auth]
+      operationId: getCurrentUser
+      summary: 获取当前用户
+      responses:
+        "200":
+          description: 当前用户
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: 注销当前会话
+      responses:
+        "204":
+          description: 已注销
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/users:
+    get:
+      tags: [Users]
+      operationId: listUsers
+      summary: 用户列表（仅 admin）
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: 用户分页
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/incidents:
+    get:
+      tags: [Incidents]
+      operationId: listIncidents
+      summary: 按多维条件查询故障
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: from
+          in: query
+          description: 故障时间窗起点（按 opened_at）
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: 故障时间窗终点（按 opened_at）
+          schema:
+            type: string
+            format: date-time
+        - name: status
+          in: query
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/IncidentStatus"
+          style: form
+          explode: true
+        - name: severity
+          in: query
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/Severity"
+          style: form
+          explode: true
+        - name: namespace
+          in: query
+          schema:
+            type: array
+            items:
+              type: string
+          style: form
+          explode: true
+        - name: workload
+          in: query
+          schema:
+            type: array
+            items:
+              type: string
+          style: form
+          explode: true
+        - name: node
+          in: query
+          schema:
+            type: array
+            items:
+              type: string
+          style: form
+          explode: true
+        - name: target_id
+          in: query
+          schema:
+            type: string
+        - name: signal_kind
+          in: query
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/SignalKind"
+          style: form
+          explode: true
+        - name: source
+          in: query
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/SignalSource"
+          style: form
+          explode: true
+        - name: root_cause_tag
+          in: query
+          description: 根因标签，可重复
+          schema:
+            type: array
+            items:
+              type: string
+          style: form
+          explode: true
+        - name: q
+          in: query
+          description: 标题 / workload / 标签的模糊搜索
+          schema:
+            type: string
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [opened_at_desc, opened_at_asc, severity_desc, last_signal_at_desc]
+            default: opened_at_desc
+      responses:
+        "200":
+          description: 故障分页
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IncidentPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/incidents/{incidentId}:
+    parameters:
+      - $ref: "#/components/parameters/IncidentId"
+    get:
+      tags: [Incidents]
+      operationId: getIncident
+      summary: 故障详情（信号、诊断、时间线、操作）
+      responses:
+        "200":
+          description: 故障详情
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IncidentDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/incidents/{incidentId}/close:
+    parameters:
+      - $ref: "#/components/parameters/IncidentId"
+    post:
+      tags: [Incidents]
+      operationId: closeIncident
+      summary: 手动关闭故障
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CloseIncidentRequest"
+      responses:
+        "200":
+          description: 已关闭的故障
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Incident"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/incidents/{incidentId}/case-draft:
+    parameters:
+      - $ref: "#/components/parameters/IncidentId"
+    post:
+      tags: [Incidents, Knowledge]
+      operationId: createIncidentCaseDraft
+      summary: 把已关闭故障沉淀为案例草稿
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KnowledgeDraftFromIncidentRequest"
+      responses:
+        "201":
+          description: 案例草稿
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeEntry"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: 故障尚未关闭，不能沉淀
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/incidents/{incidentId}/diagnoses:
+    parameters:
+      - $ref: "#/components/parameters/IncidentId"
+    post:
+      tags: [Incidents]
+      operationId: createDiagnosis
+      summary: 写回规则诊断或 Agent 诊断（内部接口）
+      description: 浏览器不直接调用；由 platform 在规则求值或 Agent 运行结束后写入。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateDiagnosisRequest"
+      responses:
+        "201":
+          description: 已写回的诊断
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Diagnosis"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/incidents/{incidentId}/logs:
+    parameters:
+      - $ref: "#/components/parameters/IncidentId"
+    get:
+      tags: [Observability]
+      operationId: getIncidentLogs
+      summary: 按故障作用域查询相关 Pod 日志
+      parameters:
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 200
+        - name: pod
+          in: query
+          schema:
+            type: string
+        - name: container
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 日志结果
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IncidentLogs"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "502":
+          description: Loki 不可用或查询失败
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/incidents/{incidentId}/metrics:
+    parameters:
+      - $ref: "#/components/parameters/IncidentId"
+    get:
+      tags: [Observability]
+      operationId: getIncidentMetrics
+      summary: 按故障作用域查询关键指标
+      parameters:
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: step
+          in: query
+          schema:
+            type: string
+            default: 30s
+        - name: metric
+          in: query
+          description: 指标键，可重复。默认返回 restarts / cpu / memory。
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [restarts, cpu, memory, kafka_lag, redis_memory, mysql_slow_queries, nginx_requests]
+          style: form
+          explode: true
+      responses:
+        "200":
+          description: 指标结果
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IncidentMetrics"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "502":
+          description: Prometheus 不可用或查询失败
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/signals:
+    get:
+      tags: [Signals]
+      operationId: listSignals
+      summary: 查询故障下的信号
+      parameters:
+        - name: incident_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: kind
+          in: query
+          schema:
+            $ref: "#/components/schemas/SignalKind"
+        - name: source
+          in: query
+          schema:
+            $ref: "#/components/schemas/SignalSource"
+        - name: suppressed
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: 信号分页
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignalPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/targets:
+    get:
+      tags: [Targets]
+      operationId: listTargets
+      summary: 目标列表
+      parameters:
+        - name: kind
+          in: query
+          schema:
+            $ref: "#/components/schemas/TargetKind"
+        - name: middleware_type
+          in: query
+          schema:
+            $ref: "#/components/schemas/MiddlewareType"
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/TargetConnectionStatus"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: 目标分页
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TargetPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [Targets]
+      operationId: createTarget
+      summary: 新增目标（仅 admin）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TargetWrite"
+      responses:
+        "201":
+          description: 已创建目标
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Target"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/targets/{targetId}:
+    parameters:
+      - $ref: "#/components/parameters/TargetId"
+    get:
+      tags: [Targets]
+      operationId: getTarget
+      summary: 目标详情
+      responses:
+        "200":
+          description: 目标
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Target"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [Targets]
+      operationId: updateTarget
+      summary: 编辑目标（仅 admin）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TargetWrite"
+      responses:
+        "200":
+          description: 已更新目标
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Target"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [Targets]
+      operationId: deleteTarget
+      summary: 删除目标（仅 admin）
+      responses:
+        "204":
+          description: 已删除
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: 目标仍被巡检或故障引用
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/targets/{targetId}/test-connection:
+    parameters:
+      - $ref: "#/components/parameters/TargetId"
+    post:
+      tags: [Targets]
+      operationId: testTargetConnection
+      summary: 测试目标连接
+      responses:
+        "200":
+          description: 连接测试结果
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TargetConnectionResult"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "502":
+          description: 目标不可达或 secretRef 无效
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TargetConnectionResult"
+
+  /api/v1/targets/{targetId}/status:
+    parameters:
+      - $ref: "#/components/parameters/TargetId"
+    get:
+      tags: [Targets]
+      operationId: getTargetStatus
+      summary: 获取目标最近状态与检查明细
+      responses:
+        "200":
+          description: 目标状态
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TargetStatus"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "502":
+          description: 采集失败
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/operations:
+    get:
+      tags: [Operations]
+      operationId: listOperations
+      summary: 操作列表
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: status
+          in: query
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/OperationStatus"
+          style: form
+          explode: true
+        - name: tool
+          in: query
+          schema:
+            type: string
+        - name: initiator
+          in: query
+          description: "`user:<id>` 或 `agent:<conversation_id>`"
+          schema:
+            type: string
+        - name: incident_id
+          in: query
+          schema:
+            type: string
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: 操作分页
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperationPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/operations/{operationId}:
+    parameters:
+      - $ref: "#/components/parameters/OperationId"
+    get:
+      tags: [Operations]
+      operationId: getOperation
+      summary: 操作详情
+      responses:
+        "200":
+          description: 操作
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/operations/remediation:
+    post:
+      tags: [Operations]
+      operationId: createRemediationOperation
+      summary: 从诊断处置建议发起操作
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                $ref: "#/components/schemas/CreateOperationRequest"
+      responses:
+        "201":
+          description: 已创建的操作（写入工具默认 pending_approval）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: 触达护栏或目标处于受保护命名空间
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/operations/{operationId}/approve:
+    parameters:
+      - $ref: "#/components/parameters/OperationId"
+    post:
+      tags: [Operations, Approvals]
+      operationId: approveOperation
+      summary: 批准并触发执行（approver / admin）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                $ref: "#/components/schemas/ApprovalDecisionRequest"
+      responses:
+        "200":
+          description: 已批准的操作
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "403":
+          description: 角色不足、审批者等于发起者、或触达护栏
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: 操作不在 pending_approval 状态
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/operations/{operationId}/reject:
+    parameters:
+      - $ref: "#/components/parameters/OperationId"
+    post:
+      tags: [Operations, Approvals]
+      operationId: rejectOperation
+      summary: 拒绝操作（approver / admin）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                $ref: "#/components/schemas/ApprovalDecisionRequest"
+      responses:
+        "200":
+          description: 已拒绝的操作
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: 拒绝理由为空
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/approvals:
+    get:
+      tags: [Approvals]
+      operationId: listApprovals
+      summary: 审批队列（approver / admin）
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: status
+          in: query
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/OperationStatus"
+          style: form
+          explode: true
+        - name: risk
+          in: query
+          schema:
+            $ref: "#/components/schemas/ToolRisk"
+        - name: incident_id
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 待审批操作分页
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperationPage"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/settings/auto-execution:
+    get:
+      tags: [Settings]
+      operationId: getAutoExecutionSetting
+      summary: 读取低风险白名单自动执行设置（仅 admin）
+      responses:
+        "200":
+          description: 自动执行设置
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Setting"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    put:
+      tags: [Settings]
+      operationId: updateAutoExecutionSetting
+      summary: 更新低风险白名单自动执行设置（仅 admin）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                $ref: "#/components/schemas/AutoExecutionSettingRequest"
+      responses:
+        "200":
+          description: 更新后的设置
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Setting"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/inspection-reports:
+    get:
+      tags: [Inspections]
+      operationId: listInspectionReports
+      summary: 巡检报告列表
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: target_id
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/InspectionStatus"
+          style: form
+          explode: true
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: 巡检报告分页
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InspectionReportPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/inspection-reports/{reportId}:
+    parameters:
+      - name: reportId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Inspections]
+      operationId: getInspectionReport
+      summary: 巡检报告详情
+      responses:
+        "200":
+          description: 巡检报告详情
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InspectionReportDetail"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/knowledge:
+    get:
+      tags: [Knowledge]
+      operationId: listKnowledgeEntries
+      summary: 知识条目列表与全文搜索
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: type
+          in: query
+          schema:
+            $ref: "#/components/schemas/KnowledgeType"
+        - name: tag
+          in: query
+          schema:
+            type: string
+        - name: middleware_type
+          in: query
+          schema:
+            $ref: "#/components/schemas/MiddlewareType"
+        - name: incident_ref
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 知识条目分页
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeEntryPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+    post:
+      tags: [Knowledge]
+      operationId: createKnowledgeEntry
+      summary: 新建 SOP 或案例
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KnowledgeEntryWrite"
+      responses:
+        "201":
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeEntry"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/knowledge/{entryId}:
+    parameters:
+      - name: entryId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Knowledge]
+      operationId: getKnowledgeEntry
+      summary: 知识条目详情
+      responses:
+        "200":
+          description: 知识条目
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeEntry"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      tags: [Knowledge]
+      operationId: updateKnowledgeEntry
+      summary: 编辑知识条目
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KnowledgeEntryWrite"
+      responses:
+        "200":
+          description: 已更新
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeEntry"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [Knowledge]
+      operationId: deleteKnowledgeEntry
+      summary: 删除知识条目
+      responses:
+        "204":
+          description: 已删除
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: 条目仍被规则引用
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/knowledge/search:
+    post:
+      tags: [Knowledge]
+      operationId: searchKnowledge
+      summary: 全文与语义混合检索
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KnowledgeSearchRequest"
+      responses:
+        "200":
+          description: 检索结果
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KnowledgeEntryPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/conversations:
+    get:
+      tags: [Conversations]
+      operationId: listConversations
+      summary: 当前用户的会话列表
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: 会话分页
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConversationPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [Conversations]
+      operationId: createConversation
+      summary: 创建会话
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateConversationRequest"
+      responses:
+        "201":
+          description: 新会话
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Conversation"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/conversations/{conversationId}:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    get:
+      tags: [Conversations]
+      operationId: getConversation
+      summary: 会话详情（含页面上下文）
+      responses:
+        "200":
+          description: 会话
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Conversation"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/conversations/{conversationId}/messages:
+    parameters:
+      - $ref: "#/components/parameters/ConversationId"
+    get:
+      tags: [Conversations]
+      operationId: listConversationMessages
+      summary: 恢复会话消息与工具卡片
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: 消息分页（按 created_at 升序）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessagePage"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/runs:
+    post:
+      tags: [Agent Runs]
+      operationId: startAgentRun
+      summary: 启动 chat 或 diagnose 运行
+      description: platform 校验并发、签发会话 token，再调用 agent 服务。返回后通过 SSE 追踪事件。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+                $ref: "#/components/schemas/CreateRunRequest"
+      responses:
+        "202":
+          description: 已创建运行
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentRun"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          description: 并发额度已满
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/runs/{runId}:
+    parameters:
+      - $ref: "#/components/parameters/RunId"
+    get:
+      tags: [Agent Runs]
+      operationId: getAgentRun
+      summary: 运行状态
+      responses:
+        "200":
+          description: 运行
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentRun"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/runs/{runId}/events:
+    parameters:
+      - $ref: "#/components/parameters/RunId"
+    get:
+      tags: [Agent Runs]
+      operationId: streamAgentRunEvents
+      summary: 订阅运行事件（SSE）
+      description: |
+        响应为 `text/event-stream`。每个帧为：
+
+        ```
+        event: message.delta
+        data: {"type":"message.delta","run_id":"run-001","seq":7,...}
+        ```
+
+        `data` 的 JSON 形状由 `RunEvent` oneOf 定义。支持 `Last-Event-ID` 断线续传。
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Agent 事件流
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                examples: ["no-cache"]
+            X-Accel-Buffering:
+              schema:
+                type: string
+                examples: ["no"]
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/RunEvent"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/runs/{runId}/abort:
+    parameters:
+      - $ref: "#/components/parameters/RunId"
+    post:
+      tags: [Agent Runs]
+      operationId: abortAgentRun
+      summary: 中止运行
+      responses:
+        "202":
+          description: 已请求中止
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentRun"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: 运行已结束
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 用户 JWT。会话 token 仅供 agent → mcp-server，不得发往浏览器接口。
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: page_size
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    IncidentId:
+      name: incidentId
+      in: path
+      required: true
+      schema:
+        type: string
+        examples: [inc-20261208-0042]
+    TargetId:
+      name: targetId
+      in: path
+      required: true
+      schema:
+        type: string
+        examples: [tgt-redis-prod]
+    OperationId:
+      name: operationId
+      in: path
+      required: true
+      schema:
+        type: string
+        examples: [op-20261208-0118]
+    ConversationId:
+      name: conversationId
+      in: path
+      required: true
+      schema:
+        type: string
+        examples: [conv-20261208-03]
+    RunId:
+      name: runId
+      in: path
+      required: true
+      schema:
+        type: string
+        examples: [run-20261208-0017]
+  responses:
+    BadRequest:
+      description: 请求参数不合法
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: 未登录、token 无效或已过期
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: 角色不足、发起者冲突或护栏拒绝
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: 资源不存在
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    TooManyRequests:
+      description: 并发或频率超限
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+  schemas:
+    Role:
+      type: string
+      enum: [admin, approver, viewer]
+
+    Severity:
+      type: string
+      enum: [critical, warning, info]
+
+    IncidentStatus:
+      type: string
+      enum: [open, diagnosed, closed]
+
+    SignalKind:
+      type: string
+      enum: [alert, event, finding]
+
+    SignalSource:
+      type: string
+      enum: [alertmanager, kubernetes, inspection]
+
+    SignalStatus:
+      type: string
+      enum: [active, resolved]
+
+    TargetKind:
+      type: string
+      enum: [cluster, middleware]
+
+    MiddlewareType:
+      type: string
+      enum: [redis, kafka, mysql, nginx]
+
+    TargetConnectionStatus:
+      type: string
+      enum: [connected, degraded, unreachable, unknown]
+
+    OperationStatus:
+      type: string
+      enum: [pending_approval, approved, rejected, executing, succeeded, failed, cancelled]
+
+    ToolRisk:
+      type: string
+      enum: [read, write, high_risk]
+
+    ToolCallStatus:
+      type: string
+      enum: [running, waiting_approval, executed, rejected, failed]
+
+    RunMode:
+      type: string
+      enum: [chat, diagnose]
+
+    RunStatus:
+      type: string
+      enum: [queued, running, pending_approval, completed, aborted, failed]
+
+    DiagnosisSource:
+      type: string
+      enum: [rules, agent]
+
+    RemediationStatus:
+      type: string
+      enum: [proposed, accepted, dismissed, started]
+
+    InspectionStatus:
+      type: string
+      enum: [ok, warn, crit]
+
+    KnowledgeType:
+      type: string
+      enum: [sop, case]
+
+    KnowledgeStatus:
+      type: string
+      enum: [draft, published]
+
+    EmbeddingStatus:
+      type: string
+      enum: [pending, ready, degraded]
+
+    MessageRole:
+      type: string
+      enum: [user, assistant, tool, system]
+
+    MessageStatus:
+      type: string
+      enum: [pending, streaming, complete, aborted, failed]
+
+    ApprovalDecision:
+      type: string
+      enum: [pending, approved, rejected]
+
+    ConversationStatus:
+      type: string
+      enum: [active, archived]
+
+    GuardrailStatus:
+      type: string
+      enum: [not_required, passed, blocked]
+
+    ApiError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: 稳定错误码，前端用于分支。
+          examples: [invalid_credentials]
+        message:
+          type: string
+          examples: [邮箱或密码不正确]
+        details:
+          type: object
+          additionalProperties: true
+        request_id:
+          type: string
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ApiError"
+
+    UserSummary:
+      type: object
+      required: [id, display_name, email, role]
+      properties:
+        id:
+          type: string
+        display_name:
+          type: string
+          examples: [林舟]
+        email:
+          type: string
+          format: email
+          examples: [admin@example.com]
+        role:
+          $ref: "#/components/schemas/Role"
+
+    User:
+      type: object
+      required: [id, email, display_name, role, created_at]
+      properties:
+        id:
+          type: string
+          examples: [usr-admin]
+        email:
+          type: string
+          format: email
+          examples: [admin@example.com]
+        display_name:
+          type: string
+          examples: [林舟]
+        role:
+          $ref: "#/components/schemas/Role"
+        created_at:
+          type: string
+          format: date-time
+          examples: ["2026-12-01T08:00:00Z"]
+        last_login_at:
+          type: string
+          format: date-time
+
+    UserPage:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/User"
+        total:
+          type: integer
+          minimum: 0
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          examples: [admin@example.com]
+        password:
+          type: string
+          format: password
+          minLength: 8
+
+    LoginResponse:
+      type: object
+      required: [token, expires_at, user]
+      properties:
+        token:
+          type: string
+          description: 用户 JWT。
+        expires_at:
+          type: string
+          format: date-time
+        user:
+          $ref: "#/components/schemas/User"
+
+    TargetSecretRef:
+      type: object
+      required: [name, keys]
+      properties:
+        namespace:
+          type: string
+          examples: [middleware]
+        name:
+          type: string
+          examples: [redis-auth]
+        keys:
+          type: array
+          items:
+            type: string
+          example: [username, password]
+        description:
+          type: string
+          description: 仅记录引用，不包含任何凭据值。
+
+    Target:
+      type: object
+      required: [id, name, kind, status, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          examples: [tgt-redis-prod]
+        name:
+          type: string
+          examples: [Redis 订单缓存]
+        kind:
+          $ref: "#/components/schemas/TargetKind"
+        type:
+          $ref: "#/components/schemas/MiddlewareType"
+        address:
+          type: string
+          description: 集群目标可为空；中间件目标是可解析地址或 DNS 名，不含凭据。
+          examples: [redis.middleware.svc.cluster.local]
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          examples: [6379]
+        secret_ref:
+          $ref: "#/components/schemas/TargetSecretRef"
+        kubeconfig_path:
+          type: string
+          examples: [/run/secrets/kubeconfig]
+        prometheus_url:
+          type: string
+          format: uri
+          examples: [https://prometheus.example.com]
+        loki_url:
+          type: string
+          format: uri
+          examples: [https://loki.example.com]
+        status:
+          $ref: "#/components/schemas/TargetConnectionStatus"
+        last_checked_at:
+          type: string
+          format: date-time
+        last_error:
+          type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    TargetWrite:
+      type: object
+      required: [name, kind]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          examples: [Kafka 订单事件]
+        kind:
+          $ref: "#/components/schemas/TargetKind"
+        type:
+          $ref: "#/components/schemas/MiddlewareType"
+        address:
+          type: string
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        secret_ref:
+          $ref: "#/components/schemas/TargetSecretRef"
+        kubeconfig_path:
+          type: string
+        prometheus_url:
+          type: string
+          format: uri
+        loki_url:
+          type: string
+          format: uri
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+
+    TargetPage:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Target"
+        total:
+          type: integer
+          minimum: 0
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+
+    TargetCheck:
+      type: object
+      required: [key, label, status]
+      properties:
+        key:
+          type: string
+          examples: [memory_used_ratio]
+        label:
+          type: string
+          examples: [内存使用率]
+        status:
+          $ref: "#/components/schemas/InspectionStatus"
+        value:
+          type: number
+          examples: [61.4]
+        unit:
+          type: string
+          examples: ["%"]
+        threshold:
+          type: number
+        message:
+          type: string
+          examples: [已使用 1.9 GiB / 3.0 GiB]
+
+    TargetStatus:
+      type: object
+      required: [target_id, status, checked_at, checks]
+      properties:
+        target_id:
+          type: string
+        status:
+          $ref: "#/components/schemas/TargetConnectionStatus"
+        checked_at:
+          type: string
+          format: date-time
+        latency_ms:
+          type: integer
+          minimum: 0
+        summary:
+          type: string
+          examples: [Redis 连接正常，内存使用率 61%]
+        checks:
+          type: array
+          items:
+            $ref: "#/components/schemas/TargetCheck"
+        details:
+          type: object
+          additionalProperties: true
+
+    TargetConnectionResult:
+      type: object
+      required: [target_id, ok, status, checked_at, latency_ms, message]
+      properties:
+        target_id:
+          type: string
+        ok:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/TargetConnectionStatus"
+        checked_at:
+          type: string
+          format: date-time
+        latency_ms:
+          type: integer
+          minimum: 0
+        message:
+          type: string
+          examples: [PONG，连接耗时 18 ms]
+
+    Signal:
+      type: object
+      required:
+        - id
+        - incident_id
+        - kind
+        - source
+        - fingerprint
+        - name
+        - message
+        - severity
+        - status
+        - count
+        - suppressed
+        - first_seen
+        - last_seen
+        - labels
+      properties:
+        id:
+          type: string
+          examples: [sig-20261208-9f2a]
+        incident_id:
+          type: string
+          examples: [inc-20261208-0042]
+        kind:
+          $ref: "#/components/schemas/SignalKind"
+        source:
+          $ref: "#/components/schemas/SignalSource"
+        fingerprint:
+          type: string
+          examples: [alert:KubePodCrashLooping:business/checkout-api]
+        name:
+          type: string
+          examples: [KubePodCrashLooping]
+        message:
+          type: string
+          examples: [Pod checkout-api-7d8c9 已重启 12 次，退避窗口 5 分钟]
+        severity:
+          $ref: "#/components/schemas/Severity"
+        status:
+          $ref: "#/components/schemas/SignalStatus"
+        count:
+          type: integer
+          minimum: 1
+          examples: [12]
+        suppressed:
+          type: boolean
+        suppressed_by:
+          type: string
+          description: 执行抑制的规则或信号 ID。
+        suppression_reason:
+          type: string
+          examples: [NodeNotReady 已覆盖该节点上的 Pod 告警]
+        fingerprint_window_start:
+          type: string
+          format: date-time
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        annotations:
+          type: object
+          additionalProperties:
+            type: string
+        namespace:
+          type: string
+          examples: [business]
+        workload:
+          type: string
+          examples: [checkout-api]
+        node:
+          type: string
+          examples: [k8s-worker1]
+        pod:
+          type: string
+        target_id:
+          type: string
+        first_seen:
+          type: string
+          format: date-time
+        last_seen:
+          type: string
+          format: date-time
+        resolved_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        raw_ref:
+          type: string
+          description: 原始对象引用（例如事件 UID），不保存原始日志。
+
+    SignalPage:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Signal"
+        total:
+          type: integer
+          minimum: 0
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+
+    RootCauseEvidence:
+      type: object
+      required: [kind, summary]
+      properties:
+        kind:
+          type: string
+          enum: [signal, event, log, metric, resource, knowledge]
+        summary:
+          type: string
+        ref:
+          type: string
+        observed_at:
+          type: string
+          format: date-time
+
+    RootCauseCandidate:
+      type: object
+      required: [cause, confidence, evidence]
+      properties:
+        cause:
+          type: string
+          examples: [checkout-api 引用了不存在的 PAYMENT_GATEWAY_URL]
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+          examples: [0.86]
+        evidence:
+          type: array
+          items:
+            $ref: "#/components/schemas/RootCauseEvidence"
+
+    DiagnosisStep:
+      type: object
+      required: [order, title, status]
+      properties:
+        order:
+          type: integer
+          minimum: 1
+        title:
+          type: string
+        detail:
+          type: string
+        tool:
+          type: string
+        tool_call_id:
+          type: string
+        status:
+          type: string
+          enum: [completed, failed, skipped]
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+
+    Remediation:
+      type: object
+      required: [description, requires_approval, status]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        tool:
+          type: string
+          examples: [rollback_workload]
+        params:
+          type: object
+          additionalProperties: true
+        risk:
+          $ref: "#/components/schemas/ToolRisk"
+        requires_approval:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/RemediationStatus"
+        operation_id:
+          type: string
+
+    Diagnosis:
+      type: object
+      required:
+        - id
+        - incident_id
+        - source
+        - summary
+        - root_causes
+        - steps
+        - remediation
+        - created_at
+      properties:
+        id:
+          type: string
+          examples: [diag-rules-42]
+        incident_id:
+          type: string
+        source:
+          $ref: "#/components/schemas/DiagnosisSource"
+        summary:
+          type: string
+          examples: [Pod 持续 CrashLoop，疑似新增环境变量导致启动失败]
+        root_causes:
+          type: array
+          items:
+            $ref: "#/components/schemas/RootCauseCandidate"
+        steps:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiagnosisStep"
+        remediation:
+          type: array
+          items:
+            $ref: "#/components/schemas/Remediation"
+        kb_refs:
+          type: array
+          items:
+            type: string
+        model:
+          type: string
+          examples: [deepseek-chat]
+        run_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    CreateDiagnosisRequest:
+      type: object
+      required: [source, summary, root_causes, steps, remediation]
+      properties:
+        source:
+          $ref: "#/components/schemas/DiagnosisSource"
+        summary:
+          type: string
+        root_causes:
+          type: array
+          items:
+            $ref: "#/components/schemas/RootCauseCandidate"
+        steps:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiagnosisStep"
+        remediation:
+          type: array
+          items:
+            $ref: "#/components/schemas/Remediation"
+        kb_refs:
+          type: array
+          items:
+            type: string
+        run_id:
+          type: string
+
+    Approval:
+      type: object
+      required: [id, operation_id, decision, created_at]
+      properties:
+        id:
+          type: string
+          examples: [apr-20261208-0007]
+        operation_id:
+          type: string
+          examples: [op-20261208-0118]
+        required:
+          type: boolean
+        decision:
+          $ref: "#/components/schemas/ApprovalDecision"
+        approver:
+          $ref: "#/components/schemas/UserSummary"
+        reason:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        decided_at:
+          type: string
+          format: date-time
+
+    OperationResult:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+          examples: [Deployment checkout-api 已回滚到 revision 41]
+        detail:
+          type: object
+          additionalProperties: true
+        error:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+
+    Operation:
+      type: object
+      required:
+        - id
+        - tool
+        - risk
+        - high_risk
+        - status
+        - params
+        - initiator
+        - initiator_kind
+        - auto
+        - guardrail_status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          examples: [op-20261208-0118]
+        tool:
+          type: string
+          examples: [rollback_workload]
+        risk:
+          $ref: "#/components/schemas/ToolRisk"
+        high_risk:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/OperationStatus"
+        target_id:
+          type: string
+        target_name:
+          type: string
+          examples: [K8s 业务集群]
+        incident_id:
+          type: string
+        conversation_id:
+          type: string
+        params:
+          type: object
+          additionalProperties: true
+        result:
+          $ref: "#/components/schemas/OperationResult"
+        initiator:
+          type: string
+          description: "`user:<id>`、`agent:<conversation_id>` 或 `system`"
+          examples: [agent:conv-20261208-03]
+        initiator_kind:
+          type: string
+          enum: [user, agent, system]
+        initiator_name:
+          type: string
+          examples: [Agent / checkout 故障会话]
+        initiator_user:
+          $ref: "#/components/schemas/UserSummary"
+        approval:
+          $ref: "#/components/schemas/Approval"
+        auto:
+          type: boolean
+        guardrail_status:
+          $ref: "#/components/schemas/GuardrailStatus"
+        guardrail_reason:
+          type: string
+        diagnosis_id:
+          type: string
+        remediation_index:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    OperationPage:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Operation"
+        total:
+          type: integer
+          minimum: 0
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+
+    ApprovalDecisionRequest:
+      type: object
+      required: [decision]
+      properties:
+        decision:
+          type: string
+          enum: [approved, rejected]
+        reason:
+          type: string
+          description: 拒绝时必须非空；批准时可选。
+          examples: [确认回滚到上一稳定版本]
+
+    CreateOperationRequest:
+      type: object
+      required: [incident_id, diagnosis_id, remediation_index, tool, params]
+      properties:
+        incident_id:
+          type: string
+        diagnosis_id:
+          type: string
+        remediation_index:
+          type: integer
+          minimum: 0
+        tool:
+          type: string
+          enum: [scale_workload, restart_workload, delete_pod, rollback_workload, exec_in_pod]
+        target_id:
+          type: string
+        params:
+          type: object
+          additionalProperties: true
+        expected_effect:
+          type: string
+
+    IncidentTimelineEntry:
+      type: object
+      required: [id, type, at, title]
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum: [signal, diagnosis, operation, approval, run, closure, comment]
+        at:
+          type: string
+          format: date-time
+        title:
+          type: string
+        detail:
+          type: string
+        severity:
+          $ref: "#/components/schemas/Severity"
+        actor:
+          type: string
+        ref_id:
+          type: string
+        status:
+          type: string
+
+    Incident:
+      type: object
+      required:
+        - id
+        - title
+        - status
+        - severity
+        - group_key
+        - signal_count
+        - operation_count
+        - root_cause_tags
+        - links_to_previous
+        - opened_at
+        - last_signal_at
+      properties:
+        id:
+          type: string
+          examples: [inc-20261208-0042]
+        title:
+          type: string
+          examples: [checkout-api 持续 CrashLoopBackOff]
+        status:
+          $ref: "#/components/schemas/IncidentStatus"
+        severity:
+          $ref: "#/components/schemas/Severity"
+        group_key:
+          type: string
+          examples: [business/checkout-api]
+        namespace:
+          type: string
+          examples: [business]
+        workload:
+          type: string
+          examples: [checkout-api]
+        node:
+          type: string
+          examples: [k8s-worker1]
+        target_id:
+          type: string
+        target_name:
+          type: string
+          examples: [K8s 业务集群]
+        signal_count:
+          type: integer
+          minimum: 0
+          examples: [4]
+        suppressed_signal_count:
+          type: integer
+          minimum: 0
+          examples: [1]
+        diagnosis_count:
+          type: integer
+          minimum: 0
+          examples: [2]
+        operation_count:
+          type: integer
+          minimum: 0
+          examples: [1]
+        root_cause_tags:
+          type: array
+          items:
+            type: string
+          example: [config, crashloop]
+        summary:
+          type: string
+          examples: [12 次重启，相关告警持续 27 分钟]
+        opened_at:
+          type: string
+          format: date-time
+        diagnosed_at:
+          type: string
+          format: date-time
+        sealed_at:
+          type: string
+          format: date-time
+        last_signal_at:
+          type: string
+          format: date-time
+        closed_at:
+          type: string
+          format: date-time
+        closed_by:
+          $ref: "#/components/schemas/UserSummary"
+        resolution:
+          type: string
+          examples: [回滚后 Pod 恢复，连续 10 分钟无新告警]
+        links_to_previous:
+          type: array
+          items:
+            type: string
+          example: [inc-20261207-0039]
+
+    IncidentDetail:
+      type: object
+      required: [incident, signals, diagnoses, timeline, operations]
+      properties:
+        incident:
+          $ref: "#/components/schemas/Incident"
+        signals:
+          type: array
+          items:
+            $ref: "#/components/schemas/Signal"
+        diagnoses:
+          type: array
+          items:
+            $ref: "#/components/schemas/Diagnosis"
+        timeline:
+          type: array
+          items:
+            $ref: "#/components/schemas/IncidentTimelineEntry"
+        operations:
+          type: array
+          items:
+            $ref: "#/components/schemas/Operation"
+        active_run:
+          $ref: "#/components/schemas/AgentRun"
+
+    IncidentPage:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Incident"
+        total:
+          type: integer
+          minimum: 0
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+        counts:
+          type: object
+          description: 当前筛选条件下的状态与严重级别计数。
+          properties:
+            total:
+              type: integer
+            open:
+              type: integer
+            diagnosed:
+              type: integer
+            closed:
+              type: integer
+            critical:
+              type: integer
+            warning:
+              type: integer
+            info:
+              type: integer
+
+    CloseIncidentRequest:
+      type: object
+      required: [conclusion]
+      properties:
+        conclusion:
+          type: string
+          minLength: 1
+          examples: [回滚后连续 10 分钟无新告警]
+
+    IncidentLogEntry:
+      type: object
+      required: [timestamp, pod, namespace, line]
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        pod:
+          type: string
+        namespace:
+          type: string
+        container:
+          type: string
+        line:
+          type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+
+    IncidentLogs:
+      type: object
+      required: [query, from, to, limit, truncated, entries]
+      properties:
+        query:
+          type: string
+          examples: ['{namespace="business", pod=~"checkout-api-.*"}']
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        limit:
+          type: integer
+        truncated:
+          type: boolean
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/IncidentLogEntry"
+        message:
+          type: string
+
+    MetricPoint:
+      type: object
+      required: [timestamp, value]
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        value:
+          type: number
+
+    MetricSeries:
+      type: object
+      required: [key, label, unit, points]
+      properties:
+        key:
+          type: string
+          examples: [restarts]
+        label:
+          type: string
+          examples: [重启次数]
+        unit:
+          type: string
+          examples: [count]
+        points:
+          type: array
+          items:
+            $ref: "#/components/schemas/MetricPoint"
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+
+    IncidentMetrics:
+      type: object
+      required: [from, to, step, truncated, series]
+      properties:
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        step:
+          type: string
+          examples: [30s]
+        truncated:
+          type: boolean
+        series:
+          type: array
+          items:
+            $ref: "#/components/schemas/MetricSeries"
+        message:
+          type: string
+
+    InspectionCheck:
+      type: object
+      required: [id, name, status, summary]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          examples: [Redis 内存使用率]
+        key:
+          type: string
+          examples: [redis.memory]
+        status:
+          $ref: "#/components/schemas/InspectionStatus"
+        summary:
+          type: string
+          examples: [内存使用率 82.4%，超过 warn 阈值 80%]
+        detail:
+          type: string
+          examples: [used_memory 为 1.9 GiB，maxmemory 为 2.3 GiB]
+        metric:
+          type: string
+          examples: [redis_memory_used_ratio]
+        observed:
+          type: number
+          examples: [82.4]
+        threshold:
+          type: number
+          examples: [80]
+        unit:
+          type: string
+          examples: ["%"]
+        details:
+          type: object
+          additionalProperties: true
+
+    InspectionReport:
+      type: object
+      required:
+        - id
+        - target_id
+        - target_name
+        - target_type
+        - status
+        - started_at
+        - finished_at
+        - check_count
+        - findings_count
+        - duration_ms
+        - checks
+      properties:
+        id:
+          type: string
+          examples: [insp-20261208-0910]
+        target_id:
+          type: string
+        target_name:
+          type: string
+          examples: [Redis 订单缓存]
+        target_type:
+          $ref: "#/components/schemas/MiddlewareType"
+        status:
+          $ref: "#/components/schemas/InspectionStatus"
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        check_count:
+          type: integer
+          minimum: 0
+        findings_count:
+          type: integer
+          minimum: 0
+        duration_ms:
+          type: integer
+          minimum: 0
+        summary:
+          type: string
+        checks:
+          type: array
+          items:
+            $ref: "#/components/schemas/InspectionCheck"
+        trend:
+          type: array
+          items:
+            $ref: "#/components/schemas/MetricSeries"
+
+    InspectionReportDetail:
+      allOf:
+        - $ref: "#/components/schemas/InspectionReport"
+        - type: object
+          required: [findings]
+          properties:
+            findings:
+              type: array
+              items:
+                $ref: "#/components/schemas/Signal"
+            notes:
+              type: string
+
+    InspectionReportPage:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/InspectionReport"
+        total:
+          type: integer
+          minimum: 0
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+
+    KnowledgeEntry:
+      type: object
+      required:
+        - id
+        - type
+        - title
+        - summary
+        - body
+        - tags
+        - status
+        - embedding_status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          examples: [kb-sop-crashloop]
+        type:
+          $ref: "#/components/schemas/KnowledgeType"
+        title:
+          type: string
+          examples: [Pod CrashLoopBackOff 排查 SOP]
+        summary:
+          type: string
+        body:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        middleware_type:
+          $ref: "#/components/schemas/MiddlewareType"
+        incident_ref:
+          type: string
+        status:
+          $ref: "#/components/schemas/KnowledgeStatus"
+        embedding_status:
+          $ref: "#/components/schemas/EmbeddingStatus"
+        referenced_by_rule_ids:
+          type: array
+          items:
+            type: string
+        created_by:
+          $ref: "#/components/schemas/UserSummary"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    KnowledgeEntryWrite:
+      type: object
+      required: [type, title, body, tags, status]
+      properties:
+        type:
+          $ref: "#/components/schemas/KnowledgeType"
+        title:
+          type: string
+          minLength: 1
+        summary:
+          type: string
+        body:
+          type: string
+          minLength: 1
+        tags:
+          type: array
+          items:
+            type: string
+        middleware_type:
+          $ref: "#/components/schemas/MiddlewareType"
+        incident_ref:
+          type: string
+        status:
+          $ref: "#/components/schemas/KnowledgeStatus"
+
+    KnowledgeEntryPage:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/KnowledgeEntry"
+        total:
+          type: integer
+          minimum: 0
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+
+    KnowledgeSearchRequest:
+      type: object
+      properties:
+        q:
+          type: string
+        type:
+          $ref: "#/components/schemas/KnowledgeType"
+        tag:
+          type: string
+        middleware_type:
+          $ref: "#/components/schemas/MiddlewareType"
+        incident_ref:
+          type: string
+        page:
+          type: integer
+          minimum: 1
+          default: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+
+    KnowledgeDraftFromIncidentRequest:
+      type: object
+      required: [incident_id]
+      properties:
+        incident_id:
+          type: string
+        title:
+          type: string
+        include_signals:
+          type: boolean
+          default: true
+        include_diagnoses:
+          type: boolean
+          default: true
+        include_operations:
+          type: boolean
+          default: true
+
+    WhitelistEntry:
+      type: object
+      required: [id, tool, enabled]
+      properties:
+        id:
+          type: string
+        tool:
+          type: string
+          examples: [restart_workload]
+        param_pattern:
+          type: string
+          description: 可选的参数匹配模式；不填表示该工具全部匹配。
+          examples: ["namespace=business;workload=load-gen"]
+        description:
+          type: string
+        enabled:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+
+    Setting:
+      type: object
+      required: [auto_execution_enabled, whitelist, updated_at]
+      properties:
+        auto_execution_enabled:
+          type: boolean
+          description: 默认 false。
+        whitelist:
+          type: array
+          items:
+            $ref: "#/components/schemas/WhitelistEntry"
+        updated_at:
+          type: string
+          format: date-time
+        updated_by:
+          $ref: "#/components/schemas/UserSummary"
+
+    AutoExecutionSettingRequest:
+      type: object
+      required: [auto_execution_enabled]
+      properties:
+        auto_execution_enabled:
+          type: boolean
+        whitelist:
+          type: array
+          items:
+            $ref: "#/components/schemas/WhitelistEntry"
+
+    PageContext:
+      type: object
+      required: [route, page_title]
+      properties:
+        route:
+          type: string
+          examples: [/incidents/inc-20261208-0042]
+        page_title:
+          type: string
+          examples: [故障详情]
+        incident_id:
+          type: string
+        target_id:
+          type: string
+        summary:
+          type: string
+          examples: [当前针对故障 inc-20261208-0042]
+
+    Conversation:
+      type: object
+      required: [id, title, user_id, mode, status, created_at, updated_at, message_count]
+      properties:
+        id:
+          type: string
+          examples: [conv-20261208-03]
+        title:
+          type: string
+          examples: [checkout-api 为什么一直重启]
+        user_id:
+          type: string
+        mode:
+          $ref: "#/components/schemas/RunMode"
+        page_context:
+          $ref: "#/components/schemas/PageContext"
+        status:
+          $ref: "#/components/schemas/ConversationStatus"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        last_message_at:
+          type: string
+          format: date-time
+        message_count:
+          type: integer
+          minimum: 0
+        active_run_id:
+          type: string
+
+    ConversationPage:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Conversation"
+        total:
+          type: integer
+          minimum: 0
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+
+    CreateConversationRequest:
+      type: object
+      properties:
+        title:
+          type: string
+        mode:
+          $ref: "#/components/schemas/RunMode"
+        page_context:
+          $ref: "#/components/schemas/PageContext"
+
+    ToolCall:
+      type: object
+      required: [id, tool, args, status]
+      properties:
+        id:
+          type: string
+          examples: [tc-001]
+        operation_id:
+          type: string
+        tool:
+          type: string
+          examples: [query_logs]
+        args:
+          type: object
+          additionalProperties: true
+        risk:
+          $ref: "#/components/schemas/ToolRisk"
+        status:
+          $ref: "#/components/schemas/ToolCallStatus"
+        requires_approval:
+          type: boolean
+        result_summary:
+          type: string
+          examples: [返回 48 行日志，发现 exec format error]
+        error:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+
+    Message:
+      type: object
+      required: [id, conversation_id, role, content, status, created_at]
+      properties:
+        id:
+          type: string
+        conversation_id:
+          type: string
+        role:
+          $ref: "#/components/schemas/MessageRole"
+        content:
+          type: string
+        status:
+          $ref: "#/components/schemas/MessageStatus"
+        created_at:
+          type: string
+          format: date-time
+        run_id:
+          type: string
+        tool_call:
+          $ref: "#/components/schemas/ToolCall"
+        tool_calls:
+          type: array
+          items:
+            $ref: "#/components/schemas/ToolCall"
+        diagnosis_id:
+          type: string
+
+    MessagePage:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Message"
+        total:
+          type: integer
+          minimum: 0
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+
+    AgentRun:
+      type: object
+      required:
+        - id
+        - conversation_id
+        - mode
+        - status
+        - created_at
+        - tool_call_count
+      properties:
+        id:
+          type: string
+          examples: [run-20261208-0017]
+        conversation_id:
+          type: string
+        mode:
+          $ref: "#/components/schemas/RunMode"
+        status:
+          $ref: "#/components/schemas/RunStatus"
+        prompt:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        tool_call_count:
+          type: integer
+          minimum: 0
+        error:
+          type: string
+        aborted_reason:
+          type: string
+        diagnosis_id:
+          type: string
+
+    CreateRunRequest:
+      type: object
+      required: [mode, prompt]
+      properties:
+        conversation_id:
+          type: string
+          description: 省略时 platform 创建新会话。
+        mode:
+          $ref: "#/components/schemas/RunMode"
+        prompt:
+          type: string
+          minLength: 1
+        page_context:
+          $ref: "#/components/schemas/PageContext"
+        incident_id:
+          type: string
+          description: diagnose 模式必填；chat 模式在故障页打开时自动带上。
+
+    RunEventBase:
+      type: object
+      required: [run_id, seq, at]
+      properties:
+        run_id:
+          type: string
+        seq:
+          type: integer
+          minimum: 0
+        at:
+          type: string
+          format: date-time
+
+    MessageDeltaData:
+      type: object
+      required: [message_id, delta]
+      properties:
+        message_id:
+          type: string
+        delta:
+          type: string
+
+    ToolStartedData:
+      type: object
+      required: [tool_call_id, tool, params, status]
+      properties:
+        tool_call_id:
+          type: string
+        tool:
+          type: string
+        params:
+          type: object
+          additionalProperties: true
+        status:
+          $ref: "#/components/schemas/ToolCallStatus"
+        risk:
+          $ref: "#/components/schemas/ToolRisk"
+        requires_approval:
+          type: boolean
+
+    ToolFinishedData:
+      type: object
+      required: [tool_call_id, status, summary]
+      properties:
+        tool_call_id:
+          type: string
+        status:
+          $ref: "#/components/schemas/ToolCallStatus"
+        summary:
+          type: string
+        operation_id:
+          type: string
+        error:
+          type: string
+
+    RunStatusData:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: "#/components/schemas/RunStatus"
+        message:
+          type: string
+
+    RunCompletedData:
+      type: object
+      properties:
+        message:
+          $ref: "#/components/schemas/Message"
+        diagnosis:
+          $ref: "#/components/schemas/Diagnosis"
+        summary:
+          type: string
+
+    RunAbortedData:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          examples: [已达到 20 次工具调用上限]
+
+    RunFailedData:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+        retryable:
+          type: boolean
+
+    DiagnosisCompletedData:
+      type: object
+      required: [diagnosis]
+      properties:
+        diagnosis:
+          $ref: "#/components/schemas/Diagnosis"
+
+    MessageDeltaEvent:
+      allOf:
+        - $ref: "#/components/schemas/RunEventBase"
+        - type: object
+          required: [type, data]
+          properties:
+            type:
+              type: string
+              enum: [message.delta]
+            data:
+              $ref: "#/components/schemas/MessageDeltaData"
+
+    ToolStartedEvent:
+      allOf:
+        - $ref: "#/components/schemas/RunEventBase"
+        - type: object
+          required: [type, data]
+          properties:
+            type:
+              type: string
+              enum: [tool.started]
+            data:
+              $ref: "#/components/schemas/ToolStartedData"
+
+    ToolFinishedEvent:
+      allOf:
+        - $ref: "#/components/schemas/RunEventBase"
+        - type: object
+          required: [type, data]
+          properties:
+            type:
+              type: string
+              enum: [tool.finished]
+            data:
+              $ref: "#/components/schemas/ToolFinishedData"
+
+    RunStatusEvent:
+      allOf:
+        - $ref: "#/components/schemas/RunEventBase"
+        - type: object
+          required: [type, data]
+          properties:
+            type:
+              type: string
+              enum: [run.status]
+            data:
+              $ref: "#/components/schemas/RunStatusData"
+
+    RunCompletedEvent:
+      allOf:
+        - $ref: "#/components/schemas/RunEventBase"
+        - type: object
+          required: [type, data]
+          properties:
+            type:
+              type: string
+              enum: [run.completed]
+            data:
+              $ref: "#/components/schemas/RunCompletedData"
+
+    RunAbortedEvent:
+      allOf:
+        - $ref: "#/components/schemas/RunEventBase"
+        - type: object
+          required: [type, data]
+          properties:
+            type:
+              type: string
+              enum: [run.aborted]
+            data:
+              $ref: "#/components/schemas/RunAbortedData"
+
+    RunFailedEvent:
+      allOf:
+        - $ref: "#/components/schemas/RunEventBase"
+        - type: object
+          required: [type, data]
+          properties:
+            type:
+              type: string
+              enum: [run.failed]
+            data:
+              $ref: "#/components/schemas/RunFailedData"
+
+    DiagnosisCompletedEvent:
+      allOf:
+        - $ref: "#/components/schemas/RunEventBase"
+        - type: object
+          required: [type, data]
+          properties:
+            type:
+              type: string
+              enum: [diagnosis.completed]
+            data:
+              $ref: "#/components/schemas/DiagnosisCompletedData"
+
+    RunEvent:
+      oneOf:
+        - $ref: "#/components/schemas/MessageDeltaEvent"
+        - $ref: "#/components/schemas/ToolStartedEvent"
+        - $ref: "#/components/schemas/ToolFinishedEvent"
+        - $ref: "#/components/schemas/RunStatusEvent"
+        - $ref: "#/components/schemas/RunCompletedEvent"
+        - $ref: "#/components/schemas/RunAbortedEvent"
+        - $ref: "#/components/schemas/RunFailedEvent"
+        - $ref: "#/components/schemas/DiagnosisCompletedEvent"
+      discriminator:
+        propertyName: type
+        mapping:
+          message.delta: "#/components/schemas/MessageDeltaEvent"
+          tool.started: "#/components/schemas/ToolStartedEvent"
+          tool.finished: "#/components/schemas/ToolFinishedEvent"
+          run.status: "#/components/schemas/RunStatusEvent"
+          run.completed: "#/components/schemas/RunCompletedEvent"
+          run.aborted: "#/components/schemas/RunAbortedEvent"
+          run.failed: "#/components/schemas/RunFailedEvent"
+          diagnosis.completed: "#/components/schemas/DiagnosisCompletedEvent"

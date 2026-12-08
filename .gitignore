@@ -1,0 +1,32 @@
+# Secrets
+.env
+deploy/.env
+*.pem
+*.key
+*.crt
+
+# Node
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+coverage/
+**/coverage/
+*.tsbuildinfo
+
+# Go
+bin/
+*.test
+*.out
+
+# Tooling and OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.cache/
+.scratch/runtime/
+
+# Local artifacts
+*.log
+docs/img/*.webm

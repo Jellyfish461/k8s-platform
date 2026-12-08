@@ -1,0 +1,10 @@
+.git
+.github
+.scratch
+.env
+**/.env
+**/node_modules
+**/dist
+**/coverage
+docs/img
+*.log

@@ -1,0 +1,23 @@
+{
+  "version": "4",
+  "status": "firing",
+  "receiver": "platform",
+  "groupKey": "{}:{alertname=\"SampleAlert\"}",
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "SampleAlert",
+        "severity": "warning",
+        "namespace": "business",
+        "pod": "sample-pod"
+      },
+      "annotations": {
+        "summary": "Synthetic alert from make fake-alert"
+      },
+      "startsAt": "2026-12-08T00:00:00Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "fingerprint": "sample-fingerprint"
+    }
+  ]
+}

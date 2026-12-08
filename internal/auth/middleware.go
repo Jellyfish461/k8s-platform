@@ -1,0 +1,73 @@
+package auth
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+)
+
+const identityContextKey = "k8s-platform.identity"
+
+func RequireBearer(signer *Signer) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		header := c.GetHeader("Authorization")
+		parts := strings.SplitN(header, " ", 2)
+		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.TrimSpace(parts[1]) == "" {
+			abortUnauthorized(c)
+			return
+		}
+
+		identity, err := signer.Verify(strings.TrimSpace(parts[1]))
+		if err != nil {
+			abortUnauthorized(c)
+			return
+		}
+
+		c.Set(identityContextKey, identity)
+		c.Next()
+	}
+}
+
+func RequireRoles(roles ...Role) gin.HandlerFunc {
+	allowed := make(map[Role]struct{}, len(roles))
+	for _, role := range roles {
+		allowed[role] = struct{}{}
+	}
+
+	return func(c *gin.Context) {
+		identity, ok := IdentityFrom(c)
+		if !ok {
+			abortUnauthorized(c)
+			return
+		}
+		if _, ok := allowed[identity.Role]; !ok {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"error": gin.H{
+					"code":    "forbidden",
+					"message": "当前角色无权执行此操作",
+				},
+			})
+			return
+		}
+		c.Next()
+	}
+}
+
+func IdentityFrom(c *gin.Context) (Identity, bool) {
+	value, ok := c.Get(identityContextKey)
+	if !ok {
+		return Identity{}, false
+	}
+	identity, ok := value.(Identity)
+	return identity, ok
+}
+
+func abortUnauthorized(c *gin.Context) {
+	c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+		"error": gin.H{
+			"code":    "unauthorized",
+			"message": "请先登录或重新登录",
+		},
+	})
+}

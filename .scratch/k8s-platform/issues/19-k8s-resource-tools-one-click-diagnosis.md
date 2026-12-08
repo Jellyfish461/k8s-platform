@@ -1,0 +1,15 @@
+# 19: K8s 资源工具与一键诊断 → 演示 #2
+
+**What to build:** Agent 的深度诊断路径：`mcp-server` 新增只读工具 `get_resource`、`describe_resource`（按目标 / namespace / kind / name）；**diagnose 运行模式**：agent 服务把写入工具设为 hidden（此时可用一个仅用于测试的假写入工具验证），mcp-server 根据会话 token 的 `mode=diagnose` 拒绝任何写入工具（双重实施）；五段提示的 diagnose 变体，上下文含该故障的信号、规则诊断、时间线、目标 / 命名空间、`kb_refs` 的 SOP 正文（25 前为空）；输出契约 `{root_causes[], steps_taken[], remediation[], summary}`，取最终文本解析，失败重试一次，之前的工具调用全部记为 steps_taken；platform 把结果写回为 Agent 诊断（source=agent），与规则诊断并列展示；故障页“一键诊断”按钮显示运行进度（工具卡片实时出现）与结果；remediation 以“提议”展示，“发起处置”按钮禁用（24 实现）。**演示 #2**：对 06 的 CrashLoop 故障点一键诊断，Agent 查事件、日志、资源描述后说出 Pod 为什么重启。
+
+**Blocked by:** 16, 18
+
+**Status:** ready-for-agent
+
+- [ ] 演示 #2 在运维机部署形态下跑通，记录进 `docs/DEMO.md`
+- [ ] 一键诊断运行中工具卡片实时出现；结束后故障详情出现 Agent 诊断（根因候选、已执行步骤、处置提议、摘要），状态为 diagnosed
+- [ ] diagnose 模式下写入工具对 LLM 不可见（tools/list 不含）；即使直接调用，mcp-server 因 mode 拒绝并记录一条失败操作
+- [ ] 假 LLM 第一次返回非法 JSON、第二次合法 → 最终有 Agent 诊断；两次都非法 → 故障有明确的“诊断失败”提示而非空白
+- [ ] steps_taken 与操作记录一一对应
+- [ ] 测试（API 缝 + 假 LLM；MCP 缝）：模式拒绝、契约解析两条、写回一条
+- [ ] 若 09b 已完成：复用其一键诊断的运行态组件（进度、工具卡片、结果），事件源换成真实 SSE，Agent 诊断区块切到真实数据；否则按本 ticket 原样实现
