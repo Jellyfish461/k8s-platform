@@ -21,7 +21,8 @@ const incidentSelect = `
 		i.opened_at, i.diagnosed_at, i.sealed_at, i.last_signal_at, i.closed_at, i.resolution,
 		(SELECT count(*) FROM signals s WHERE s.incident_id = i.id),
 		(SELECT count(*) FROM signals s WHERE s.incident_id = i.id AND s.suppressed),
-		(SELECT count(*) FROM operations o WHERE o.incident_id = i.id)
+		(SELECT count(*) FROM operations o WHERE o.incident_id = i.id),
+		(SELECT count(*) FROM diagnoses d WHERE d.incident_id = i.id)
 	FROM incidents i
 `
 
@@ -725,6 +726,7 @@ func scanIncident(row rowScanner) (Incident, error) {
 		&incident.Summary, &roots, &links,
 		&incident.OpenedAt, &diagnosedAt, &sealedAt, &incident.LastSignalAt, &closedAt, &incident.Resolution,
 		&incident.SignalCount, &incident.SuppressedSignalCount, &incident.OperationCount,
+		&incident.DiagnosisCount,
 	)
 	if err != nil {
 		return Incident{}, fmt.Errorf("scan incident: %w", err)
@@ -736,7 +738,6 @@ func scanIncident(row rowScanner) (Incident, error) {
 	incident.ClosedAt = timePointer(closedAt)
 	incident.RootCauseTags = decodeStringArray(roots)
 	incident.LinksToPrevious = decodeStringArray(links)
-	incident.DiagnosisCount = 0
 	return incident, nil
 }
 
@@ -758,8 +759,12 @@ func (p *Postgres) GetIncident(ctx context.Context, id string) (IncidentDetail, 
 	if err != nil {
 		return IncidentDetail{}, err
 	}
+	diagnoses, err := p.listIncidentDiagnoses(ctx, id)
+	if err != nil {
+		return IncidentDetail{}, err
+	}
 
-	timeline := make([]IncidentTimelineEntry, 0, len(signals)+len(operations)+1)
+	timeline := make([]IncidentTimelineEntry, 0, len(signals)+len(operations)+len(diagnoses)+1)
 	for _, signal := range signals {
 		statusLabel := "活跃"
 		if signal.Status == "resolved" {
@@ -788,6 +793,21 @@ func (p *Postgres) GetIncident(ctx context.Context, id string) (IncidentDetail, 
 			Status: operation.Status,
 		})
 	}
+	for _, diagnosis := range diagnoses {
+		title := "规则诊断"
+		if diagnosis.Source == "agent" {
+			title = "Agent 诊断"
+		}
+		timeline = append(timeline, IncidentTimelineEntry{
+			ID:     "tl-" + diagnosis.ID,
+			Type:   "diagnosis",
+			At:     diagnosis.CreatedAt,
+			Title:  title,
+			Detail: diagnosis.Summary,
+			RefID:  diagnosis.ID,
+			Status: diagnosis.Source,
+		})
+	}
 	if incident.ClosedAt != nil {
 		timeline = append(timeline, IncidentTimelineEntry{
 			ID:     "tl-closure-" + incident.ID,
@@ -805,7 +825,7 @@ func (p *Postgres) GetIncident(ctx context.Context, id string) (IncidentDetail, 
 	return IncidentDetail{
 		Incident:   incident,
 		Signals:    signals,
-		Diagnoses:  []json.RawMessage{},
+		Diagnoses:  diagnoses,
 		Timeline:   timeline,
 		Operations: operations,
 	}, nil

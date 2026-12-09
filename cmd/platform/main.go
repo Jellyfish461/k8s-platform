@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/eventmanager"
 	"k8s-platform/internal/kube"
+	"k8s-platform/internal/rules"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/targets"
 )
@@ -27,10 +29,42 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
+	seedRulesOnly := flag.Bool("seed-rules", false, "seed diagnosis rules from YAML and exit")
+	flag.Parse()
+	if *seedRulesOnly {
+		if err := runSeedRules(); err != nil {
+			slog.Error("seed rules stopped", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		slog.Error("platform stopped", "error", err)
 		os.Exit(1)
 	}
+}
+
+func runSeedRules() error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	dsn, err := requiredEnv("PLATFORM_DATABASE_URL")
+	if err != nil {
+		return err
+	}
+	repository, err := store.Open(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer repository.Close()
+
+	ruleService := rules.NewService(repository, repository, repository)
+	count, err := seedDiagnosisRules(ctx, ruleService)
+	if err != nil {
+		return err
+	}
+	slog.Info("diagnosis rules seeded", "count", count, "mode", "seed-only")
+	return nil
 }
 
 func run() error {
@@ -112,10 +146,22 @@ func run() error {
 	if _, err := repository.UpsertAdmin(ctx, adminEmail, adminName, passwordHash); err != nil {
 		return err
 	}
+	ruleService := rules.NewService(repository, repository, repository)
+	seededRules, err := seedDiagnosisRules(ctx, ruleService)
+	if err != nil {
+		return err
+	}
+	slog.Info("diagnosis rules seeded", "count", seededRules)
+	backfilledDiagnoses, err := ruleService.Backfill(ctx, repository, 500)
+	if err != nil {
+		return fmt.Errorf("backfill diagnoses: %w", err)
+	}
+	slog.Info("diagnosis backfill complete", "count", backfilledDiagnoses)
 	converger := convergence.NewService(
 		repository,
 		convergence.NewRedisWindowStore(redisClient),
 		convergenceConfig,
+		convergence.WithDiagnoser(ruleService),
 	)
 	go converger.RunSealer(ctx)
 
@@ -185,6 +231,21 @@ func run() error {
 		}
 		return err
 	}
+}
+
+func seedDiagnosisRules(ctx context.Context, ruleService *rules.Service) (int, error) {
+	count, err := ruleService.Seed(ctx, rules.BuiltinDiagnosisFS())
+	if err != nil {
+		return 0, fmt.Errorf("seed built-in diagnosis rules: %w", err)
+	}
+	if rulesDir := env("PLATFORM_RULES_DIR", ""); rulesDir != "" {
+		externalRules, err := ruleService.Seed(ctx, os.DirFS(rulesDir))
+		if err != nil {
+			return 0, fmt.Errorf("seed rules from %s: %w", rulesDir, err)
+		}
+		count += externalRules
+	}
+	return count, nil
 }
 
 func requiredEnv(key string) (string, error) {

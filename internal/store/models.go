@@ -133,9 +133,78 @@ type IncidentTimelineEntry struct {
 type IncidentDetail struct {
 	Incident   Incident                `json:"incident"`
 	Signals    []Signal                `json:"signals"`
-	Diagnoses  []json.RawMessage       `json:"diagnoses"`
+	Diagnoses  []Diagnosis             `json:"diagnoses"`
 	Timeline   []IncidentTimelineEntry `json:"timeline"`
 	Operations []Operation             `json:"operations"`
+}
+
+type Diagnosis struct {
+	ID          string               `json:"id"`
+	IncidentID  string               `json:"incident_id"`
+	Source      string               `json:"source"`
+	Summary     string               `json:"summary"`
+	RootCauses  []RootCauseCandidate `json:"root_causes"`
+	Steps       []DiagnosisStep      `json:"steps"`
+	Remediation []Remediation        `json:"remediation"`
+	KBRefs      []string             `json:"kb_refs"`
+	Model       string               `json:"model,omitempty"`
+	RunID       string               `json:"run_id,omitempty"`
+	CreatedAt   time.Time            `json:"created_at"`
+}
+
+type RootCauseCandidate struct {
+	Cause      string              `json:"cause"`
+	Confidence float64             `json:"confidence"`
+	Evidence   []RootCauseEvidence `json:"evidence"`
+}
+
+type RootCauseEvidence struct {
+	Kind       string     `json:"kind"`
+	Summary    string     `json:"summary"`
+	Ref        string     `json:"ref,omitempty"`
+	ObservedAt *time.Time `json:"observed_at,omitempty"`
+}
+
+type DiagnosisStep struct {
+	Order      int        `json:"order"`
+	Title      string     `json:"title"`
+	Detail     string     `json:"detail,omitempty"`
+	Tool       string     `json:"tool,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+	Status     string     `json:"status"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+type Remediation struct {
+	ID               string         `json:"id,omitempty"`
+	Title            string         `json:"title,omitempty"`
+	Description      string         `json:"description"`
+	Tool             string         `json:"tool,omitempty"`
+	Params           map[string]any `json:"params,omitempty"`
+	Risk             string         `json:"risk,omitempty"`
+	RequiresApproval bool           `json:"requires_approval"`
+	Status           string         `json:"status"`
+	OperationID      string         `json:"operation_id,omitempty"`
+}
+
+type RuleRecord struct {
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Enabled     bool            `json:"enabled"`
+	Priority    int             `json:"priority"`
+	Match       json.RawMessage `json:"match"`
+	Cause       string          `json:"cause"`
+	Confidence  float64         `json:"confidence"`
+	Summary     string          `json:"summary"`
+	Steps       json.RawMessage `json:"steps"`
+	Remediation json.RawMessage `json:"remediation"`
+	KBRefs      json.RawMessage `json:"kb_refs"`
+	SourceFile  string          `json:"source_file"`
+	YAML        string          `json:"yaml"`
+	CreatedAt   time.Time       `json:"created_at"`
+	UpdatedAt   time.Time       `json:"updated_at"`
 }
 
 type IncidentCounts struct {

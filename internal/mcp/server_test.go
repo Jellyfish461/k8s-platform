@@ -80,7 +80,7 @@ func TestMCPInitializeAndToolsList(t *testing.T) {
 func TestMCPToolCallRecordsOperations(t *testing.T) {
 	handler, repo, sessionSigner, _ := newTestMCP(t)
 
-	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_incidents","arguments":{"status":["open"]}}}`)
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_incidents","arguments":{}}}`)
 	if call.Code != http.StatusOK {
 		t.Fatalf("tools/call status = %d, body = %s", call.Code, call.Body.String())
 	}
@@ -167,6 +167,44 @@ func TestMCPToolCallRecordsOperations(t *testing.T) {
 	}
 }
 
+func TestMCPGetIncidentReturnsRuleDiagnosis(t *testing.T) {
+	handler, _, _, _ := newTestMCP(t)
+
+	get := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"get_incident","arguments":{"incident_id":"inc-test-1"}}}`)
+	if get.Code != http.StatusOK {
+		t.Fatalf("get_incident status = %d, body = %s", get.Code, get.Body.String())
+	}
+	response := decodeRPC(t, get)
+	var result toolResult
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		t.Fatalf("decode get_incident result: %v", err)
+	}
+	if result.IsError || len(result.Content) == 0 {
+		t.Fatalf("unexpected get_incident error: %+v", result)
+	}
+	text, ok := result.Content[0]["text"].(string)
+	if !ok {
+		t.Fatalf("get_incident content is not text: %+v", result.Content)
+	}
+	var detail store.IncidentDetail
+	if err := json.Unmarshal([]byte(text), &detail); err != nil {
+		t.Fatalf("decode incident detail: %v", err)
+	}
+	if detail.Incident.Status != "diagnosed" {
+		t.Fatalf("incident status = %q, want diagnosed", detail.Incident.Status)
+	}
+	if len(detail.Diagnoses) != 1 {
+		t.Fatalf("diagnoses = %d, want 1", len(detail.Diagnoses))
+	}
+	diagnosis := detail.Diagnoses[0]
+	if diagnosis.Source != "rules" || len(diagnosis.RootCauses) != 1 {
+		t.Fatalf("unexpected diagnosis: %+v", diagnosis)
+	}
+	if diagnosis.RootCauses[0].Confidence != 0.82 {
+		t.Fatalf("confidence = %v, want 0.82", diagnosis.RootCauses[0].Confidence)
+	}
+}
+
 func TestMCPToolCallReportsAuditCompletionFailure(t *testing.T) {
 	handler, repo, _, _ := newTestMCP(t)
 	repo.failCompletion = true
@@ -249,12 +287,13 @@ func newTestMCP(t *testing.T) (http.Handler, *fakeMCPRepository, *auth.SessionSi
 		incidents: []store.Incident{{
 			ID:              "inc-test-1",
 			Title:           "checkout-api 持续 CrashLoopBackOff",
-			Status:          "open",
+			Status:          "diagnosed",
 			Severity:        "critical",
 			GroupKey:        "business/checkout-api",
 			Namespace:       "business",
 			Workload:        "checkout-api",
 			SignalCount:     1,
+			DiagnosisCount:  1,
 			RootCauseTags:   []string{},
 			LinksToPrevious: []string{},
 			OpenedAt:        time.Now().UTC().Add(-time.Minute),
@@ -293,6 +332,34 @@ func newTestMCP(t *testing.T) (http.Handler, *fakeMCPRepository, *auth.SessionSi
 			LastSeen:    time.Now().UTC(),
 			CreatedAt:   time.Now().UTC().Add(-time.Minute),
 		}},
+		diagnoses: map[string][]store.Diagnosis{"inc-test-1": {{
+			ID:         "diag-rules-1",
+			IncidentID: "inc-test-1",
+			Source:     "rules",
+			Summary:    "应用容器持续崩溃重启",
+			RootCauses: []store.RootCauseCandidate{{
+				Cause:      "Pod 容器反复退出，触发 CrashLoopBackOff",
+				Confidence: 0.82,
+				Evidence: []store.RootCauseEvidence{{
+					Kind:    "signal",
+					Summary: "告警 KubePodCrashLooping",
+					Ref:     "sig-test-1",
+				}},
+			}},
+			Steps: []store.DiagnosisStep{{
+				Order:  1,
+				Title:  "查看容器退出码与最后日志",
+				Status: "skipped",
+			}},
+			Remediation: []store.Remediation{{
+				Title:            "回滚最近一次工作负载变更",
+				Description:      "回滚到上一个稳定 revision",
+				RequiresApproval: false,
+				Status:           "proposed",
+			}},
+			KBRefs:    []string{"SOP-CrashLoop"},
+			CreatedAt: time.Now().UTC(),
+		}}},
 		operations: map[string]store.Operation{},
 	}
 	sessionSigner, err := auth.NewSessionSigner(strings.Repeat("t", 32), "k8s-platform-test", time.Hour)
@@ -310,6 +377,7 @@ func newTestMCP(t *testing.T) (http.Handler, *fakeMCPRepository, *auth.SessionSi
 type fakeMCPRepository struct {
 	incidents      []store.Incident
 	signals        map[string][]store.Signal
+	diagnoses      map[string][]store.Diagnosis
 	events         []store.Signal
 	operations     map[string]store.Operation
 	operationSeq   int
@@ -353,7 +421,7 @@ func (f *fakeMCPRepository) GetIncident(_ context.Context, id string) (store.Inc
 			return store.IncidentDetail{
 				Incident:   incident,
 				Signals:    f.signals[id],
-				Diagnoses:  []json.RawMessage{},
+				Diagnoses:  append([]store.Diagnosis{}, f.diagnoses[id]...),
 				Timeline:   []store.IncidentTimelineEntry{},
 				Operations: []store.Operation{},
 			}, nil

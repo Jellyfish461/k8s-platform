@@ -157,6 +157,8 @@ k8s-platform/
 
 YAML 规则存 PG（migration seed），每条：`match`（alertname / label 条件 / event reason / 目标类型 + 检查项）→ `cause`、`confidence`、`steps`、`remediation`、`kb_refs`。在故障创建和每条新信号到达时求值，多命中按 confidence 排序，零命中也产出诊断。抑制规则同为 YAML。
 
+内置诊断规则位于 `internal/rules/builtin/diagnosis/*.yaml`，字段说明见同目录 `README.md`。platform 启动时按 `id` 将 YAML 与解析后的匹配字段 upsert 到 `rules` 表（原始 YAML 保存在 `rules.yaml` 列）；设置 `PLATFORM_RULES_DIR` 时可再加载一个挂载目录中的 YAML。`platform --seed-rules`（运维栈 `make seed-rules`）可只重新 seed 而不重启服务，因此新增规则只需新增 YAML 并重新 seed，不改 Go 代码。规则求值发生在信号已落库之后：命中与零命中都会写一条 `source=rules` 的诊断，并把 `open` 故障推进为 `diagnosed`；启动时会对缺少规则诊断的历史故障做一次回填。`target_type` / `check_item` 从信号标签读取，供巡检发现等非告警信号匹配。
+
 ## 8. 巡检
 
 进程内调度（cron）+ Redis leader 锁；每种巡检是注册在代码里的检查项，排期在配置：Redis 内存与连接、Kafka 消费延迟、MySQL 慢查询、Nginx `nginx -t`（经 client-go exec）。结果写巡检报告；越阈值合成为巡检发现注入收敛管道。

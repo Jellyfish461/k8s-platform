@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
@@ -21,6 +22,7 @@ import (
 
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/convergence"
+	"k8s-platform/internal/rules"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/targets"
 )
@@ -615,6 +617,168 @@ func postAlertFixture(t *testing.T, router http.Handler, alert alertFixture) web
 	return decoded
 }
 
+func TestIncidentDetailReturnsRuleDiagnosis(t *testing.T) {
+	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	now := time.Now().UTC()
+	incident := store.Incident{
+		ID:              "inc-rules",
+		Title:           "checkout-api 持续 CrashLoopBackOff",
+		Status:          "diagnosed",
+		Severity:        "warning",
+		GroupKey:        "business/checkout-api/KubePodCrashLooping",
+		Namespace:       "business",
+		Workload:        "checkout-api",
+		OpenedAt:        now.Add(-time.Minute),
+		LastSignalAt:    now,
+		RootCauseTags:   []string{},
+		LinksToPrevious: []string{},
+	}
+	harness.repo.incidents = append(harness.repo.incidents, incident)
+	harness.repo.signals[incident.ID] = []store.Signal{{
+		ID:          "sig-rules",
+		IncidentID:  incident.ID,
+		Kind:        "alert",
+		Source:      "alertmanager",
+		Fingerprint: "fp-rules",
+		Name:        "KubePodCrashLooping",
+		Message:     "Pod 在 10 分钟内重启 12 次",
+		Severity:    "warning",
+		Status:      "active",
+		Count:       1,
+		Labels:      map[string]string{"alertname": "KubePodCrashLooping"},
+		FirstSeen:   now.Add(-time.Minute),
+		LastSeen:    now,
+		CreatedAt:   now.Add(-time.Minute),
+	}}
+	harness.repo.diagnoses[incident.ID] = []store.Diagnosis{{
+		ID:         "diag-rules-1",
+		IncidentID: incident.ID,
+		Source:     "rules",
+		Summary:    "应用容器持续崩溃重启",
+		RootCauses: []store.RootCauseCandidate{{
+			Cause:      "Pod 容器反复退出，触发 CrashLoopBackOff",
+			Confidence: 0.82,
+			Evidence: []store.RootCauseEvidence{{
+				Kind:    "signal",
+				Summary: "告警 KubePodCrashLooping",
+				Ref:     "sig-rules",
+			}},
+		}},
+		Steps: []store.DiagnosisStep{{
+			Order:  1,
+			Title:  "查看容器退出码与最后日志",
+			Status: "skipped",
+		}},
+		Remediation: []store.Remediation{{
+			Title:            "回滚最近一次工作负载变更",
+			Description:      "回滚到上一个稳定 revision",
+			RequiresApproval: false,
+			Status:           "proposed",
+		}},
+		KBRefs:    []string{"SOP-CrashLoop"},
+		CreatedAt: now,
+	}}
+
+	detail := fetchIncidentDetail(t, harness.router, incident.ID)
+	if detail.Incident.Status != "diagnosed" {
+		t.Fatalf("incident status = %q, want diagnosed", detail.Incident.Status)
+	}
+	if detail.Incident.DiagnosisCount != 1 {
+		t.Fatalf("diagnosis_count = %d, want 1", detail.Incident.DiagnosisCount)
+	}
+	if len(detail.Diagnoses) != 1 {
+		t.Fatalf("diagnoses = %d, want 1", len(detail.Diagnoses))
+	}
+	diagnosis := detail.Diagnoses[0]
+	if diagnosis.Source != "rules" || len(diagnosis.RootCauses) != 1 {
+		t.Fatalf("unexpected diagnosis: %+v", diagnosis)
+	}
+	if diagnosis.RootCauses[0].Confidence != 0.82 {
+		t.Fatalf("confidence = %v, want 0.82", diagnosis.RootCauses[0].Confidence)
+	}
+	if len(diagnosis.Steps) != 1 || diagnosis.Steps[0].Status != "skipped" {
+		t.Fatalf("unexpected steps: %+v", diagnosis.Steps)
+	}
+	if len(diagnosis.KBRefs) != 1 || diagnosis.KBRefs[0] != "SOP-CrashLoop" {
+		t.Fatalf("unexpected kb_refs: %+v", diagnosis.KBRefs)
+	}
+}
+
+func TestRuleDiagnosisFlowsFromWebhookToIncidentDetail(t *testing.T) {
+	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	ruleService := rules.NewService(harness.repo, harness.repo, harness.repo)
+	if _, err := ruleService.Seed(context.Background(), fstest.MapFS{
+		"crashloop.yaml": {Data: []byte(`id: app-crashloop
+name: 应用 CrashLoop
+match:
+  alertname: KubePodCrashLooping
+cause: Pod 容器反复退出，触发 CrashLoopBackOff
+confidence: 0.82
+summary: 应用容器持续崩溃重启
+steps:
+  - title: 查看容器退出码与最后日志
+    detail: 关注 exit code 1/137
+remediation:
+  - title: 回滚最近一次工作负载变更
+    description: 回滚到上一个稳定 revision
+kb_refs:
+  - SOP-CrashLoop
+`)},
+	}); err != nil {
+		t.Fatalf("seed rule: %v", err)
+	}
+
+	redisClient := redis.NewClient(&redis.Options{Addr: harness.redis.Addr()})
+	t.Cleanup(func() { _ = redisClient.Close() })
+	converger := convergence.NewService(
+		harness.repo,
+		convergence.NewRedisWindowStore(redisClient),
+		convergence.DefaultConfig(),
+		convergence.WithClock(harness.clock.Now),
+		convergence.WithDiagnoser(ruleService),
+	)
+	router := NewServer(harness.repo, harness.signer, Options{
+		Version:       "test",
+		InternalToken: harness.internalToken,
+		SessionSigner: harness.sessionSigner,
+		Converger:     converger,
+	})
+
+	response := postAlertFixture(t, router, alertFixture{
+		Name:        "KubePodCrashLooping",
+		Fingerprint: "fp-rule-diagnosis-flow",
+		Severity:    "warning",
+		Namespace:   "business",
+		Workload:    "checkout-api",
+		Pod:         "checkout-api-1",
+		Summary:     "checkout-api 持续 CrashLoopBackOff",
+		StartsAt:    harness.clock.Now(),
+	})
+	if len(response.Incidents) != 1 {
+		t.Fatalf("incidents = %v, want 1", response.Incidents)
+	}
+
+	detail := fetchIncidentDetail(t, router, response.Incidents[0])
+	if detail.Incident.Status != "diagnosed" {
+		t.Fatalf("incident status = %q, want diagnosed", detail.Incident.Status)
+	}
+	if len(detail.Diagnoses) != 1 || detail.Diagnoses[0].Source != "rules" {
+		t.Fatalf("unexpected diagnoses: %+v", detail.Diagnoses)
+	}
+	diagnosis := detail.Diagnoses[0]
+	if len(diagnosis.RootCauses) != 1 ||
+		diagnosis.RootCauses[0].Confidence != 0.82 {
+		t.Fatalf("unexpected root causes: %+v", diagnosis.RootCauses)
+	}
+	if len(diagnosis.Steps) != 1 || len(diagnosis.Remediation) != 1 ||
+		len(diagnosis.KBRefs) != 1 || diagnosis.KBRefs[0] != "SOP-CrashLoop" {
+		t.Fatalf("unexpected diagnosis payload: %+v", diagnosis)
+	}
+	if detail.Incident.DiagnosisCount != 1 {
+		t.Fatalf("diagnosis_count = %d, want 1", detail.Incident.DiagnosisCount)
+	}
+}
+
 func fetchIncidentDetail(t *testing.T, router http.Handler, incidentID string) store.IncidentDetail {
 	t.Helper()
 	token := loginToken(t, router.(*gin.Engine), "viewer@example.invalid", "viewer-password")
@@ -669,6 +833,7 @@ func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time)
 		operations:   map[string]store.Operation{},
 		incidents:    []store.Incident{},
 		signals:      map[string][]store.Signal{},
+		diagnoses:    map[string][]store.Diagnosis{},
 		settings:     store.AutoExecution{Whitelist: []store.WhitelistRule{}},
 	}
 	addUser(t, repo, "admin-1", "admin@example.invalid", "平台管理员", auth.RoleAdmin, "correct-password")
@@ -802,9 +967,12 @@ type fakeRepository struct {
 	operations   map[string]store.Operation
 	incidents    []store.Incident
 	signals      map[string][]store.Signal
+	diagnoses    map[string][]store.Diagnosis
+	rules        []store.RuleRecord
 	settings     store.AutoExecution
 	alertSeq     int
 	operationSeq int
+	diagnosisSeq int
 }
 
 func (f *fakeRepository) FindUserByEmail(_ context.Context, email string) (store.User, error) {
@@ -1362,6 +1530,7 @@ func (f *fakeRepository) GetIncident(_ context.Context, id string) (store.Incide
 			}
 		}
 		incident.OperationCount = len(operations)
+		incident.DiagnosisCount = len(f.diagnoses[id])
 		timeline := make([]store.IncidentTimelineEntry, 0, len(signals)+len(operations))
 		for _, signal := range signals {
 			timeline = append(timeline, store.IncidentTimelineEntry{
@@ -1393,12 +1562,65 @@ func (f *fakeRepository) GetIncident(_ context.Context, id string) (store.Incide
 		return store.IncidentDetail{
 			Incident:   incident,
 			Signals:    signals,
-			Diagnoses:  []json.RawMessage{},
+			Diagnoses:  append([]store.Diagnosis{}, f.diagnoses[id]...),
 			Timeline:   timeline,
 			Operations: operations,
 		}, nil
 	}
 	return store.IncidentDetail{}, store.ErrNotFound
+}
+
+func (f *fakeRepository) ListRules(context.Context) ([]store.RuleRecord, error) {
+	return append([]store.RuleRecord{}, f.rules...), nil
+}
+
+func (f *fakeRepository) UpsertRules(_ context.Context, records []store.RuleRecord) (int, error) {
+	index := make(map[string]int, len(f.rules))
+	for position, record := range f.rules {
+		index[record.ID] = position
+	}
+	for _, record := range records {
+		if position, ok := index[record.ID]; ok {
+			f.rules[position] = record
+			continue
+		}
+		index[record.ID] = len(f.rules)
+		f.rules = append(f.rules, record)
+	}
+	return len(records), nil
+}
+
+func (f *fakeRepository) UpsertDiagnosis(_ context.Context, diagnosis store.Diagnosis) (store.Diagnosis, error) {
+	incidentIndex := f.incidentIndex(diagnosis.IncidentID)
+	if incidentIndex < 0 {
+		return store.Diagnosis{}, store.ErrNotFound
+	}
+	f.diagnosisSeq++
+	if diagnosis.ID == "" {
+		diagnosis.ID = fmt.Sprintf("diag-test-%d", f.diagnosisSeq)
+	}
+	if diagnosis.CreatedAt.IsZero() {
+		diagnosis.CreatedAt = time.Now().UTC()
+	}
+	existing := f.diagnoses[diagnosis.IncidentID]
+	replaced := false
+	for position := range existing {
+		if existing[position].Source == diagnosis.Source {
+			existing[position] = diagnosis
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		existing = append(existing, diagnosis)
+	}
+	f.diagnoses[diagnosis.IncidentID] = existing
+	if f.incidents[incidentIndex].Status == "open" {
+		f.incidents[incidentIndex].Status = "diagnosed"
+		diagnosedAt := diagnosis.CreatedAt
+		f.incidents[incidentIndex].DiagnosedAt = &diagnosedAt
+	}
+	return diagnosis, nil
 }
 
 func (f *fakeRepository) CreateOperation(_ context.Context, input store.OperationInput) (store.Operation, error) {

@@ -12,14 +12,19 @@ import (
 )
 
 type Service struct {
-	repo    store.Repository
-	windows WindowStore
-	cfg     Config
-	now     func() time.Time
-	logger  *slog.Logger
+	repo      store.Repository
+	windows   WindowStore
+	cfg       Config
+	now       func() time.Time
+	logger    *slog.Logger
+	diagnoser Diagnoser
 }
 
 type Option func(*Service)
+
+type Diagnoser interface {
+	Diagnose(ctx context.Context, incidentID string) (store.Diagnosis, error)
+}
 
 func WithClock(now func() time.Time) Option {
 	return func(service *Service) {
@@ -34,6 +39,12 @@ func WithLogger(logger *slog.Logger) Option {
 		if logger != nil {
 			service.logger = logger
 		}
+	}
+}
+
+func WithDiagnoser(diagnoser Diagnoser) Option {
+	return func(service *Service) {
+		service.diagnoser = diagnoser
 	}
 }
 
@@ -56,6 +67,17 @@ func (s *Service) Config() Config {
 }
 
 func (s *Service) IngestAlert(ctx context.Context, alert store.AlertInput) (store.AlertIngest, error) {
+	result, err := s.ingestAlert(ctx, alert)
+	if err != nil {
+		return result, err
+	}
+	if err := s.refreshDiagnosis(ctx, incidentIDForResult(result)); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+func (s *Service) ingestAlert(ctx context.Context, alert store.AlertInput) (store.AlertIngest, error) {
 	now := s.now().UTC()
 	if strings.TrimSpace(alert.Fingerprint) == "" {
 		return store.AlertIngest{}, errors.New("alert fingerprint is required")
@@ -115,6 +137,17 @@ func (s *Service) IngestAlert(ctx context.Context, alert store.AlertInput) (stor
 }
 
 func (s *Service) IngestEvent(ctx context.Context, event store.AlertInput) (store.AlertIngest, error) {
+	result, err := s.ingestEvent(ctx, event)
+	if err != nil {
+		return result, err
+	}
+	if err := s.refreshDiagnosis(ctx, incidentIDForResult(result)); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+func (s *Service) ingestEvent(ctx context.Context, event store.AlertInput) (store.AlertIngest, error) {
 	now := s.now().UTC()
 	if strings.TrimSpace(event.Fingerprint) == "" {
 		return store.AlertIngest{}, errors.New("event fingerprint is required")
@@ -373,6 +406,23 @@ func (s *Service) createIncident(ctx context.Context, alert store.AlertInput, no
 	}, now)
 	s.cacheGroupWindow(ctx, incident)
 	return store.AlertIngest{Incident: &incident, Signal: signal}, nil
+}
+
+func (s *Service) refreshDiagnosis(ctx context.Context, incidentID string) error {
+	if s.diagnoser == nil || incidentID == "" {
+		return nil
+	}
+	if _, err := s.diagnoser.Diagnose(ctx, incidentID); err != nil {
+		return fmt.Errorf("diagnose incident %s: %w", incidentID, err)
+	}
+	return nil
+}
+
+func incidentIDForResult(result store.AlertIngest) string {
+	if result.Incident != nil {
+		return result.Incident.ID
+	}
+	return result.Signal.IncidentID
 }
 
 func (s *Service) getFingerprintWindow(ctx context.Context, fingerprint string) (FingerprintWindow, bool) {

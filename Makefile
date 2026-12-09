@@ -6,7 +6,7 @@ COMPOSE := docker compose --project-name k8s-platform
 DEV_COMPOSE := $(COMPOSE) -f deploy/docker-compose.dev.yml --env-file deploy/.env
 PROD_COMPOSE := $(COMPOSE) -f deploy/docker-compose.yml --env-file deploy/.env
 
-.PHONY: help env-init deps dev dev-infra fake-alert lint test build openapi deploy env
+.PHONY: help env-init deps dev dev-infra fake-alert lint test build openapi seed-rules deploy env
 
 SCENARIO ?= single
 
@@ -20,6 +20,7 @@ help:
 	  'make test       run Go and web tests plus agent typecheck' \
 	  'make build      build all deployable units' \
 	  'make openapi    regenerate web types from api/openapi.yaml' \
+	  'make seed-rules re-seed diagnosis rules on the ops compose stack' \
 	  'make deploy     update compose services on k8s-ops' \
 	  'make env        apply business environment manifests when present'
 
@@ -75,6 +76,9 @@ build:
 
 openapi:
 	cd web && pnpm openapi
+
+seed-rules:
+	$(PROD_COMPOSE) run --rm platform --seed-rules
 
 deploy:
 	@test -n "$(OPS_HOST)" || (echo 'OPS_HOST is required'; exit 1)

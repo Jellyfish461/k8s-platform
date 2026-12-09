@@ -1,0 +1,43 @@
+# 全部字段说明见同目录 README.md。
+# 规则 ID：必填且全局唯一。
+id: node-notready
+# 规则名称。
+name: 节点 NotReady
+# 规则说明。
+description: 节点进入 NotReady，或 Prometheus 报 KubeNodeNotReady。
+# 是否启用；省略时默认 true。
+enabled: true
+# 排序优先级；节点级根因通常应排在 Pod 级规则之前。
+priority: 120
+# 匹配条件。
+match:
+  # any：告警或节点事件任一命中。
+  any:
+    - alertname: [KubeNodeNotReady]
+    - all:
+        - event_reason: [NodeNotReady]
+        - labels:
+            involved_kind: Node
+# 根因候选标题。
+cause: 节点与 API Server 失联或 kubelet 不健康
+# 置信度。
+confidence: 0.92
+# 诊断摘要。
+summary: 节点 NotReady，节点上的 Pod 可能被驱逐或无法调度；先恢复节点再排查下游告警。
+# 排查步骤。
+steps:
+  - title: 查看节点状态与 kubelet 日志
+    detail: 使用 describe_resource 查看 Node condition，并登录节点检查 kubelet 与容器运行时。
+  - title: 检查节点资源与磁盘压力
+    detail: 关注 MemoryPressure、DiskPressure、PIDPressure 与 eviction 事件。
+  - title: 检查网络与控制面连通性
+    detail: 确认节点到 API Server 的 6443 连通性、时间同步与 CNI 状态。
+# 处置建议。
+remediation:
+  - title: 恢复节点健康后再处理业务 Pod
+    description: 先重启 kubelet / 释放磁盘或恢复网络；节点恢复后 Pod 会自动重新调度或拉起。
+  - title: 暂时隔离异常节点
+    description: 若节点短时间无法恢复，可 cordon 并 drain 节点，把工作负载迁到健康节点。
+# 关联知识条目。
+kb_refs:
+  - SOP-NodeNotReady

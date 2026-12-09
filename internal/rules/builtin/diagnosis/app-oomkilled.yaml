@@ -1,0 +1,45 @@
+# 全部字段说明见同目录 README.md。
+# 规则 ID：必填且全局唯一。
+id: app-oomkilled
+# 规则名称。
+name: 应用 OOMKilled
+# 规则说明。
+description: 容器因内存超限被内核终止，或命中原生 OOMKilled 告警。
+# 是否启用；省略时默认 true。
+enabled: true
+# 排序优先级；同置信度时数值大的先展示。
+priority: 110
+# 匹配条件。
+match:
+  # any：下面任一场景命中即可。
+  any:
+    # alertname：不同版本的 kube-prometheus-stack 使用不同告警名。
+    - alertname: [KubeContainerOOMKilled, KubePodOOMKilled]
+    # all：事件 reason 与资源类型必须同时匹配。
+    - all:
+        - event_reason: [OOMKilling, OOMKilled]
+        - labels:
+            involved_kind: Pod
+# 根因候选标题。
+cause: 容器内存超过 limit，被内核 OOMKilled
+# 置信度。
+confidence: 0.9
+# 诊断摘要。
+summary: 容器因内存超限被终止，优先核对 memory limit、堆配置与内存增长趋势。
+# 排查步骤。
+steps:
+  - title: 确认容器退出码与终止原因
+    detail: exit code 137 且 lastState.terminated.reason=OOMKilled 指向内存超限。
+  - title: 对比 limit 与运行时实际内存曲线
+    detail: 查看故障时间窗内 container_memory_working_set_bytes 与 limit 的比例。
+  - title: 排查内存泄漏或突发流量
+    detail: 对比版本、GC 指标、请求量与堆转储，确认是泄漏还是容量不足。
+# 处置建议。
+remediation:
+  - title: 提高 memory limit 并观察
+    description: 在确认不是泄漏后，为工作负载设置更合理的 memory request/limit 并滚动更新。
+  - title: 修复内存增长根因
+    description: 若内存持续增长，回滚可疑版本或修复泄漏后再扩容。
+# 关联知识条目。
+kb_refs:
+  - SOP-OOMKilled

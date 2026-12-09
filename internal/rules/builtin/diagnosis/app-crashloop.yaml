@@ -1,0 +1,53 @@
+# 全部字段说明见同目录 README.md。
+# 规则 ID：必填且全局唯一；新增规则只需复制一份 YAML、改 id 后重新 seed。
+id: app-crashloop
+# 规则名称：供规则库和后续维护界面展示。
+name: 应用 CrashLoop
+# 规则说明：给维护者看的用途说明，不直接作为诊断摘要。
+description: Pod 容器反复退出进入 CrashLoopBackOff，或 Prometheus 报 KubePodCrashLooping。
+# 是否启用：省略时默认为 true；显式 false 会保留规则但不参与求值。
+enabled: true
+# 排序优先级：confidence 相同时，priority 越大越靠前。
+priority: 100
+# 匹配条件：对故障内每条信号求值；任意一条信号命中，本规则即命中。
+match:
+  # any：任一子条件命中即可；下层 all 用于要求多个条件落在同一条信号上。
+  any:
+    # alertname：Prometheus 告警名集合，命中任意一个即可。
+    - alertname: [KubePodCrashLooping]
+    # all：所有子条件必须同时满足。
+    - all:
+        # event_reason：Kubernetes Warning 事件的 reason 集合。
+        - event_reason: [BackOff, CrashLoopBackOff]
+        # labels：事件/告警标签的等值条件；同一叶子内与 event_reason 是 AND。
+        - labels:
+            involved_kind: Pod
+        # message_contains：事件 message 的子串集合，任一命中即可；用于排除镜像拉取 BackOff。
+        - message_contains: [restarting failed container, CrashLoopBackOff]
+# 根因候选标题：多规则命中时按 confidence 降序展示。
+cause: Pod 容器反复退出，触发 CrashLoopBackOff
+# 置信度：0–1；同一规则多次命中只产出一条根因候选。
+confidence: 0.82
+# 诊断摘要：最高置信度规则的 summary 作为整份规则诊断的摘要。
+summary: 应用容器持续崩溃重启，需检查最近变更、启动参数与依赖。
+# 排查步骤：按顺序展示；规则只给建议，步骤状态固定为 skipped。
+steps:
+  # title：步骤标题，必填。
+  - title: 查看容器退出码与最后日志
+    # detail：可选的排查提示。
+    detail: 关注 exit code 1/137、启动阶段报错与依赖连接失败。
+  - title: 对比最近一次发布与配置变更
+    detail: 检查镜像 tag、环境变量、ConfigMap/Secret 引用是否变化。
+  - title: 检查探针、资源限制与依赖
+    detail: 结合事件与资源描述确认是否由探针失败、资源不足或下游不可用触发。
+# 处置建议：description 必填；本批规则只给只读建议，不直接发起写入。
+remediation:
+  # title：建议标题，省略时使用 description。
+  - title: 回滚最近一次工作负载变更
+    # description：建议正文，必填。
+    description: 若崩溃由新版本或新配置引入，回滚到上一个稳定 revision 后再观察。
+  - title: 核对环境变量与依赖
+    description: 对照 ConfigMap / Secret 与依赖服务地址，确认启动参数没有缺失或指向错误实例。
+# 关联知识条目：展示为可点击的 kb_refs，后续一键诊断会附上对应 SOP 正文。
+kb_refs:
+  - SOP-CrashLoop

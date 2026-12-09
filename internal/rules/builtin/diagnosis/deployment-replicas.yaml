@@ -1,0 +1,39 @@
+# 全部字段说明见同目录 README.md。
+# 规则 ID：必填且全局唯一。
+id: deployment-replicas
+# 规则名称。
+name: Deployment 副本不足
+# 规则说明。
+description: Deployment 可用副本数低于期望值，通常由调度失败、镜像拉取失败或配额不足导致。
+# 是否启用；省略时默认 true。
+enabled: true
+# 排序优先级。
+priority: 90
+# 匹配条件。
+match:
+  # any：命中 Deployment 副本不匹配告警即可。
+  any:
+    - alertname: [KubeDeploymentReplicasMismatch]
+# 根因候选标题。
+cause: Deployment 无法维持期望副本数
+# 置信度。
+confidence: 0.78
+# 诊断摘要。
+summary: Deployment 可用副本低于期望值，先看 ReplicaSet 与 Pod 事件定位阻塞点。
+# 排查步骤。
+steps:
+  - title: 查看 Deployment 与 ReplicaSet 状态
+    detail: 对比 desired / updated / available replicas，确认是扩容失败还是滚动更新卡住。
+  - title: 查看 Pod 调度与镜像事件
+    detail: 关注 FailedScheduling、ErrImagePull、ImagePullBackOff 与资源配额不足。
+  - title: 检查节点容量与 PDB
+    detail: 确认节点可调度资源、taint/toleration 与 PodDisruptionBudget 是否阻塞副本创建。
+# 处置建议。
+remediation:
+  - title: 解除副本创建阻塞
+    description: 修复镜像、配额、调度约束或节点容量问题后，让 Deployment 自行补齐副本。
+  - title: 必要时回滚滚动更新
+    description: 若新 ReplicaSet 一直无法就绪，回滚到上一个稳定 revision。
+# 关联知识条目。
+kb_refs:
+  - SOP-Deployment-Replicas
