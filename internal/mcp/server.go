@@ -160,7 +160,7 @@ type rpcResponse struct {
 }
 
 func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
-	defer r.Body.Close()
+	defer func() { _ = r.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
 	if err != nil {
 		writeRPCError(w, nil, -32700, "无法读取请求")

@@ -19,7 +19,7 @@ func (p *Postgres) ListRules(ctx context.Context) ([]RuleRecord, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list rules: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	records := make([]RuleRecord, 0)
 	for rows.Next() {
@@ -223,7 +223,7 @@ func (p *Postgres) ListIncidentIDsWithoutDiagnosis(ctx context.Context, source s
 	if err != nil {
 		return nil, fmt.Errorf("list incidents without diagnosis: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	ids := make([]string, 0)
 	for rows.Next() {
@@ -250,7 +250,7 @@ func (p *Postgres) listIncidentDiagnoses(ctx context.Context, incidentID string)
 	if err != nil {
 		return nil, fmt.Errorf("list incident diagnoses: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	diagnoses := make([]Diagnosis, 0)
 	for rows.Next() {

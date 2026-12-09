@@ -18,7 +18,7 @@ func (p *Postgres) ListSuppressionRules(ctx context.Context) ([]SuppressionRuleR
 	if err != nil {
 		return nil, fmt.Errorf("list suppression rules: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	records := make([]SuppressionRuleRecord, 0)
 	for rows.Next() {

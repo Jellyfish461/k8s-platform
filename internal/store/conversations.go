@@ -111,7 +111,7 @@ func (p *Postgres) ListConversations(ctx context.Context, userID string, page, p
 	if err != nil {
 		return ConversationPage{}, fmt.Errorf("list conversations: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	result := ConversationPage{Items: []Conversation{}, Total: total, Page: page, PageSize: pageSize}
 	for rows.Next() {
@@ -317,7 +317,7 @@ func (p *Postgres) ListMessages(ctx context.Context, userID, conversationID stri
 	if err != nil {
 		return MessagePage{}, fmt.Errorf("list messages: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	result := MessagePage{Items: []Message{}, Total: total, Page: page, PageSize: pageSize}
 	for rows.Next() {
@@ -350,7 +350,7 @@ func (p *Postgres) ListConversationHistory(ctx context.Context, conversationID s
 	if err != nil {
 		return nil, fmt.Errorf("list conversation history: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	messages := []Message{}
 	for rows.Next() {
 		message, err := scanMessage(rows)
@@ -547,7 +547,7 @@ func (p *Postgres) ListRunEventsAfter(ctx context.Context, runID string, afterSe
 	if err != nil {
 		return nil, fmt.Errorf("list run events: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	events := []StoredRunEvent{}
 	for rows.Next() {
 		var event StoredRunEvent
@@ -567,7 +567,7 @@ func (p *Postgres) ListRunMessages(ctx context.Context, runID string) ([]Message
 	if err != nil {
 		return nil, fmt.Errorf("list run messages: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	messages := []Message{}
 	for rows.Next() {
 		message, err := scanMessage(rows)

@@ -1,0 +1,244 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { EventEmitter } from "node:events";
+
+let llmRequests = 0;
+let mcpCalls = 0;
+let systemPrompt = "";
+
+function readBody(request) {
+  return new Promise((resolve, reject) => {
+    let data = "";
+    request.on("data", (chunk) => {
+      data += chunk;
+    });
+    request.on("end", () => {
+      try {
+        resolve(JSON.parse(data || "{}"));
+      } catch (error) {
+        reject(error);
+      }
+    });
+    request.on("error", reject);
+  });
+}
+
+async function startFakeMcp() {
+  const server = createServer(async (request, response) => {
+    if (request.headers.authorization !== "Bearer session-token") {
+      response.writeHead(401, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+    const rpc = await readBody(request);
+    if (rpc.method === "initialize") {
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "mcp-session-id": "fake-session",
+        "mcp-protocol-version": "2025-06-18",
+      });
+      response.end(JSON.stringify({
+        jsonrpc: "2.0",
+        id: rpc.id,
+        result: {
+          protocolVersion: "2025-06-18",
+          capabilities: { tools: {} },
+          serverInfo: { name: "fake-mcp", version: "test" },
+        },
+      }));
+      return;
+    }
+    if (rpc.method === "notifications/initialized") {
+      response.writeHead(202);
+      response.end();
+      return;
+    }
+    if (rpc.method === "tools/list") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({
+        jsonrpc: "2.0",
+        id: rpc.id,
+        result: {
+          tools: [{
+            name: "slow_probe",
+            description: "Always succeeds; used by the boundary test.",
+            inputSchema: { type: "object", properties: {} },
+          }],
+        },
+      }));
+      return;
+    }
+    if (rpc.method === "tools/call") {
+      mcpCalls += 1;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({
+        jsonrpc: "2.0",
+        id: rpc.id,
+        result: {
+          content: [{ type: "text", text: `probe-${mcpCalls}` }],
+          isError: false,
+        },
+      }));
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id ?? null, result: {} }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { server, url: `http://127.0.0.1:${server.address().port}/mcp` };
+}
+
+function chatChunk(delta, finishReason = null) {
+  return JSON.stringify({
+    id: `chatcmpl-${llmRequests}`,
+    object: "chat.completion.chunk",
+    created: Math.floor(Date.now() / 1000),
+    model: "fake-chat",
+    choices: [{ index: 0, delta, finish_reason: finishReason }],
+  });
+}
+
+async function startFakeLlm() {
+  const server = createServer(async (request, response) => {
+    llmRequests += 1;
+    const body = await readBody(request);
+    systemPrompt = body.messages?.find((message) => message.role === "system")?.content ?? "";
+    const prompt = JSON.stringify(body);
+    response.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+      connection: "keep-alive",
+    });
+    if (prompt.includes("timeout-probe")) {
+      response.write(`data: ${chatChunk({ role: "assistant", content: "waiting" })}\n\n`);
+      const timer = setTimeout(() => {
+        response.write(`data: ${chatChunk({}, "stop")}\n\n`);
+        response.write("data: [DONE]\n\n");
+        response.end();
+      }, 5000);
+      request.on("close", () => clearTimeout(timer));
+      return;
+    }
+    const toolCalls = [{
+      index: 0,
+      id: `call_${llmRequests}`,
+      type: "function",
+      function: { name: "mcp__platform__slow_probe", arguments: "{}" },
+    }];
+    response.write(`data: ${chatChunk({ role: "assistant", tool_calls: toolCalls })}\n\n`);
+    response.write(`data: ${chatChunk({}, "tool_calls")}\n\n`);
+    response.write("data: [DONE]\n\n");
+    response.end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { server, url: `http://127.0.0.1:${server.address().port}/v1` };
+}
+
+function collectEvents() {
+  const chunks = [];
+  const client = new EventEmitter();
+  client.write = (frame) => {
+    chunks.push(String(frame));
+  };
+  client.end = () => {
+    client.emit("ended");
+  };
+  return { client, events: () => chunks };
+}
+
+function parseEvents(chunks) {
+  return chunks.flatMap((chunk) => chunk.split("\n\n").filter(Boolean).map((frame) => {
+    const data = frame.split("\n").find((line) => line.startsWith("data: "));
+    const envelope = JSON.parse(data.slice(6));
+    return { type: envelope.type, data: envelope.data };
+  }));
+}
+
+async function waitForTerminal(subscription, label) {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const events = parseEvents(subscription.events());
+    const terminal = events.find((event) => event.type.startsWith("run."));
+    if (terminal) return { events, terminal };
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.fail(`${label} did not reach a terminal event`);
+}
+
+const mcp = await startFakeMcp();
+const llm = await startFakeLlm();
+process.env.AGENT_LLM_PROVIDER = "fake";
+process.env.AGENT_LLM_MODEL = "fake-chat";
+process.env.AGENT_LLM_BASE_URL = llm.url;
+process.env.AGENT_LLM_API_KEY = "fake-key";
+process.env.MCP_PLATFORM_URL = mcp.url;
+process.env.AGENT_SESSION_IDLE_TIMEOUT = "5000";
+process.env.AGENT_RUN_TIMEOUT = "600";
+process.env.AGENT_MAX_TOOL_CALLS = "20";
+
+const runtime = await import("../dist/runtime.js");
+
+try {
+  const boundaryRun = {
+    run_id: "run-boundary",
+    conversation_id: "conv-boundary",
+    mode: "chat",
+    prompt: "call the probe until stopped",
+    user_id: "user-1",
+    mcp_token: "session-token",
+    context: {
+      targets: ["business"],
+      namespaces: ["business"],
+      page_context: { route: "/incidents/inc-1", page_title: "故障详情" },
+      incident: {
+        id: "inc-1",
+        title: "probe incident",
+        status: "diagnosed",
+        severity: "critical",
+      },
+    },
+  };
+  await runtime.startRun(boundaryRun);
+  const boundarySubscription = collectEvents();
+  runtime.subscribeRunEvents(boundaryRun.run_id, boundarySubscription.client);
+  const boundary = await waitForTerminal(boundarySubscription, "boundary run");
+  assert.equal(boundary.terminal.type, "run.aborted");
+  assert.match(String(boundary.terminal.data.reason), /20 次上限/);
+  assert.equal(boundary.events.filter((event) => event.type === "tool.started").length, 20);
+  assert.ok(boundary.events.filter((event) => event.type === "tool.finished").length >= 19);
+  assert.ok(mcpCalls >= 19);
+  for (const section of ["<role>", "<rules>", "<context>", "<tools>", "<output>"]) {
+    assert.ok(systemPrompt.includes(section), `system prompt missing ${section}`);
+  }
+  assert.match(systemPrompt, /inc-1/);
+
+  assert.equal(runtime.sessionCount(), 1);
+  assert.equal(runtime.evictIdleSessions(Date.now() + 5000), 1);
+  assert.equal(runtime.sessionCount(), 0);
+  await runtime.startRun({
+    ...boundaryRun,
+    run_id: "run-idle-rebuild",
+    prompt: "rebuild after idle",
+  });
+  assert.equal(runtime.sessionCount(), 1);
+
+  const timeoutRun = {
+    run_id: "run-timeout",
+    conversation_id: "conv-timeout",
+    mode: "chat",
+    prompt: "timeout-probe",
+    user_id: "user-1",
+    mcp_token: "session-token",
+  };
+  await runtime.startRun(timeoutRun);
+  const timeoutSubscription = collectEvents();
+  runtime.subscribeRunEvents(timeoutRun.run_id, timeoutSubscription.client);
+  const timeout = await waitForTerminal(timeoutSubscription, "timeout run");
+  assert.equal(timeout.terminal.type, "run.aborted");
+  assert.match(String(timeout.terminal.data.reason), /3 分钟|自动中止/);
+
+  console.log("runtime fake-LLM boundary tests passed");
+} finally {
+  llm.server.close();
+  mcp.server.close();
+}

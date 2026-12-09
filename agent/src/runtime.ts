@@ -23,6 +23,21 @@ export interface RunRequest {
   user_role?: string;
   incident_id?: string;
   page_context?: unknown;
+  context?: {
+    targets?: string[];
+    namespaces?: string[];
+    incident?: {
+      id: string;
+      title: string;
+      status: string;
+      severity: string;
+      namespace?: string;
+      workload?: string;
+      node?: string;
+      summary?: string;
+    };
+    page_context?: unknown;
+  };
   mcp_token: string;
   previous?: Array<{ role: string; content: string }>;
 }
@@ -46,6 +61,7 @@ interface AgentRun {
   nextSeq: number;
   sessionId?: string;
   abortRequested: boolean;
+  abortReason?: string;
   finishedAt?: number;
   prompt?: Promise<void>;
   timer?: NodeJS.Timeout;
@@ -177,16 +193,37 @@ async function createSession(request: RunRequest): Promise<AgentSession> {
 }
 
 function systemPrompt(request: RunRequest): string {
-  const context = request.incident_id ? `Current incident: ${request.incident_id}.` : "";
+  const context = request.context ?? {};
+  const incident = context.incident;
+  const incidentLines = incident ? [
+    `- ID: ${incident.id}`,
+    `- 标题: ${incident.title}`,
+    `- 状态/严重级别: ${incident.status}/${incident.severity}`,
+    ...(incident.namespace ? [`- 命名空间: ${incident.namespace}`] : []),
+    ...(incident.workload ? [`- 工作负载: ${incident.workload}`] : []),
+    ...(incident.node ? [`- 节点: ${incident.node}`] : []),
+    ...(incident.summary ? [`- 摘要: ${incident.summary}`] : []),
+  ] : request.incident_id ? [`- ID: ${request.incident_id}`] : [];
+  const page = context.page_context as Record<string, unknown> | undefined;
+  const contextLines = [
+    `目标清单: ${context.targets?.length ? context.targets.join("、") : "暂无"}`,
+    `近期命名空间: ${context.namespaces?.length ? context.namespaces.join("、") : "暂无"}`,
+    `页面: ${page?.page_title ?? "全局工作台"}${page?.route ? ` (${page.route})` : ""}`,
+    ...(page?.summary ? [`页面摘要: ${String(page.summary)}`] : []),
+    ...(incidentLines.length ? [`当前故障:`, ...incidentLines] : []),
+  ];
   const mode = request.mode === "diagnose"
-    ? "Diagnose mode: use only read-only tools and propose actions without executing writes."
-    : "Chat mode: answer operations questions with platform tools.";
+    ? "诊断模式：只使用只读工具，先给出证据和候选根因，再提出待确认处置，不直接执行写入。"
+    : "聊天模式：回答运维问题；需要事实时优先查询平台工具，不虚构集群状态。";
   return [
-    "You are the k8s-platform operations assistant.",
+    "<role>你是 k8s-platform 运维助手，服务于可观测、故障诊断和受审批保护的运维操作。</role>",
+    "<rules>所有写操作必须通过 MCP 工具并遵循平台审批护栏；证据不足时继续查询或说明不确定；不得读取本地文件或执行本地命令。</rules>",
+    "<context>",
+    ...contextLines,
+    "</context>",
+    "<tools>只有 mcp__platform__* 工具可用；内置文件、Shell 工具已禁用。列表类工具可先建立范围，详情工具用于核对关键证据。</tools>",
+    "<output>用简洁中文回答；先给结论，再给关键证据与影响；如需处置，列出最小可逆步骤、风险和所需审批。</output>",
     mode,
-    "Only tools prefixed mcp__platform__ are available. Built-in file and shell tools are disabled.",
-    context,
-    "Use MCP tools when cluster facts are needed, and answer in concise Chinese.",
   ].filter(Boolean).join("\n");
 }
 
@@ -257,7 +294,8 @@ export async function startRun(request: RunRequest): Promise<void> {
   const run = getOrCreateRun(request);
   run.timer = setTimeout(() => {
     run.abortRequested = true;
-    abortRun(run.id).catch(() => finishRun(run, "failed", { error: "run timeout" }));
+    run.abortReason = "运行超过 3 分钟，已自动中止；请缩小问题范围后重试。";
+    abortRun(run.id).catch(() => finishRun(run, "aborted", { reason: run.abortReason }));
   }, RUN_TIMEOUT_MS);
 
   let conversationSession = sessions.get(request.conversation_id);
@@ -296,6 +334,7 @@ export async function startRun(request: RunRequest): Promise<void> {
         });
         if (toolCalls >= MAX_TOOL_CALLS) {
           run.abortRequested = true;
+          run.abortReason = `工具调用已达 ${MAX_TOOL_CALLS} 次上限，已自动中止；请提出更具体的问题或减少一次排查范围。`;
           void session.abort();
         }
         return;
@@ -323,7 +362,7 @@ export async function startRun(request: RunRequest): Promise<void> {
       if (typed.type === "agent_settled") {
         terminal = true;
         if (typed.aborted || run.abortRequested) {
-          finishRun(run, "aborted", { reason: "已中止运行" });
+          finishRun(run, "aborted", { reason: run.abortReason ?? "已按用户请求中止运行" });
         } else {
           finishRun(run, "completed", {
             message: { role: "assistant", content: assistantText, status: "complete" },
@@ -359,6 +398,7 @@ export async function abortRun(runID: string): Promise<void> {
     return;
   }
   run.abortRequested = true;
+  if (!run.abortReason) run.abortReason = "已按用户请求中止运行";
   if (run.sessionId) {
     const session = sessions.get(run.sessionId);
     await session?.session.abort();

@@ -64,6 +64,7 @@ lint:
 test:
 	go test ./...
 	cd agent && pnpm typecheck
+	cd agent && pnpm test:runtime
 	@if [ -d web ]; then cd web && pnpm test; fi
 
 build:

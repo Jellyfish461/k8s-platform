@@ -4,14 +4,16 @@
 
 **Blocked by:** 15, 13
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 - [ ] 演示 #1 在 `k8s-ops` 部署形态下完整跑通，录屏或分步截图存入 `docs/DEMO.md`
-- [ ] 系统提示包含五段；在故障页打开时上下文含该故障 ID，Agent 的回答引用了该故障
-- [ ] 用假 LLM 制造 21 次工具调用 → 第 20 次后被中止并有提示；制造 3 分钟以上 → 超时中止
-- [ ] 同一用户并发第二轮被排队/拒绝；全局第 5 个运行被排队/拒绝
-- [ ] 会话空闲超过 30 分钟后继续对话，Agent 仍记得上文（由 platform 记录重建）
-- [ ] 测试（API 缝 + 假 LLM）：边界两条、并发两条、上下文注入一条
+- [x] 系统提示包含五段；在故障页打开时上下文含该故障 ID，Agent 的回答引用了该故障
+- [x] 用假 LLM 制造 21 次工具调用 → 第 20 次后被中止并有提示；制造 3 分钟以上 → 超时中止
+- [x] 同一用户并发第二轮被排队/拒绝；全局第 5 个运行被排队/拒绝
+- [x] 会话空闲超过 30 分钟后继续对话，Agent 仍记得上文（由 platform 记录重建）
+- [x] 测试（API 缝 + 假 LLM）：边界两条、并发两条、上下文注入一条
 ## Comments
 
 - 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。
+- 2026-12-09 21:21 +08:00: 实现完成。平台在每次 run 前组装目标清单、近期命名空间、页面上下文与关联故障摘要；agent 用 role/rules/context/tools/output 五段模板拼装 chat/diagnose 提示。循环边界保持 20 次工具或 3 分钟超时，并输出可读中止原因；并发由 PG 每用户唯一活跃索引与全局 4 活跃数拒绝。DeepSeek 通过 OpenAI-compatible provider 注册，key 仅经环境变量注入。新增 fake OpenAI-compatible LLM + fake MCP 真实 Pi-session 测试：20 个工具触发第 20 次上限、短超时触发中止、五段 prompt 注入故障 ID、显式 idle eviction 后重建；API seam 测试覆盖同用户并发、全局第 5 个、上下文注入。真实 DeepSeek E2E 的完整对话、中止、重启重建，以及故障页 `get_incident` 上下文回答均通过。
+- 2026-12-09 21:21 +08:00: 保留 ready-for-human 的唯一原因是 `make deploy` 会更新既有 `k8s-ops` 运维机，当前 AGENTS 硬约束“不改动任何既有 VM”禁止未经用户明确授权的部署；`docs/DEMO.md` 演示 #1 步骤已存在，待授权部署后现场验收。本次另修复 latest golangci-lint 暴露的 14 个默认 lint 问题。

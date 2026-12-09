@@ -20,9 +20,28 @@ type RunRequest struct {
 	UserRole       string         `json:"user_role,omitempty"`
 	IncidentID     string         `json:"incident_id,omitempty"`
 	PageContext    any            `json:"page_context,omitempty"`
+	Context        *RunContext    `json:"context,omitempty"`
 	MCPToken       string         `json:"mcp_token"`
 	Previous       []PreviousTurn `json:"previous,omitempty"`
 	Tools          map[string]any `json:"-"`
+}
+
+type RunContext struct {
+	Targets     []string        `json:"targets,omitempty"`
+	Namespaces  []string        `json:"namespaces,omitempty"`
+	Incident    *IncidentPrompt `json:"incident,omitempty"`
+	PageContext any             `json:"page_context,omitempty"`
+}
+
+type IncidentPrompt struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Status    string `json:"status"`
+	Severity  string `json:"severity"`
+	Namespace string `json:"namespace,omitempty"`
+	Workload  string `json:"workload,omitempty"`
+	Node      string `json:"node,omitempty"`
+	Summary   string `json:"summary,omitempty"`
 }
 
 type PreviousTurn struct {
@@ -76,7 +95,7 @@ func (c *HTTPClient) StartRun(ctx context.Context, request RunRequest) error {
 	if err != nil {
 		return fmt.Errorf("start agent run: %w", err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return statusError(response)
 	}
@@ -119,7 +138,7 @@ func (c *HTTPClient) AbortRun(ctx context.Context, runID string) error {
 	if err != nil {
 		return fmt.Errorf("abort agent run: %w", err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return statusError(response)
 	}

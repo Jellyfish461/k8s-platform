@@ -209,7 +209,7 @@ func (p *Postgres) ListEvents(ctx context.Context, filter EventFilter) (EventPag
 	if err != nil {
 		return EventPage{}, fmt.Errorf("list events: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	items := make([]Signal, 0)
 	for rows.Next() {

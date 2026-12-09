@@ -58,7 +58,7 @@ func runSeedRules() error {
 	if err != nil {
 		return err
 	}
-	defer repository.Close()
+	defer func() { _ = repository.Close() }()
 
 	ruleService := rules.NewService(repository, repository, repository)
 	suppressionService := suppression.NewService(repository, repository, repository)
@@ -138,7 +138,7 @@ func run() error {
 		return fmt.Errorf("parse PLATFORM_REDIS_URL: %w", err)
 	}
 	redisClient := redis.NewClient(redisOptions)
-	defer redisClient.Close()
+	defer func() { _ = redisClient.Close() }()
 	pingCtx, cancelPing := context.WithTimeout(ctx, 3*time.Second)
 	if err := redisClient.Ping(pingCtx).Err(); err != nil {
 		slog.Warn("redis unavailable; convergence will fall back to PostgreSQL", "error", err)
@@ -149,7 +149,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	defer repository.Close()
+	defer func() { _ = repository.Close() }()
 
 	passwordHash, err := auth.HashPassword(adminPassword)
 	if err != nil {

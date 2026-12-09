@@ -60,7 +60,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	defer repository.Close()
+	defer func() { _ = repository.Close() }()
 
 	addr := env("MCP_HTTP_ADDR", ":8081")
 	version := env("MCP_VERSION", "dev")

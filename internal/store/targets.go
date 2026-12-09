@@ -73,7 +73,7 @@ func (p *Postgres) ListTargets(ctx context.Context, filter TargetFilter) (Target
 	if err != nil {
 		return TargetPage{}, fmt.Errorf("list targets: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	items := make([]Target, 0)
 	for rows.Next() {

@@ -41,11 +41,6 @@ type eventEnvelope struct {
 	Data  json.RawMessage `json:"data"`
 }
 
-type messageDeltaData struct {
-	MessageID string `json:"message_id"`
-	Delta     string `json:"delta"`
-}
-
 type toolStartedData struct {
 	ToolCallID       string          `json:"tool_call_id"`
 	Tool             string          `json:"tool"`
@@ -83,6 +78,57 @@ type runFailedData struct {
 type agentEventEnvelope struct {
 	Type string          `json:"type"`
 	Data json.RawMessage `json:"data"`
+}
+
+func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequest) *agentclient.RunContext {
+	runContext := &agentclient.RunContext{
+		PageContext: request.PageContext,
+	}
+
+	targets, err := s.opts.Targets.List(ctx, store.TargetFilter{Page: 1, PageSize: 100})
+	if err == nil {
+		runContext.Targets = make([]string, 0, len(targets.Items))
+		for _, target := range targets.Items {
+			runContext.Targets = append(runContext.Targets, target.Name)
+		}
+	}
+
+	incidents, err := s.repo.ListIncidents(ctx, store.IncidentFilter{Page: 1, PageSize: 100})
+	if err == nil {
+		namespaceSet := make(map[string]struct{}, len(incidents.Items))
+		runContext.Namespaces = make([]string, 0)
+		for _, incident := range incidents.Items {
+			if incident.Namespace == "" {
+				continue
+			}
+			if _, ok := namespaceSet[incident.Namespace]; ok {
+				continue
+			}
+			namespaceSet[incident.Namespace] = struct{}{}
+			runContext.Namespaces = append(runContext.Namespaces, incident.Namespace)
+		}
+	}
+
+	incidentID := request.IncidentID
+	if incidentID == "" && request.PageContext != nil {
+		incidentID = request.PageContext.IncidentID
+	}
+	if incidentID != "" {
+		detail, err := s.repo.GetIncident(ctx, incidentID)
+		if err == nil {
+			runContext.Incident = &agentclient.IncidentPrompt{
+				ID:        detail.Incident.ID,
+				Title:     detail.Incident.Title,
+				Status:    detail.Incident.Status,
+				Severity:  detail.Incident.Severity,
+				Namespace: detail.Incident.Namespace,
+				Workload:  detail.Incident.Workload,
+				Node:      detail.Incident.Node,
+				Summary:   detail.Incident.Summary,
+			}
+		}
+	}
+	return runContext
 }
 
 func (s *server) listConversations(c *gin.Context) {
@@ -248,6 +294,7 @@ func (s *server) startAgentRun(c *gin.Context) {
 		UserRole:       string(identity.Role),
 		IncidentID:     request.IncidentID,
 		PageContext:    request.PageContext,
+		Context:        s.buildAgentRunContext(context.Background(), request),
 		MCPToken:       sessionToken,
 		Previous:       previous,
 	}
@@ -306,7 +353,7 @@ func (s *server) followAgentRun(runID string) {
 		s.finishFromPlatform(ctx, runID, "failed", err.Error(), "")
 		return
 	}
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 	defer cancel()
 
 	scanner := bufio.NewScanner(stream)

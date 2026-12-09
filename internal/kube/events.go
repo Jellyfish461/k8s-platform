@@ -101,10 +101,10 @@ func (w *EventWatcher) Run(ctx context.Context, target store.Target) error {
 
 func newEventInformer(ctx context.Context, client kubernetes.Interface) cache.SharedIndexInformer {
 	listWatch := &cache.ListWatch{
-		ListFunc: func(options metav1.ListOptions) (runtime.Object, error) {
+		ListWithContextFunc: func(ctx context.Context, options metav1.ListOptions) (runtime.Object, error) {
 			return client.CoreV1().Events(metav1.NamespaceAll).List(ctx, options)
 		},
-		WatchFunc: func(options metav1.ListOptions) (watch.Interface, error) {
+		WatchFuncWithContext: func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
 			return client.CoreV1().Events(metav1.NamespaceAll).Watch(ctx, options)
 		},
 	}

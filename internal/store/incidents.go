@@ -624,7 +624,7 @@ func (p *Postgres) ListIncidents(ctx context.Context, filter IncidentFilter) (In
 	if err != nil {
 		return IncidentPage{}, fmt.Errorf("list incidents: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	items := make([]Incident, 0)
 	for rows.Next() {
@@ -847,7 +847,7 @@ func (p *Postgres) listIncidentSignals(ctx context.Context, incidentID string) (
 	if err != nil {
 		return nil, fmt.Errorf("list incident signals: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	signals := make([]Signal, 0)
 	for rows.Next() {
@@ -902,7 +902,7 @@ func (p *Postgres) listIncidentOperations(ctx context.Context, incidentID string
 	if err != nil {
 		return nil, fmt.Errorf("list incident operations: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	operations := make([]Operation, 0)
 	for rows.Next() {

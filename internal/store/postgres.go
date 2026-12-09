@@ -134,7 +134,7 @@ func (p *Postgres) ListOperations(ctx context.Context, filter OperationFilter) (
 	if err != nil {
 		return nil, fmt.Errorf("list operations: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	operations := make([]Operation, 0)
 	for rows.Next() {
