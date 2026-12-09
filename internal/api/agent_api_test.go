@@ -178,6 +178,139 @@ func TestAgentRunConcurrencyAndAbort(t *testing.T) {
 	}
 }
 
+func TestAgentDiagnoseParsesContractAndWritesBack(t *testing.T) {
+	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	harness.repo.incidents = append(harness.repo.incidents, store.Incident{
+		ID: "inc-diagnose", Title: "checkout-api CrashLoopBackOff", Status: "open",
+		Severity: "critical", Namespace: "business", Workload: "checkout-api",
+	})
+	operation, err := harness.repo.CreateOperation(context.Background(), store.OperationInput{
+		Tool:       "describe_resource",
+		Params:     json.RawMessage(`{"namespace":"business","kind":"deployment","name":"checkout-api"}`),
+		Target:     json.RawMessage(`{}`),
+		Initiator:  "agent:conv-test",
+		IncidentID: mcpStringPointerValue("inc-diagnose"),
+	})
+	if err != nil {
+		t.Fatalf("create operation: %v", err)
+	}
+	_, _ = harness.repo.CompleteOperation(context.Background(), operation.ID, "succeeded", "描述 Deployment")
+	contract := map[string]any{
+		"root_causes": []any{map[string]any{
+			"cause":      "Deployment 模板引用了无效配置",
+			"confidence": 0.82,
+			"evidence":   []any{map[string]any{"kind": "resource", "summary": "Deployment 环境变量异常"}},
+		}},
+		"steps_taken": []any{map[string]any{
+			"order": 1, "title": "读取 Deployment", "tool": "describe_resource",
+			"tool_call_id": "tc-1", "operation_id": operation.ID, "status": "completed",
+		}},
+		"remediation": []any{map[string]any{
+			"title": "回滚 Deployment", "description": "回滚到上一个稳定版本",
+			"tool": "rollback_workload", "params": map[string]any{"namespace": "business", "name": "checkout-api"},
+		}},
+		"summary": "Deployment 配置异常导致容器启动失败",
+	}
+	contractRaw, _ := json.Marshal(contract)
+	payload, _ := json.Marshal(map[string]any{
+		"message":  map[string]any{"role": "assistant", "content": string(contractRaw), "status": "complete"},
+		"contract": json.RawMessage(contractRaw),
+		"summary":  "Deployment 配置异常导致容器启动失败",
+	})
+	harness.agentClient.stream = strings.Join([]string{
+		`event: tool.started`,
+		`data: {"tool_call_id":"tc-1","tool":"mcp__platform__describe_resource","params":{"namespace":"business"},"status":"running","risk":"read","requires_approval":false}`,
+		``,
+		`event: tool.finished`,
+		`data: {"tool_call_id":"tc-1","tool":"mcp__platform__describe_resource","status":"executed","summary":"描述 Deployment","operation_id":"` + operation.ID + `"}`,
+		``,
+		`event: run.completed`,
+		`data: ` + string(payload),
+		``,
+	}, "\n")
+
+	token := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
+	start := performRequest(harness.router, http.MethodPost, "/api/v1/runs", token, `{"mode":"diagnose","prompt":"诊断","incident_id":"inc-diagnose"}`)
+	if start.Code != http.StatusAccepted {
+		t.Fatalf("start diagnose status = %d, body = %s", start.Code, start.Body.String())
+	}
+	var run store.AgentRun
+	if err := json.Unmarshal(start.Body.Bytes(), &run); err != nil {
+		t.Fatalf("decode run: %v", err)
+	}
+	waitFor(t, time.Second, func() bool {
+		finished, _ := harness.repo.GetAgentRunInternal(context.Background(), run.ID)
+		return finished.Status == "completed"
+	})
+	detail, err := harness.repo.GetIncident(context.Background(), "inc-diagnose")
+	if err != nil {
+		t.Fatalf("get incident: %v", err)
+	}
+	if detail.Incident.Status != "diagnosed" || len(detail.Diagnoses) != 1 {
+		t.Fatalf("unexpected incident/detail: %+v %+v", detail.Incident, detail.Diagnoses)
+	}
+	diagnosis := detail.Diagnoses[0]
+	if diagnosis.Source != "agent" || diagnosis.RunID != run.ID || diagnosis.Summary != "Deployment 配置异常导致容器启动失败" {
+		t.Fatalf("unexpected diagnosis: %+v", diagnosis)
+	}
+	if len(diagnosis.Steps) != 1 || diagnosis.Steps[0].OperationID != operation.ID || diagnosis.Steps[0].Tool != "describe_resource" {
+		t.Fatalf("diagnosis steps do not match operation audit: %+v", diagnosis.Steps)
+	}
+	if len(diagnosis.Remediation) != 1 || !diagnosis.Remediation[0].RequiresApproval || diagnosis.Remediation[0].Risk != "high_risk" {
+		t.Fatalf("remediation was not forced into proposal state: %+v", diagnosis.Remediation)
+	}
+	events, err := harness.repo.ListRunEventsAfter(context.Background(), run.ID, -1)
+	if err != nil {
+		t.Fatalf("list events: %v", err)
+	}
+	found := false
+	for _, event := range events {
+		if event.Type == "run.completed" && strings.Contains(string(event.Payload), `"diagnosis":{"id":"`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("run.completed diagnosis event missing: %+v", events)
+	}
+}
+
+func TestAgentDiagnoseInvalidContractFailsExplicitly(t *testing.T) {
+	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	harness.repo.incidents = append(harness.repo.incidents, store.Incident{
+		ID: "inc-invalid", Title: "invalid contract", Status: "open", Severity: "warning",
+	})
+	harness.agentClient.stream = strings.Join([]string{
+		`event: run.completed`,
+		`data: {"message":{"role":"assistant","content":"not json","status":"complete"},"summary":"not json"}`,
+		``,
+	}, "\n")
+	token := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
+	start := performRequest(harness.router, http.MethodPost, "/api/v1/runs", token, `{"mode":"diagnose","prompt":"诊断","incident_id":"inc-invalid"}`)
+	if start.Code != http.StatusAccepted {
+		t.Fatalf("start diagnose status = %d", start.Code)
+	}
+	var run store.AgentRun
+	if err := json.Unmarshal(start.Body.Bytes(), &run); err != nil {
+		t.Fatalf("decode run: %v", err)
+	}
+	waitFor(t, time.Second, func() bool {
+		finished, _ := harness.repo.GetAgentRunInternal(context.Background(), run.ID)
+		return finished.Status == "failed" && finished.Error == "diagnosis_contract_invalid"
+	})
+	detail, _ := harness.repo.GetIncident(context.Background(), "inc-invalid")
+	if len(detail.Diagnoses) != 0 || detail.Incident.Status != "open" {
+		t.Fatalf("invalid contract wrote diagnosis: %+v", detail)
+	}
+	events, _ := harness.repo.ListRunEventsAfter(context.Background(), run.ID, -1)
+	if len(events) == 0 || !strings.Contains(string(events[len(events)-1].Payload), "不是合法 JSON") {
+		t.Fatalf("explicit failure event missing: %+v", events)
+	}
+}
+
+func mcpStringPointerValue(value string) *string {
+	return &value
+}
+
 func TestAgentRunRejectsFifthConcurrentRun(t *testing.T) {
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
 	router := harness.router

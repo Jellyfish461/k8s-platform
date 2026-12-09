@@ -172,7 +172,7 @@ func (f *fakeRepository) ListConversationHistory(_ context.Context, conversation
 	return items, nil
 }
 
-func (f *fakeRepository) CreateAgentRun(_ context.Context, conversationID, userID, mode, prompt string) (store.AgentRun, error) {
+func (f *fakeRepository) CreateAgentRun(_ context.Context, conversationID, userID, mode, incidentID, prompt string) (store.AgentRun, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	conversation, ok := f.conversations[conversationID]
@@ -193,7 +193,7 @@ func (f *fakeRepository) CreateAgentRun(_ context.Context, conversationID, userI
 		return store.AgentRun{}, store.ErrConflict
 	}
 	now := time.Now().UTC()
-	run := store.AgentRun{ID: "run-test-" + time.Now().Format("150405.000000000"), ConversationID: conversationID, Mode: mode, Status: "running", Prompt: prompt, CreatedAt: now, StartedAt: &now}
+	run := store.AgentRun{ID: "run-test-" + time.Now().Format("150405.000000000"), ConversationID: conversationID, Mode: mode, IncidentID: incidentID, Status: "running", Prompt: prompt, CreatedAt: now, StartedAt: &now}
 	f.runs[run.ID] = run
 	return run, nil
 }

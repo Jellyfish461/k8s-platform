@@ -167,14 +167,15 @@ type RootCauseEvidence struct {
 }
 
 type DiagnosisStep struct {
-	Order      int        `json:"order"`
-	Title      string     `json:"title"`
-	Detail     string     `json:"detail,omitempty"`
-	Tool       string     `json:"tool,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
-	Status     string     `json:"status"`
-	StartedAt  *time.Time `json:"started_at,omitempty"`
-	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	Order       int        `json:"order"`
+	Title       string     `json:"title"`
+	Detail      string     `json:"detail,omitempty"`
+	Tool        string     `json:"tool,omitempty"`
+	ToolCallID  string     `json:"tool_call_id,omitempty"`
+	OperationID string     `json:"operation_id,omitempty"`
+	Status      string     `json:"status"`
+	StartedAt   *time.Time `json:"started_at,omitempty"`
+	FinishedAt  *time.Time `json:"finished_at,omitempty"`
 }
 
 type Remediation struct {
@@ -481,6 +482,7 @@ type AgentRun struct {
 	ConversationID string     `json:"conversation_id"`
 	Mode           string     `json:"mode"`
 	Status         string     `json:"status"`
+	IncidentID     string     `json:"incident_id,omitempty"`
 	Prompt         string     `json:"prompt,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
 	StartedAt      *time.Time `json:"started_at,omitempty"`

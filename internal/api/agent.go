@@ -61,8 +61,17 @@ type toolFinishedData struct {
 }
 
 type runCompletedData struct {
-	Message *store.Message `json:"message"`
-	Summary string         `json:"summary"`
+	Message   *store.Message   `json:"message"`
+	Diagnosis *store.Diagnosis `json:"diagnosis,omitempty"`
+	Contract  json.RawMessage  `json:"contract,omitempty"`
+	Summary   string           `json:"summary"`
+}
+
+type diagnosisContract struct {
+	RootCauses  []store.RootCauseCandidate `json:"root_causes"`
+	StepsTaken  []store.DiagnosisStep      `json:"steps_taken"`
+	Remediation []store.Remediation        `json:"remediation"`
+	Summary     string                     `json:"summary"`
 }
 
 type runAbortedData struct {
@@ -117,18 +126,74 @@ func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequ
 		detail, err := s.repo.GetIncident(ctx, incidentID)
 		if err == nil {
 			runContext.Incident = &agentclient.IncidentPrompt{
-				ID:        detail.Incident.ID,
-				Title:     detail.Incident.Title,
-				Status:    detail.Incident.Status,
-				Severity:  detail.Incident.Severity,
-				Namespace: detail.Incident.Namespace,
-				Workload:  detail.Incident.Workload,
-				Node:      detail.Incident.Node,
-				Summary:   detail.Incident.Summary,
+				ID:            detail.Incident.ID,
+				Title:         detail.Incident.Title,
+				Status:        detail.Incident.Status,
+				Severity:      detail.Incident.Severity,
+				Namespace:     detail.Incident.Namespace,
+				Workload:      detail.Incident.Workload,
+				Node:          detail.Incident.Node,
+				TargetName:    detail.Incident.TargetName,
+				Summary:       detail.Incident.Summary,
+				Signals:       incidentSignalPrompt(detail.Signals),
+				RuleDiagnosis: incidentRuleDiagnosisPrompt(detail.Diagnoses),
+				Timeline:      incidentTimelinePrompt(detail.Timeline),
 			}
 		}
 	}
 	return runContext
+}
+
+func incidentSignalPrompt(signals []store.Signal) []agentclient.SignalPrompt {
+	result := make([]agentclient.SignalPrompt, 0, len(signals))
+	for _, signal := range signals {
+		firstSeen, lastSeen := signal.FirstSeen.Format(time.RFC3339), signal.LastSeen.Format(time.RFC3339)
+		result = append(result, agentclient.SignalPrompt{
+			Kind:      signal.Kind,
+			Name:      signal.Name,
+			Message:   signal.Message,
+			Severity:  signal.Severity,
+			Status:    signal.Status,
+			Namespace: signal.Namespace,
+			Workload:  signal.Workload,
+			Node:      signal.Node,
+			Pod:       signal.Pod,
+			Labels:    signal.Labels,
+			Count:     signal.Count,
+			FirstSeen: firstSeen,
+			LastSeen:  lastSeen,
+		})
+	}
+	return result
+}
+
+func incidentRuleDiagnosisPrompt(diagnoses []store.Diagnosis) *agentclient.DiagnosisPrompt {
+	for _, diagnosis := range diagnoses {
+		if diagnosis.Source == "rules" {
+			return &agentclient.DiagnosisPrompt{
+				Summary:     diagnosis.Summary,
+				RootCauses:  diagnosis.RootCauses,
+				Steps:       diagnosis.Steps,
+				Remediation: diagnosis.Remediation,
+				KBRefs:      diagnosis.KBRefs,
+			}
+		}
+	}
+	return nil
+}
+
+func incidentTimelinePrompt(entries []store.IncidentTimelineEntry) []agentclient.TimelinePrompt {
+	result := make([]agentclient.TimelinePrompt, 0, len(entries))
+	for _, entry := range entries {
+		result = append(result, agentclient.TimelinePrompt{
+			At:     entry.At.Format(time.RFC3339),
+			Type:   entry.Type,
+			Title:  entry.Title,
+			Detail: entry.Detail,
+			Status: entry.Status,
+		})
+	}
+	return result
 }
 
 func (s *server) listConversations(c *gin.Context) {
@@ -240,7 +305,7 @@ func (s *server) startAgentRun(c *gin.Context) {
 		return
 	}
 
-	run, err := s.repo.CreateAgentRun(c.Request.Context(), conversationID, identity.UserID, request.Mode, request.Prompt)
+	run, err := s.repo.CreateAgentRun(c.Request.Context(), conversationID, identity.UserID, request.Mode, request.IncidentID, request.Prompt)
 	if errors.Is(err, store.ErrConflict) {
 		writeError(c, http.StatusConflict, "concurrency_limit", "当前 Agent 运行数已满")
 		return
@@ -452,6 +517,46 @@ func (s *server) handleAgentEvent(ctx context.Context, runID, eventType string, 
 		var payload runCompletedData
 		if err := json.Unmarshal(data, &payload); err == nil {
 			run, _ := s.repo.GetAgentRunInternal(context.Background(), runID)
+			if run.Mode == "diagnose" {
+				content := payload.Summary
+				if payload.Message != nil && payload.Message.Content != "" {
+					content = payload.Message.Content
+				}
+				diagnosis, diagnosisErr := s.buildAgentDiagnosis(ctx, run, payload.Contract, content)
+				if diagnosisErr != nil {
+					_, _ = s.repo.AppendMessage(ctx, store.MessageInput{
+						ConversationID: run.ConversationID,
+						RunID:          runID,
+						Role:           "assistant",
+						Content:        diagnosisErr.Error(),
+						Status:         "failed",
+					})
+					s.finishFromPlatform(ctx, runID, "failed", "diagnosis_contract_invalid", diagnosisErr.Error())
+					return
+				}
+				saved, err := s.repo.UpsertDiagnosis(ctx, *diagnosis)
+				if err != nil {
+					s.finishFromPlatform(ctx, runID, "failed", "diagnosis_writeback_failed", "Agent 诊断写回失败")
+					return
+				}
+				_ = s.repo.SetRunDiagnosis(ctx, runID, saved.ID)
+				message := &store.Message{Role: "assistant", Content: saved.Summary, Status: "complete"}
+				_, _ = s.repo.AppendMessage(ctx, store.MessageInput{
+					ConversationID: run.ConversationID,
+					RunID:          runID,
+					Role:           message.Role,
+					Content:        message.Content,
+					Status:         "complete",
+					DiagnosisID:    saved.ID,
+				})
+				_, _ = s.repo.FinishAgentRun(ctx, runID, "completed", "", "")
+				s.persistAndPublish(ctx, runID, eventType, mustJSON(runCompletedData{
+					Message:   message,
+					Diagnosis: &saved,
+					Summary:   saved.Summary,
+				}))
+				return
+			}
 			content := payload.Summary
 			message := payload.Message
 			if message == nil {
@@ -498,6 +603,113 @@ func (s *server) handleAgentEvent(ctx context.Context, runID, eventType string, 
 	}
 }
 
+func (s *server) buildAgentDiagnosis(
+	ctx context.Context,
+	run store.AgentRun,
+	rawContract json.RawMessage,
+	assistantText string,
+) (*store.Diagnosis, error) {
+	raw := rawContract
+	if len(raw) == 0 || string(raw) == "null" {
+		raw = json.RawMessage(assistantText)
+	}
+	var contract diagnosisContract
+	if err := json.Unmarshal(stripJSONFence(raw), &contract); err != nil {
+		return nil, errors.New("Agent 输出不是合法 JSON")
+	}
+	if contract.Summary == "" || contract.RootCauses == nil || contract.StepsTaken == nil || contract.Remediation == nil {
+		return nil, errors.New("Agent 诊断缺少 root_causes、steps_taken、remediation 或 summary")
+	}
+	toolCalls := map[string]struct{}{}
+	steps := make([]store.DiagnosisStep, 0, len(contract.StepsTaken))
+	for index, step := range contract.StepsTaken {
+		if step.ToolCallID == "" || step.Tool == "" || step.Status == "" {
+			return nil, errors.New("Agent 诊断步骤缺少 tool_call_id、tool 或 status")
+		}
+		if _, exists := toolCalls[step.ToolCallID]; exists {
+			return nil, fmt.Errorf("Agent 诊断步骤重复：%s", step.ToolCallID)
+		}
+		toolCalls[step.ToolCallID] = struct{}{}
+		if step.OperationID == "" {
+			return nil, fmt.Errorf("诊断步骤 %s 缺少 operation_id", step.ToolCallID)
+		}
+		operation, err := s.repo.GetOperation(ctx, step.OperationID)
+		if err != nil || operation.Tool != step.Tool {
+			return nil, fmt.Errorf("诊断步骤 %s 与操作审计不一致", step.ToolCallID)
+		}
+		if operation.IncidentID == nil || *operation.IncidentID != run.IncidentID {
+			return nil, fmt.Errorf("诊断步骤 %s 未关联当前故障", step.ToolCallID)
+		}
+		step.Order = index + 1
+		if step.Status != "completed" && step.Status != "failed" && step.Status != "skipped" {
+			step.Status = "completed"
+		}
+		steps = append(steps, step)
+	}
+	for index := range contract.RootCauses {
+		cause := &contract.RootCauses[index]
+		if cause.Cause == "" {
+			return nil, errors.New("根因候选缺少 cause")
+		}
+		if cause.Confidence < 0 || cause.Confidence > 1 {
+			return nil, errors.New("根因候选 confidence 必须在 0 到 1 之间")
+		}
+		if cause.Evidence == nil {
+			cause.Evidence = []store.RootCauseEvidence{}
+		}
+	}
+	for index := range contract.Remediation {
+		remediation := &contract.Remediation[index]
+		if remediation.Description == "" && remediation.Title == "" {
+			return nil, errors.New("处置提议缺少 description")
+		}
+		remediation.Status = "proposed"
+		if remediation.Tool != "" {
+			remediation.RequiresApproval = true
+			if remediation.Risk == "" {
+				remediation.Risk = "high_risk"
+			}
+		}
+	}
+	detail, err := s.repo.GetIncident(ctx, run.IncidentID)
+	if err != nil {
+		return nil, errors.New("关联故障不存在")
+	}
+	return &store.Diagnosis{
+		IncidentID:  run.IncidentID,
+		Source:      "agent",
+		Summary:     contract.Summary,
+		RootCauses:  contract.RootCauses,
+		Steps:       steps,
+		Remediation: contract.Remediation,
+		KBRefs:      agentKBRefs(detail.Diagnoses),
+		Model:       "pi-agent",
+		RunID:       run.ID,
+	}, nil
+}
+
+func agentKBRefs(diagnoses []store.Diagnosis) []string {
+	for _, diagnosis := range diagnoses {
+		if diagnosis.Source == "rules" && len(diagnosis.KBRefs) > 0 {
+			return append([]string{}, diagnosis.KBRefs...)
+		}
+	}
+	return []string{}
+}
+
+func stripJSONFence(raw json.RawMessage) json.RawMessage {
+	text := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(text, "```") {
+		if newline := strings.IndexByte(text, '\n'); newline >= 0 {
+			text = text[newline+1:]
+		}
+		if end := strings.LastIndex(text, "```"); end >= 0 {
+			text = text[:end]
+		}
+	}
+	return json.RawMessage(strings.TrimSpace(text))
+}
+
 func (s *server) finishFromPlatform(ctx context.Context, runID, status, errorMessage, reason string) {
 	if _, err := s.repo.FinishAgentRun(ctx, runID, status, errorMessage, reason); err != nil {
 		return
@@ -513,7 +725,7 @@ func (s *server) finishFromPlatform(ctx context.Context, runID, status, errorMes
 		payload = runAbortedData{Reason: reason}
 	default:
 		eventType = "run.failed"
-		payload = runFailedData{Error: errorMessage}
+		payload = runFailedData{Error: errorMessage, Message: reason}
 	}
 	s.persistAndPublish(ctx, runID, eventType, mustJSON(payload))
 }

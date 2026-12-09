@@ -90,3 +90,14 @@ wsl.exe -d k8s-dev --exec bash -lc 'cd ~/k8s-platform/web && pnpm dev --host 0.0
 ## 5. 演示 #5：知识沉淀与复用
 
 前置：tickets 17、25、26 完成。关闭故障 → 一键沉淀案例草稿 → 编辑发布 → 下一次诊断引用 SOP 正文与案例。
+
+## Ticket 19 现场验收（待用户授权部署）
+
+当前代码已在 `k8s-dev` 通过假 LLM / MCP 测试；未执行 `make deploy`，未改动 `k8s-ops` 或任何既有 VM。用户授权部署后按以下步骤验收：
+
+1. 在运维机栈登录，打开 06 制造的 CrashLoop 故障详情，确认规则诊断已存在。
+2. 点「一键诊断」，确认真实 SSE 实时显示 `get_incident`、`get_events`、`query_logs`、`get_resource` / `describe_resource` 工具卡片；运行中文本与状态变化不丢失。
+3. 运行结束后确认故障页出现 `source=agent` 的诊断，并与规则诊断并列；其“已执行步骤”数量、`tool_call_id` 与工具卡片一致，每步可追溯到 MCP 操作记录。
+4. 确认 Agent 诊断的处置只显示提议；ticket 24 未上线前「发起处置」按 UI 策略禁用或不可见。
+5. 用假 LLM 环境分别注入一次非法 JSON 和两次非法 JSON：第一次应自动重试并写回；第二次应显示明确“诊断失败”提示，且故障不产生空白 Agent 诊断。
+6. 检查 `tools/list` 在 diagnose 会话中不含写入工具；直接调用写入工具返回失败，并且 MCP 操作审计中留下一条 `failed` 记录。

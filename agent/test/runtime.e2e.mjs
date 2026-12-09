@@ -5,6 +5,7 @@ import { EventEmitter } from "node:events";
 let llmRequests = 0;
 let mcpCalls = 0;
 let systemPrompt = "";
+let diagnosePhase = 0;
 
 function readBody(request) {
   return new Promise((resolve, reject) => {
@@ -76,6 +77,7 @@ async function startFakeMcp() {
         id: rpc.id,
         result: {
           content: [{ type: "text", text: `probe-${mcpCalls}` }],
+          structuredContent: { operation_id: `op-${mcpCalls}` },
           isError: false,
         },
       }));
@@ -119,14 +121,33 @@ async function startFakeLlm() {
       request.on("close", () => clearTimeout(timer));
       return;
     }
+    const wantsToolCall = prompt.includes("boundary-probe") || prompt.includes("timeout-probe") ||
+      (prompt.includes("diagnose-probe") && !prompt.includes('"role":"tool"'));
     const toolCalls = [{
       index: 0,
       id: `call_${llmRequests}`,
       type: "function",
       function: { name: "mcp__platform__slow_probe", arguments: "{}" },
     }];
-    response.write(`data: ${chatChunk({ role: "assistant", tool_calls: toolCalls })}\n\n`);
-    response.write(`data: ${chatChunk({}, "tool_calls")}\n\n`);
+    if (wantsToolCall) {
+      response.write(`data: ${chatChunk({ role: "assistant", tool_calls: toolCalls })}\n\n`);
+      response.write(`data: ${chatChunk({}, "tool_calls")}\n\n`);
+    } else if (prompt.includes("diagnose-retry")) {
+      diagnosePhase += 1;
+      const answer = diagnosePhase === 1
+        ? "not-json-yet"
+        : JSON.stringify({
+          root_causes: [{ cause: "invalid probe", confidence: 1, evidence: [] }],
+          steps_taken: [{ order: 1, title: "probe", status: "completed" }],
+          remediation: [],
+          summary: "retry contract passed",
+        });
+      response.write(`data: ${chatChunk({ role: "assistant", content: answer })}\n\n`);
+      response.write(`data: ${chatChunk({}, "stop")}\n\n`);
+    } else {
+      response.write(`data: ${chatChunk({ role: "assistant", content: "hello" })}\n\n`);
+      response.write(`data: ${chatChunk({}, "stop")}\n\n`);
+    }
     response.write("data: [DONE]\n\n");
     response.end();
   });
@@ -183,7 +204,7 @@ try {
     run_id: "run-boundary",
     conversation_id: "conv-boundary",
     mode: "chat",
-    prompt: "call the probe until stopped",
+    prompt: "call boundary-probe until stopped",
     user_id: "user-1",
     mcp_token: "session-token",
     context: {
@@ -236,6 +257,24 @@ try {
   const timeout = await waitForTerminal(timeoutSubscription, "timeout run");
   assert.equal(timeout.terminal.type, "run.aborted");
   assert.match(String(timeout.terminal.data.reason), /3 分钟|自动中止/);
+
+  const diagnoseRun = {
+    run_id: "run-diagnose-retry",
+    conversation_id: "conv-diagnose-retry",
+    mode: "diagnose",
+    prompt: "diagnose-probe diagnose-retry",
+    user_id: "user-1",
+    mcp_token: "session-token",
+  };
+  await runtime.startRun(diagnoseRun);
+  const diagnoseSubscription = collectEvents();
+  runtime.subscribeRunEvents(diagnoseRun.run_id, diagnoseSubscription.client);
+  const diagnose = await waitForTerminal(diagnoseSubscription, "diagnose retry run");
+  assert.equal(diagnose.terminal.type, "run.completed");
+  assert.equal(diagnose.terminal.data.contract.summary, "retry contract passed");
+  assert.equal(diagnose.terminal.data.steps_taken.length, 1);
+  assert.match(String(diagnose.terminal.data.steps_taken[0].operationId), /^op-/);
+  assert.equal(diagnose.terminal.data.steps_taken[0].tool, "slow_probe");
 
   console.log("runtime fake-LLM boundary tests passed");
 } finally {

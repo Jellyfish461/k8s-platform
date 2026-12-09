@@ -34,6 +34,7 @@ type Repository interface {
 	AttachSignalToIncident(ctx context.Context, alert AlertInput, incidentID string, observedAt time.Time, incidentSeverity string) (Incident, Signal, error)
 	ListIncidents(ctx context.Context, filter IncidentFilter) (IncidentPage, error)
 	GetIncident(ctx context.Context, id string) (IncidentDetail, error)
+	UpsertDiagnosis(ctx context.Context, diagnosis Diagnosis) (Diagnosis, error)
 
 	ListOperations(ctx context.Context, filter OperationFilter) ([]Operation, error)
 	GetOperation(ctx context.Context, id string) (Operation, error)
@@ -52,7 +53,7 @@ type Repository interface {
 	ListMessages(ctx context.Context, userID, conversationID string, page, pageSize int) (MessagePage, error)
 	ListConversationHistory(ctx context.Context, conversationID string, limit int) ([]Message, error)
 
-	CreateAgentRun(ctx context.Context, conversationID, userID, mode, prompt string) (AgentRun, error)
+	CreateAgentRun(ctx context.Context, conversationID, userID, mode, incidentID, prompt string) (AgentRun, error)
 	GetAgentRun(ctx context.Context, userID, id string) (AgentRun, error)
 	GetAgentRunInternal(ctx context.Context, id string) (AgentRun, error)
 	FinishAgentRun(ctx context.Context, id, status, error, abortedReason string) (AgentRun, error)

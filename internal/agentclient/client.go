@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"k8s-platform/internal/store"
 )
 
 type RunRequest struct {
@@ -34,14 +36,56 @@ type RunContext struct {
 }
 
 type IncidentPrompt struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Status    string `json:"status"`
-	Severity  string `json:"severity"`
-	Namespace string `json:"namespace,omitempty"`
-	Workload  string `json:"workload,omitempty"`
-	Node      string `json:"node,omitempty"`
-	Summary   string `json:"summary,omitempty"`
+	ID            string            `json:"id"`
+	Title         string            `json:"title"`
+	Status        string            `json:"status"`
+	Severity      string            `json:"severity"`
+	Namespace     string            `json:"namespace,omitempty"`
+	Workload      string            `json:"workload,omitempty"`
+	Node          string            `json:"node,omitempty"`
+	TargetName    string            `json:"target_name,omitempty"`
+	Summary       string            `json:"summary,omitempty"`
+	Signals       []SignalPrompt    `json:"signals,omitempty"`
+	RuleDiagnosis *DiagnosisPrompt  `json:"rule_diagnosis,omitempty"`
+	Timeline      []TimelinePrompt  `json:"timeline,omitempty"`
+	KnowledgeRefs []KnowledgePrompt `json:"knowledge_refs,omitempty"`
+}
+
+type SignalPrompt struct {
+	Kind      string            `json:"kind,omitempty"`
+	Name      string            `json:"name,omitempty"`
+	Message   string            `json:"message,omitempty"`
+	Severity  string            `json:"severity,omitempty"`
+	Status    string            `json:"status,omitempty"`
+	Namespace string            `json:"namespace,omitempty"`
+	Workload  string            `json:"workload,omitempty"`
+	Node      string            `json:"node,omitempty"`
+	Pod       string            `json:"pod,omitempty"`
+	Labels    map[string]string `json:"labels,omitempty"`
+	Count     int               `json:"count,omitempty"`
+	FirstSeen string            `json:"first_seen,omitempty"`
+	LastSeen  string            `json:"last_seen,omitempty"`
+}
+
+type DiagnosisPrompt struct {
+	Summary     string                     `json:"summary,omitempty"`
+	RootCauses  []store.RootCauseCandidate `json:"root_causes,omitempty"`
+	Steps       []store.DiagnosisStep      `json:"steps,omitempty"`
+	Remediation []store.Remediation        `json:"remediation,omitempty"`
+	KBRefs      []string                   `json:"kb_refs,omitempty"`
+}
+
+type TimelinePrompt struct {
+	At     string `json:"at,omitempty"`
+	Type   string `json:"type,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	Status string `json:"status,omitempty"`
+}
+
+type KnowledgePrompt struct {
+	Ref  string `json:"ref,omitempty"`
+	Body string `json:"body,omitempty"`
 }
 
 type PreviousTurn struct {

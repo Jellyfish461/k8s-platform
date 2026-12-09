@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/kube"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/store"
 )
@@ -39,7 +40,19 @@ type Options struct {
 	InternalToken string
 	SessionSigner *auth.SessionSigner
 	Observability *obs.Service
+	Targets       TargetProvider
+	Resources     ResourceProvider
 	Logger        *slog.Logger
+}
+
+type TargetProvider interface {
+	GetTarget(ctx context.Context, id string) (store.Target, error)
+	ListTargets(ctx context.Context, filter store.TargetFilter) (store.TargetPage, error)
+}
+
+type ResourceProvider interface {
+	GetResource(ctx context.Context, kubeconfigPath, namespace, kind, name string) (kube.ResourceResult, error)
+	DescribeResource(ctx context.Context, kubeconfigPath, namespace, kind, name string) (kube.ResourceDescription, error)
 }
 
 type Server struct {
@@ -279,11 +292,12 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request 
 		return
 	}
 
-	result, summary := s.executeTool(r.Context(), current, params.Name, arguments)
+	result, summary := s.executeTool(r.Context(), current, params.Name, arguments, operation.ID)
 	status := "succeeded"
 	if result.IsError {
 		status = "failed"
 	}
+	result = attachOperationID(result, operation.ID)
 	if _, err := s.repo.CompleteOperation(r.Context(), operation.ID, status, truncate(summary, 500)); err != nil {
 		s.log.Error("complete MCP operation", "tool", params.Name, "operation", operation.ID, "error", err)
 		writeRPCError(w, request.ID, -32603, "工具已执行，但操作审计结果写入失败")
@@ -293,7 +307,7 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request 
 	writeRPCResult(w, request.ID, result)
 }
 
-func (s *Server) executeTool(ctx context.Context, current principal, name string, arguments json.RawMessage) (toolResult, string) {
+func (s *Server) executeTool(ctx context.Context, current principal, name string, arguments json.RawMessage, operationID string) (toolResult, string) {
 	if isWriteTool(name) {
 		message := "写入工具尚未在本切片开放"
 		if current.Mode == auth.SessionModeDiagnose {
@@ -350,6 +364,16 @@ func (s *Server) executeTool(ctx context.Context, current principal, name string
 		if err != nil {
 			return observabilityToolError(err), summary
 		}
+		return toolSuccess(result), summary
+	case "get_resource", "describe_resource":
+		if s.opts.Targets == nil || s.opts.Resources == nil {
+			return toolError("集群资源查询服务未配置"), "集群资源查询服务未配置"
+		}
+		result, summary, err := s.readClusterResource(ctx, name, arguments)
+		if err != nil {
+			return toolError(err.Error()), summary
+		}
+		result.OperationID = operationID
 		return toolSuccess(result), summary
 	default:
 		message := "未知工具 " + name
@@ -516,8 +540,86 @@ func (s *Server) queryLogs(ctx context.Context, arguments json.RawMessage) (obs.
 	return result, summary, nil
 }
 
+type auditedResourceResult struct {
+	OperationID string `json:"operation_id"`
+	Data        any    `json:"data"`
+}
+
+func (s *Server) readClusterResource(ctx context.Context, tool string, arguments json.RawMessage) (auditedResourceResult, string, error) {
+	var args struct {
+		TargetID   string `json:"target_id"`
+		IncidentID string `json:"incident_id"`
+		Namespace  string `json:"namespace"`
+		Kind       string `json:"kind"`
+		Name       string `json:"name"`
+	}
+	if err := json.Unmarshal(arguments, &args); err != nil {
+		return auditedResourceResult{}, "参数格式不正确", fmt.Errorf("参数格式不正确")
+	}
+	args.TargetID = strings.TrimSpace(args.TargetID)
+	args.Kind = strings.TrimSpace(args.Kind)
+	args.Name = strings.TrimSpace(args.Name)
+	if args.Kind == "" || args.Name == "" {
+		return auditedResourceResult{}, "kind 和 name 必填", fmt.Errorf("kind 和 name 必填")
+	}
+	target, err := resolveClusterTarget(ctx, s.opts.Targets, args.TargetID)
+	if err != nil {
+		return auditedResourceResult{}, err.Error(), err
+	}
+	if tool == "get_resource" {
+		result, err := s.opts.Resources.GetResource(ctx, target.KubeconfigPath, args.Namespace, args.Kind, args.Name)
+		if err != nil {
+			return auditedResourceResult{}, "读取 Kubernetes 资源失败", err
+		}
+		return auditedResourceResult{Data: result}, fmt.Sprintf("读取 %s/%s %s", args.Namespace, args.Kind, args.Name), nil
+	}
+	result, err := s.opts.Resources.DescribeResource(ctx, target.KubeconfigPath, args.Namespace, args.Kind, args.Name)
+	if err != nil {
+		return auditedResourceResult{}, "描述 Kubernetes 资源失败", err
+	}
+	return auditedResourceResult{Data: result}, fmt.Sprintf(
+		"描述 %s/%s %s（%d 个相关 Pod，%d 条事件）",
+		args.Namespace, args.Kind, args.Name, len(result.RelatedPods), len(result.Events),
+	), nil
+}
+
+func resolveClusterTarget(ctx context.Context, provider TargetProvider, targetID string) (store.Target, error) {
+	if provider == nil {
+		return store.Target{}, fmt.Errorf("集群目标服务未配置")
+	}
+	if targetID != "" {
+		target, err := provider.GetTarget(ctx, targetID)
+		if errors.Is(err, store.ErrNotFound) {
+			return store.Target{}, fmt.Errorf("目标不存在")
+		}
+		if err != nil {
+			return store.Target{}, fmt.Errorf("读取集群目标失败")
+		}
+		if target.Kind != "cluster" {
+			return store.Target{}, fmt.Errorf("目标 %s 不是 cluster 类型", targetID)
+		}
+		return target, nil
+	}
+	page, err := provider.ListTargets(ctx, store.TargetFilter{Kind: "cluster", Page: 1, PageSize: 2})
+	if err != nil {
+		return store.Target{}, fmt.Errorf("读取集群目标失败")
+	}
+	if page.Total != 1 || len(page.Items) != 1 {
+		return store.Target{}, fmt.Errorf("cluster 数量不唯一，必须指定 target_id")
+	}
+	return page.Items[0], nil
+}
+
 func toolsForMode(mode auth.SessionMode) []map[string]any {
-	tools := []map[string]any{listIncidentsTool(), getIncidentTool(), getEventsTool(), queryMetricsTool(), queryLogsTool()}
+	tools := []map[string]any{
+		listIncidentsTool(),
+		getIncidentTool(),
+		getEventsTool(),
+		queryMetricsTool(),
+		queryLogsTool(),
+		getResourceTool(),
+		describeResourceTool(),
+	}
 	if mode == auth.SessionModeDiagnose {
 		filtered := tools[:0]
 		for _, tool := range tools {
@@ -528,6 +630,49 @@ func toolsForMode(mode auth.SessionMode) []map[string]any {
 		return filtered
 	}
 	return tools
+}
+
+func resourceToolSchema(name string) map[string]any {
+	return map[string]any{
+		"type":     "object",
+		"required": []string{"namespace", "kind", "name"},
+		"properties": map[string]any{
+			"namespace":   map[string]any{"type": "string", "description": "cluster-scoped 资源留空"},
+			"kind":        map[string]any{"type": "string", "examples": []string{"Pod", "Deployment", "Service", "Node"}},
+			"name":        map[string]any{"type": "string"},
+			"target_id":   map[string]any{"type": "string", "description": "cluster 目标；仅一个 cluster 目标时可省略"},
+			"incident_id": map[string]any{"type": "string", "description": "诊断时用于审计关联，可选"},
+		},
+		"additionalProperties": false,
+	}
+}
+
+func getResourceTool() map[string]any {
+	return map[string]any{
+		"name":        "get_resource",
+		"description": "读取 Kubernetes 资源的 API 对象（不含 Secret）。",
+		"inputSchema": resourceToolSchema("get_resource"),
+		"annotations": map[string]any{
+			"readOnlyHint":    true,
+			"destructiveHint": false,
+			"idempotentHint":  true,
+			"openWorldHint":   true,
+		},
+	}
+}
+
+func describeResourceTool() map[string]any {
+	return map[string]any{
+		"name":        "describe_resource",
+		"description": "读取 Kubernetes 资源对象，并附带相关 Pod 与 Warning 事件摘要。",
+		"inputSchema": resourceToolSchema("describe_resource"),
+		"annotations": map[string]any{
+			"readOnlyHint":    true,
+			"destructiveHint": false,
+			"idempotentHint":  true,
+			"openWorldHint":   true,
+		},
+	}
 }
 
 func queryMetricsTool() map[string]any {
@@ -697,6 +842,22 @@ func toolError(message string) toolResult {
 	}
 }
 
+func attachOperationID(result toolResult, operationID string) toolResult {
+	if result.IsError || result.StructuredContent == nil {
+		return result
+	}
+	if structured, ok := result.StructuredContent.(auditedResourceResult); ok {
+		structured.OperationID = operationID
+		result.StructuredContent = structured
+		return result
+	}
+	result.StructuredContent = map[string]any{
+		"operation_id": operationID,
+		"data":         result.StructuredContent,
+	}
+	return result
+}
+
 func observabilityToolError(err error) toolResult {
 	var queryError *obs.QueryError
 	code := "service_unavailable"
@@ -725,7 +886,7 @@ func observabilitySummary(err error) string {
 }
 
 func incidentIDFromArguments(tool string, arguments json.RawMessage) *string {
-	if tool != "get_incident" {
+	if tool != "get_incident" && tool != "get_resource" && tool != "describe_resource" {
 		return nil
 	}
 	var args struct {

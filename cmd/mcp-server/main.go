@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/kube"
 	"k8s-platform/internal/mcp"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/store"
@@ -64,6 +65,7 @@ func run() error {
 	defer func() { _ = repository.Close() }()
 
 	observability := obs.NewService(repository, repository)
+	kubeClients := kube.NewClientFactory()
 
 	addr := env("MCP_HTTP_ADDR", ":8081")
 	version := env("MCP_VERSION", "dev")
@@ -73,6 +75,8 @@ func run() error {
 		InternalToken: internalToken,
 		SessionSigner: sessionSigner,
 		Observability: observability,
+		Targets:       repository,
+		Resources:     kube.NewResourceService(kubeClients),
 		Logger:        slog.Default(),
 	})
 

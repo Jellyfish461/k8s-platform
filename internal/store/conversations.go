@@ -365,7 +365,7 @@ func (p *Postgres) ListConversationHistory(ctx context.Context, conversationID s
 	return messages, nil
 }
 
-func (p *Postgres) CreateAgentRun(ctx context.Context, conversationID, userID, mode, prompt string) (AgentRun, error) {
+func (p *Postgres) CreateAgentRun(ctx context.Context, conversationID, userID, mode, incidentID, prompt string) (AgentRun, error) {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return AgentRun{}, fmt.Errorf("begin agent run transaction: %w", err)
@@ -394,11 +394,11 @@ func (p *Postgres) CreateAgentRun(ctx context.Context, conversationID, userID, m
 		return AgentRun{}, ErrConflict
 	}
 	now := time.Now().UTC()
-	run := AgentRun{ID: newID("run"), ConversationID: conversationID, Mode: mode, Status: "running", Prompt: prompt, CreatedAt: now, StartedAt: &now}
+	run := AgentRun{ID: newID("run"), ConversationID: conversationID, Mode: mode, Status: "running", IncidentID: incidentID, Prompt: prompt, CreatedAt: now, StartedAt: &now}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO agent_runs (id, conversation_id, user_id, mode, status, prompt, created_at, started_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-	`, run.ID, run.ConversationID, userID, run.Mode, run.Status, run.Prompt, run.CreatedAt, run.StartedAt)
+		INSERT INTO agent_runs (id, conversation_id, user_id, mode, incident_id, status, prompt, created_at, started_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+	`, run.ID, run.ConversationID, userID, run.Mode, run.IncidentID, run.Status, run.Prompt, run.CreatedAt, run.StartedAt)
 	if isUniqueViolation(err) {
 		return AgentRun{}, ErrConflict
 	}
@@ -413,7 +413,7 @@ func (p *Postgres) CreateAgentRun(ctx context.Context, conversationID, userID, m
 
 func (p *Postgres) GetAgentRun(ctx context.Context, userID, id string) (AgentRun, error) {
 	row := p.db.QueryRowContext(ctx, `
-		SELECT id, conversation_id, mode, status, prompt, created_at, started_at, finished_at,
+		SELECT id, conversation_id, mode, incident_id, status, prompt, created_at, started_at, finished_at,
 		       tool_call_count, error, aborted_reason, diagnosis_id
 		FROM agent_runs WHERE id = $1 AND user_id = $2
 	`, id, userID)
@@ -429,7 +429,7 @@ func (p *Postgres) GetAgentRun(ctx context.Context, userID, id string) (AgentRun
 
 func (p *Postgres) GetAgentRunInternal(ctx context.Context, id string) (AgentRun, error) {
 	row := p.db.QueryRowContext(ctx, `
-		SELECT id, conversation_id, mode, status, prompt, created_at, started_at, finished_at,
+		SELECT id, conversation_id, mode, incident_id, status, prompt, created_at, started_at, finished_at,
 		       tool_call_count, error, aborted_reason, diagnosis_id
 		FROM agent_runs WHERE id = $1
 	`, id)
@@ -449,6 +449,7 @@ func scanAgentRun(row rowScanner) (AgentRun, error) {
 		&run.ID,
 		&run.ConversationID,
 		&run.Mode,
+		&run.IncidentID,
 		&run.Status,
 		&run.Prompt,
 		&run.CreatedAt,
@@ -472,12 +473,13 @@ func (p *Postgres) FinishAgentRun(ctx context.Context, id, status, errorMessage,
 		SET status = $2, error = $3, aborted_reason = $4,
 		    finished_at = CASE WHEN finished_at IS NULL THEN now() ELSE finished_at END
 		WHERE id = $1
-		RETURNING id, conversation_id, mode, status, prompt, created_at, started_at, finished_at,
+		RETURNING id, conversation_id, mode, incident_id, status, prompt, created_at, started_at, finished_at,
 		          tool_call_count, error, aborted_reason, diagnosis_id
 	`, id, status, errorMessage, abortedReason).Scan(
 		&run.ID,
 		&run.ConversationID,
 		&run.Mode,
+		&run.IncidentID,
 		&run.Status,
 		&run.Prompt,
 		&run.CreatedAt,

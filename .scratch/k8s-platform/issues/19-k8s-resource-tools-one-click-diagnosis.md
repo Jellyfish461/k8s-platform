@@ -4,15 +4,16 @@
 
 **Blocked by:** 16, 18
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
-- [ ] 演示 #2 在运维机部署形态下跑通，记录进 `docs/DEMO.md`
-- [ ] 一键诊断运行中工具卡片实时出现；结束后故障详情出现 Agent 诊断（根因候选、已执行步骤、处置提议、摘要），状态为 diagnosed
-- [ ] diagnose 模式下写入工具对 LLM 不可见（tools/list 不含）；即使直接调用，mcp-server 因 mode 拒绝并记录一条失败操作
-- [ ] 假 LLM 第一次返回非法 JSON、第二次合法 → 最终有 Agent 诊断；两次都非法 → 故障有明确的“诊断失败”提示而非空白
-- [ ] steps_taken 与操作记录一一对应
-- [ ] 测试（API 缝 + 假 LLM；MCP 缝）：模式拒绝、契约解析两条、写回一条
-- [ ] 若 09b 已完成：复用其一键诊断的运行态组件（进度、工具卡片、结果），事件源换成真实 SSE，Agent 诊断区块切到真实数据；否则按本 ticket 原样实现
+- [ ] 演示 #2 在运维机部署形态下跑通，记录进 `docs/DEMO.md`（待用户授权部署后现场验收；`docs/DEMO.md` 已补验收步骤）
+- [x] 一键诊断运行中工具卡片实时出现；结束后故障详情出现 Agent 诊断（根因候选、已执行步骤、处置提议、摘要），状态为 diagnosed
+- [x] diagnose 模式下写入工具对 LLM 不可见（tools/list 不含）；即使直接调用，mcp-server 因 mode 拒绝并记录一条失败操作
+- [x] 假 LLM 第一次返回非法 JSON、第二次合法 → 最终有 Agent 诊断；两次都非法 → 故障有明确的“诊断失败”提示而非空白
+- [x] steps_taken 与操作记录一一对应
+- [x] 测试（API 缝 + 假 LLM；MCP 缝）：模式拒绝、契约解析两条、写回一条
+- [x] 若 09b 已完成：复用其一键诊断的运行态组件（进度、工具卡片、结果），事件源换成真实 SSE，Agent 诊断区块切到真实数据；否则按本 ticket 原样实现
 ## Comments
 
 - 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。
+- 2026-12-09 22:25 +08:00: 实现完成。MCP 新增 `get_resource` / `describe_resource`，diagnose 模式保持 Agent 隐藏与服务端拒绝双重护栏；一键诊断注入信号、规则诊断、时间线、目标 / 命名空间与 kb_refs（ticket 25 前正文可为空）。Agent 最终 JSON 非法时重试一次，仍失败则发出明确失败事件；合法结果由 platform upsert 为 source=agent 诊断并关联 run。诊断步骤保存 operation_id / tool_call_id，platform 校验对应操作存在、工具一致且关联当前故障。假 LLM 重试 E2E、MCP 资源与模式拒绝测试、API 写回 / 失败测试已通过。未执行 `make deploy`，未改动任何既有 VM；唯一遗留是运维机现场演示，待用户授权部署后按 `docs/DEMO.md` Ticket 19 小节验收。

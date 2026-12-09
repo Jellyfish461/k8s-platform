@@ -1902,6 +1902,8 @@ components:
           type: string
         tool_call_id:
           type: string
+        operation_id:
+          type: string
         status:
           type: string
           enum: [completed, failed, skipped]

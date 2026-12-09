@@ -35,11 +35,32 @@ export interface RunRequest {
       workload?: string;
       node?: string;
       summary?: string;
+      signals?: Array<Record<string, unknown>>;
+      rule_diagnosis?: Record<string, unknown>;
+      timeline?: Array<Record<string, unknown>>;
+      knowledge_refs?: Array<{ ref?: string; body?: string }>;
     };
     page_context?: unknown;
   };
   mcp_token: string;
   previous?: Array<{ role: string; content: string }>;
+}
+
+interface DiagnosisContract {
+  root_causes?: unknown[];
+  steps_taken?: unknown[];
+  remediation?: unknown[];
+  summary?: unknown;
+}
+
+interface ToolExecution {
+  id: string;
+  tool: string;
+  params: unknown;
+  status: "executed" | "failed";
+  operationId?: string | undefined;
+  result?: string | undefined;
+  error?: string | undefined;
 }
 
 export interface RunEvent {
@@ -65,6 +86,7 @@ interface AgentRun {
   finishedAt?: number;
   prompt?: Promise<void>;
   timer?: NodeJS.Timeout;
+  retrying?: boolean;
 }
 
 const IDLE_SESSION_MS = Number.parseInt(process.env.AGENT_SESSION_IDLE_TIMEOUT ?? "1800000", 10);
@@ -204,6 +226,31 @@ function systemPrompt(request: RunRequest): string {
     ...(incident.node ? [`- 节点: ${incident.node}`] : []),
     ...(incident.summary ? [`- 摘要: ${incident.summary}`] : []),
   ] : request.incident_id ? [`- ID: ${request.incident_id}`] : [];
+  const signalLines = (incident?.signals ?? []).map((signal) => {
+    const parts = [
+      signal.kind, signal.name, signal.message, signal.severity, signal.status,
+      signal.namespace, signal.workload, signal.node, signal.pod,
+      signal.count ? `count=${String(signal.count)}` : "",
+      signal.first_seen ? `first=${String(signal.first_seen)}` : "",
+      signal.last_seen ? `last=${String(signal.last_seen)}` : "",
+    ].filter(Boolean);
+    return `- ${parts.join(" / ")}`;
+  });
+  const ruleDiagnosis = incident?.rule_diagnosis;
+  const ruleLines = ruleDiagnosis ? [
+    "- 规则诊断:",
+    `  摘要: ${String(ruleDiagnosis.summary ?? "无")}`,
+    `  根因候选: ${JSON.stringify(ruleDiagnosis.root_causes ?? [])}`,
+    `  建议步骤: ${JSON.stringify(ruleDiagnosis.steps ?? [])}`,
+    `  处置建议: ${JSON.stringify(ruleDiagnosis.remediation ?? [])}`,
+    `  知识引用: ${JSON.stringify(ruleDiagnosis.kb_refs ?? [])}`,
+  ] : [];
+  const timelineLines = (incident?.timeline ?? []).map((entry) =>
+    `- ${String(entry.at ?? "")} [${String(entry.type ?? "")}] ${String(entry.title ?? "")}: ${String(entry.detail ?? "")}`,
+  );
+  const knowledgeLines = (incident?.knowledge_refs ?? []).map((knowledge) =>
+    `- ${knowledge.ref}: ${knowledge.body ?? "SOP 正文暂不可用"}`,
+  );
   const page = context.page_context as Record<string, unknown> | undefined;
   const contextLines = [
     `目标清单: ${context.targets?.length ? context.targets.join("、") : "暂无"}`,
@@ -211,20 +258,90 @@ function systemPrompt(request: RunRequest): string {
     `页面: ${page?.page_title ?? "全局工作台"}${page?.route ? ` (${page.route})` : ""}`,
     ...(page?.summary ? [`页面摘要: ${String(page.summary)}`] : []),
     ...(incidentLines.length ? [`当前故障:`, ...incidentLines] : []),
+    ...(signalLines.length ? ["故障信号:", ...signalLines] : []),
+    ...(ruleLines.length ? [...ruleLines] : []),
+    ...(timelineLines.length ? ["时间线:", ...timelineLines] : []),
+    ...(knowledgeLines.length ? ["SOP 正文:", ...knowledgeLines] : []),
   ];
   const mode = request.mode === "diagnose"
-    ? "诊断模式：只使用只读工具，先给出证据和候选根因，再提出待确认处置，不直接执行写入。"
-    : "聊天模式：回答运维问题；需要事实时优先查询平台工具，不虚构集群状态。";
+    ? "diagnose"
+    : "chat";
+  const output = mode === "diagnose"
+    ? [
+      "<output>",
+      "先使用只读工具核对证据，最终回答必须是且仅是一个 UTF-8 JSON 对象（不要 Markdown、注释或额外文字）。",
+      `契约：${JSON.stringify({ root_causes: [], steps_taken: [], remediation: [], summary: "一句话中文结论" })}`,
+      "root_causes 每项为 {cause, confidence(0-1), evidence[]}；steps_taken 按顺序列出现有工具调用；remediation 每项为 {title, description, tool?, params?, risk?, requires_approval:true, status:'proposed'}。",
+      "证据不足时 root_causes 使用“原因未知”并降低 confidence；不得虚构事实。",
+      "</output>",
+    ].join("\n")
+    : [
+      "<output>用简洁中文回答；先给结论，再给关键证据与影响；如需处置，列出最小可逆步骤、风险和所需审批。</output>",
+    ].join("\n");
+  const role = mode === "diagnose"
+    ? "<role>你是 k8s-platform 的只读故障诊断 Agent，只收集证据并给出可复核的诊断结论。</role>"
+    : "<role>你是 k8s-platform 运维助手，服务于可观测、故障诊断和受审批保护的运维操作。</role>";
+  const rules = mode === "diagnose"
+    ? "<rules>只能调用只读工具；不得执行写入或本地命令；证据不足时继续查询或明确说明不确定；所有写入处置只是提议。</rules>"
+    : "<rules>所有写操作必须通过 MCP 工具并遵循平台审批护栏；证据不足时继续查询或说明不确定；不得读取本地文件或执行本地命令。</rules>";
   return [
-    "<role>你是 k8s-platform 运维助手，服务于可观测、故障诊断和受审批保护的运维操作。</role>",
-    "<rules>所有写操作必须通过 MCP 工具并遵循平台审批护栏；证据不足时继续查询或说明不确定；不得读取本地文件或执行本地命令。</rules>",
+    role,
+    rules,
     "<context>",
     ...contextLines,
     "</context>",
-    "<tools>只有 mcp__platform__* 工具可用；内置文件、Shell 工具已禁用。列表类工具可先建立范围，详情工具用于核对关键证据。</tools>",
-    "<output>用简洁中文回答；先给结论，再给关键证据与影响；如需处置，列出最小可逆步骤、风险和所需审批。</output>",
-    mode,
+    "<tools>只有 mcp__platform__* 工具可用；内置文件、Shell 工具已禁用。get_resource 与 describe_resource 用于核对工作负载、Pod、事件和资源配置。</tools>",
+    output,
   ].filter(Boolean).join("\n");
+}
+
+function jsonContract(text: string): DiagnosisContract | undefined {
+  const trimmed = text.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]+?)\s*```$/i);
+  const raw = fenced?.[1] ?? trimmed;
+  try {
+    const parsed = JSON.parse(raw) as DiagnosisContract;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    if (!Array.isArray(parsed.root_causes) || !Array.isArray(parsed.steps_taken) ||
+        !Array.isArray(parsed.remediation) || typeof parsed.summary !== "string" || !parsed.summary.trim()) {
+      return undefined;
+    }
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+function operationIDFromResult(result: unknown): string | undefined {
+  let current = result;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (!current || typeof current !== "object" || Array.isArray(current)) return undefined;
+    const record = current as Record<string, unknown>;
+    if (typeof record.operation_id === "string" && record.operation_id) return record.operation_id;
+    if (!record.structuredContent) {
+      const text = resultText(record.content);
+      if (!text) return undefined;
+      try {
+        current = JSON.parse(text) as unknown;
+      } catch {
+        return undefined;
+      }
+      continue;
+    }
+    current = record.structuredContent;
+  }
+  return undefined;
+}
+
+function resultText(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return undefined;
+  for (const part of content) {
+    if (part && typeof part === "object" && (part as Record<string, unknown>).type === "text") {
+      const text = (part as Record<string, unknown>).text;
+      if (typeof text === "string") return text;
+    }
+  }
+  return undefined;
 }
 
 function activeRun(id: string): AgentRun | undefined {
@@ -311,6 +428,8 @@ export async function startRun(request: RunRequest): Promise<void> {
     let assistantText = "";
     let toolCalls = 0;
     let terminal = false;
+    let retryRequested = false;
+    const toolExecutions = new Map<string, ToolExecution>();
     const unsubscribe = session.subscribe((event: unknown) => {
       const typed = event as Record<string, any>;
       if (typed.type === "message_update" && typed.assistantMessageEvent?.type === "text_delta") {
@@ -321,6 +440,12 @@ export async function startRun(request: RunRequest): Promise<void> {
       }
       if (typed.type === "tool_execution_start") {
         toolCalls++;
+        toolExecutions.set(String(typed.toolCallId), {
+          id: String(typed.toolCallId),
+          tool: toolName(String(typed.toolName)),
+          params: typed.args ?? {},
+          status: "executed",
+        });
         addEvent(run, {
           type: "tool.started",
           data: {
@@ -340,6 +465,13 @@ export async function startRun(request: RunRequest): Promise<void> {
         return;
       }
       if (typed.type === "tool_execution_end") {
+        const execution = toolExecutions.get(String(typed.toolCallId));
+        if (execution) {
+          execution.status = typed.isError ? "failed" : "executed";
+          execution.result = resultSummary(typed.result);
+          execution.error = typed.isError ? resultSummary(typed.result) : undefined;
+          execution.operationId = operationIDFromResult(typed.result);
+        }
         addEvent(run, {
           type: "tool.finished",
           data: {
@@ -349,6 +481,7 @@ export async function startRun(request: RunRequest): Promise<void> {
             status: typed.isError ? "failed" : "executed",
             summary: resultSummary(typed.result),
             error: typed.isError ? resultSummary(typed.result) : undefined,
+            operation_id: execution?.operationId,
             requires_approval: false,
           },
         });
@@ -360,10 +493,41 @@ export async function startRun(request: RunRequest): Promise<void> {
         return;
       }
       if (typed.type === "agent_settled") {
-        terminal = true;
         if (typed.aborted || run.abortRequested) {
+          terminal = true;
           finishRun(run, "aborted", { reason: run.abortReason ?? "已按用户请求中止运行" });
-        } else {
+          return;
+        }
+        if (run.retrying) {
+          run.retrying = false;
+          retryRequested = false;
+        }
+        if (request.mode === "diagnose") {
+          const contract = jsonContract(assistantText);
+          if (contract) {
+            terminal = true;
+            finishRun(run, "completed", {
+              message: { role: "assistant", content: assistantText, status: "complete" },
+              summary: contract.summary,
+              contract,
+              steps_taken: Array.from(toolExecutions.values()),
+            });
+          } else if (!retryRequested) {
+            retryRequested = true;
+            run.retrying = true;
+            void promptFor("上一次最终回答不是合法的诊断 JSON，或缺少 root_causes/steps_taken/remediation/summary。请重新输出且只输出符合契约的 JSON。", false);
+          } else {
+            terminal = true;
+            finishRun(run, "failed", {
+              error: "diagnosis_contract_invalid",
+              message: "Agent 诊断输出连续两次不是合法 JSON，未写回诊断；可重试一次只读诊断。",
+              retryable: false,
+            });
+          }
+          return;
+        }
+        terminal = true;
+        {
           finishRun(run, "completed", {
             message: { role: "assistant", content: assistantText, status: "complete" },
             summary: assistantText,
@@ -372,20 +536,28 @@ export async function startRun(request: RunRequest): Promise<void> {
       }
     });
 
-    const prompt = session.prompt(request.prompt).then(() => {
-      unsubscribe();
-      if (!terminal) {
-        finishRun(run, "completed", {
-          message: { role: "assistant", content: assistantText, status: "complete" },
-          summary: assistantText,
-        });
-      }
-    }).catch((error: unknown) => {
-      unsubscribe();
-      logError("run_prompt", error);
-      finishRun(run, "failed", { error: error instanceof Error ? error.message : String(error), retryable: true });
-    });
-    run.prompt = prompt;
+    const promptFor = (retryText?: string, canComplete = true): Promise<void> => {
+      const promise = session.prompt(retryText ?? request.prompt).then(() => {
+        if (terminal) {
+          unsubscribe();
+        } else if (canComplete && !retryRequested && !run.abortRequested) {
+          unsubscribe();
+          terminal = true;
+          finishRun(run, "completed", {
+            message: { role: "assistant", content: assistantText, status: "complete" },
+            summary: assistantText,
+          });
+        }
+      }).catch((error: unknown) => {
+        unsubscribe();
+        logError("run_prompt", error);
+        terminal = true;
+        finishRun(run, "failed", { error: error instanceof Error ? error.message : String(error), retryable: true });
+      });
+      run.prompt = promise;
+      return promise;
+    };
+    void promptFor();
   } catch (error) {
     logError("create_session", error);
     finishRun(run, "failed", { error: error instanceof Error ? error.message : String(error) });

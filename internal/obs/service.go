@@ -27,9 +27,9 @@ const (
 )
 
 var (
-	ErrNotFound        = store.ErrNotFound
-	ErrInvalidQuery    = errors.New("invalid query")
-	ErrUnavailable     = errors.New("observability service unavailable")
+	ErrNotFound     = store.ErrNotFound
+	ErrInvalidQuery = errors.New("invalid query")
+	ErrUnavailable  = errors.New("observability service unavailable")
 )
 
 type QueryError struct {

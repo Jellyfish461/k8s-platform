@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -24,13 +25,25 @@ type cachedClient struct {
 	size    int64
 }
 
+type cachedDynamicClient struct {
+	client  dynamic.Interface
+	modTime time.Time
+	size    int64
+}
+
+type kubeconfigInfo struct {
+	modTime time.Time
+	size    int64
+}
+
 type ClientFactory struct {
-	mu      sync.Mutex
-	clients map[string]cachedClient
+	mu       sync.Mutex
+	clients  map[string]cachedClient
+	dynamics map[string]cachedDynamicClient
 }
 
 func NewClientFactory() *ClientFactory {
-	return &ClientFactory{clients: map[string]cachedClient{}}
+	return &ClientFactory{clients: map[string]cachedClient{}, dynamics: map[string]cachedDynamicClient{}}
 }
 
 func (f *ClientFactory) Client(kubeconfigPath string) (kubernetes.Interface, error) {

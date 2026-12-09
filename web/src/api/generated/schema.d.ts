@@ -990,6 +990,7 @@ export interface components {
             detail?: string;
             tool?: string;
             tool_call_id?: string;
+            operation_id?: string;
             /** @enum {string} */
             status: "completed" | "failed" | "skipped";
             /** Format: date-time */
