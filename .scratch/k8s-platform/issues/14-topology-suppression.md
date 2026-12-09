@@ -10,3 +10,6 @@
 - [ ] 抑制规则以 YAML 定义并可 seed 更新；Pod→节点映射有缓存与失效策略
 - [ ] 表驱动单测：抑制匹配、非匹配、抑制者消失后新信号不再被抑制
 - [ ] 故障详情页区分正常/已抑制信号；`get_incident` 返回 suppressed 标记
+## Comments
+
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

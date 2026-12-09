@@ -13,3 +13,6 @@
 - [ ] 从 remediation 发起的操作携带故障关联与原诊断引用
 - [ ] 测试（API 缝）：发起者≠审批者、批准→执行→通知、拒绝、白名单开关两条；（MCP 缝）`get_operation` 反映最终状态
 - [ ] 若 09b 已完成：审批队列页、设置页、聊天工具卡片的审批状态从 mock 切到真实数据；否则做最小页面
+## Comments
+
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

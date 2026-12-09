@@ -15,3 +15,4 @@
 
 - claimed by codex-root at 2026-12-09 12:11 +08:00
 - 2026-12-09 12:56 +08:00: 完成。新增自包含 chart `env/business`（podinfo 2 副本、ClusterIP `podinfo:9898`）与 `env/business/chaos/crashloop.yaml`。podinfo 使用 `ghcr.io/stefanprodan/podinfo:6.7.1`：daocloud 的 docker.io 代理对该仓库返回 403，GHCR 直连可用。两个副本 Running，经 Service 验证 `/healthz` 与 `/version`。应用 chaos 后 Pod 进入 Error/CrashLoopBackOff，Warning `BackOff` 事件出现；`KubePodCrashLooping` 于 04:44:56Z 进入 firing，两个临时 echo 接收端均收到 payload。删除 Deployment 后，等待 `max_over_time[5m]` 窗口结束，Prometheus `ALERTS` 查询为 0，Alertmanager 中告警消失。README 已写明制造/清理步骤与 5–15 分钟告警窗口。
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

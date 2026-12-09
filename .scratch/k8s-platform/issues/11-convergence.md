@@ -12,3 +12,6 @@
 - [ ] 三个窗口与级别映射在配置中可改，默认值与 `docs/DESIGN.md` §5.1 一致
 - [ ] Redis 中只有窗口状态：清空 Redis 后，已有故障与信号不受影响（用测试证明）
 - [ ] 表驱动单测覆盖去重/成组/封口/级别决策；API 缝测试覆盖 fake-alert 场景的端到端结果
+## Comments
+
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

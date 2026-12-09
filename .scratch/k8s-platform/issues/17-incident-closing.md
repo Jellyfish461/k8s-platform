@@ -12,3 +12,6 @@
 - [ ] 列表页 open / diagnosed / closed 过滤正确；closed 故障不再接收新信号
 - [ ] API 缝测试覆盖三条路径；MCP 缝 `list_incidents` 按状态过滤
 - [ ] 若 09b 已完成：关闭 / 手动关闭 / 链接旧故障的界面从 mock 切到真实数据；否则做最小页面
+## Comments
+
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

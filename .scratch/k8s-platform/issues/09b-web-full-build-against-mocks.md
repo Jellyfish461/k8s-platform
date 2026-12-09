@@ -32,3 +32,4 @@
 - 截图：`docs/assets/demo-web/` 共 10 张（login / incidents / incident-detail / chat / approvals / settings / inspections / inspection-detail / knowledge / targets）。录屏按用户 2026-12-08 指示改为现场验收，不提交视频。
 - 2026-12-08 22:55 +08:00: 视觉简约化改版。Manrope 可变字体与更重字重、增加留白和圆角；页面/区块说明统一收进右上角 `?` 点击弹层并带展开动效；故障高级筛选折叠、统计说明改为 Tooltip；巡检详情去掉常驻解释横幅。10 张演示截图已刷新。质量门禁：`pnpm typecheck` / `pnpm test`（7 条）/ `pnpm build`、`go test ./...`、OpenAPI 44 operations 同步检查、浏览器冒烟 9/9 通过；720px 无页面级横向溢出。
 - 2026-12-08 23:00 +08:00: 用户验收通过，09b 保持 done，无返工项。
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

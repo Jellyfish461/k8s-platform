@@ -12,3 +12,6 @@
 - [ ] 表驱动单测覆盖 all/any 匹配、label 条件、排序与零命中；API 缝与 MCP 缝各一条断言诊断存在
 - [ ] 规则文件有注释说明每个字段，后续 ticket 可照抄扩展
 - [ ] 若 09b 已完成：故障详情的诊断区块从 mock 切到真实规则诊断；否则按本 ticket 原样展示
+## Comments
+
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

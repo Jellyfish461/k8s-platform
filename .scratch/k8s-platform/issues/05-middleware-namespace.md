@@ -16,3 +16,4 @@
 
 - claimed by codex-root at 2026-12-09 11:40 +08:00
 - 2026-12-09 12:10 +08:00: 完成。`middleware` 四个 Pod 均 Running，MySQL/Kafka PVC 均 Bound，Secret `middleware-credentials` 的三个键与 README 一致。从 `k8s-ops` 临时容器验收：Redis PING→PONG、MySQL `select 1`→1、Nginx stub_status 返回连接统计、Kafka console producer/consumer 经集群外 listener 收发成功；`advertised.listeners` 同时包含 INTERNAL 服务名与 EXTERNAL 节点地址。连续 `helm upgrade` 至 revision 3，Secret 哈希未变化（lookup 复用旧密码）。MySQL 因 worker2（2 vCPU/4 GiB，且承载监控栈）内存压力迁至 worker1；startupProbe 放宽到 120×10s 并改为 `platform` 用户真实凭据探针，values 与模板均已版本化。
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

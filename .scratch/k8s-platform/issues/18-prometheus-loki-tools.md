@@ -12,3 +12,6 @@
 - [ ] Prometheus / Loki 不可达时工具返回可读错误，页面面板显示“不可用”而非崩溃
 - [ ] 测试（MCP 缝，Prometheus / Loki 用接口替身）：成功、非法查询、超时
 - [ ] 若 09b 已完成：故障详情的“相关日志” / “关键指标”面板从 mock 切到真实数据；否则做最小面板
+## Comments
+
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

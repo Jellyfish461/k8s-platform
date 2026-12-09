@@ -14,3 +14,6 @@
 - [ ] 演示 #5 跑通，记录进 `docs/DEMO.md`
 - [ ] 测试（API 缝 + MCP 缝）：CRUD、检索两条、降级一条、案例生成一条
 - [ ] 若 09b 已完成：知识库页（列表、搜索、编辑器、案例入口）从 mock 切到真实数据；否则做最小页面
+## Comments
+
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

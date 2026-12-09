@@ -11,3 +11,6 @@
 - [ ] 把 order-worker 缩到 0 → 消费延迟告警在 Alertmanager firing，并进入平台 webhook（10 已部署时出现在故障列表）
 - [ ] 中间件凭据通过 Secret 引用注入，清单中无明文密码
 - [ ] `demo/order-system/README.md` 说明架构、接口与故障制造方法
+## Comments
+
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

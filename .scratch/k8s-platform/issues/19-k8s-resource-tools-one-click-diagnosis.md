@@ -13,3 +13,6 @@
 - [ ] steps_taken 与操作记录一一对应
 - [ ] 测试（API 缝 + 假 LLM；MCP 缝）：模式拒绝、契约解析两条、写回一条
 - [ ] 若 09b 已完成：复用其一键诊断的运行态组件（进度、工具卡片、结果），事件源换成真实 SSE，Agent 诊断区块切到真实数据；否则按本 ticket 原样实现
+## Comments
+
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

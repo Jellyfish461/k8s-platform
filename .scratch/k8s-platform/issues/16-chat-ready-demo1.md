@@ -12,3 +12,6 @@
 - [ ] 同一用户并发第二轮被排队/拒绝；全局第 5 个运行被排队/拒绝
 - [ ] 会话空闲超过 30 分钟后继续对话，Agent 仍记得上文（由 platform 记录重建）
 - [ ] 测试（API 缝 + 假 LLM）：边界两条、并发两条、上下文注入一条
+## Comments
+
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

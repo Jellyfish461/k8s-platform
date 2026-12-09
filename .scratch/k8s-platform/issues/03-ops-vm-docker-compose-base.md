@@ -16,3 +16,4 @@
 
 - claimed by codex-root at 2026-12-09 10:25 +08:00
 - 2026-12-09 11:10 +08:00: `k8s-ops` 已安装 Docker Engine 29.1.3 与 Compose 2.40.3，`admin1` 在 docker 组。`deploy/.env` 在运维机本地生成（0600，未跟踪）；`postgres:16-alpine` 与 `redis:7-alpine` 均 healthy；命名卷 `k8s-platform_platform_pg_data` 已创建；容器不发布宿主端口；`ssh k8s-ops docker compose ps` 成功。Docker Hub 直连 IPv6 超时，已配置 registry mirror。运维机自带的 PostgreSQL 16 仅监听 `127.0.0.1:5432`，未改动。
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

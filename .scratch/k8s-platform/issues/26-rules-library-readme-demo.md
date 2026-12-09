@@ -12,3 +12,6 @@
 - [ ] MCP 限流按客户端生效（超限返回结构化错误）
 - [ ] `docs/DESIGN.md`、`GLOSSARY.md` 与最终实现一致；无未记录的 ADR 级决策
 - [ ] 全部 tickets 关闭，CI 绿，运维机部署为最新版本
+## Comments
+
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

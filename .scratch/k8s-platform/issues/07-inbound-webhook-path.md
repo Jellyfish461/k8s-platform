@@ -16,3 +16,4 @@
 
 - claimed by codex-root at 2026-12-09 12:15 +08:00
 - 2026-12-09 12:56 +08:00: 完成。临时 receiver `echo-ops` / `echo-dev` 同时路由 `KubePodCrashLooping`（`continue: true`）。运维机路径在 firing 后 30.1s 收到标准 Alertmanager payload（startsAt 04:44:56.923Z → POST 04:45:27Z）；开发机路径首次尝试因 Windows 防火墙拦截在 04:47:42 失败，放行仅 LAN 网段的 TCP 8080 后，Alertmanager 重试于 04:48:18 成功，同一条告警两条路径均到达。payload 含 receiver/status/alerts[]、namespace=business、reason=CrashLoopBackOff。已验证 Docker Desktop 端口发布不会暴露到 LAN，开发机必须直接监听；mirrored 前置条件、防火墙规则、排查步骤与耗时写入 `env/monitoring/README.md` 和 `docs/DEVENV.md`。最后已删除两个 echo 与临时 values overlay，Alertmanager 恢复仅 `platform-webhook` 指向运维机 URL（Helm revision 3）。
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

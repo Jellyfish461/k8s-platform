@@ -13,3 +13,6 @@
 - [ ] 会话 token 签发接口仅内部 token 可调；过期/篡改的会话 token 被 mcp-server 拒绝
 - [ ] 测试（API 缝 + MCP 缝）：webhook → 信号 → 故障 → 列表/详情；`list_incidents` 返回同一故障；鉴权拒绝路径
 - [ ] 若 09b 已完成：把故障列表 / 详情页从 mock 切到真实数据（关闭对应接口的 mock 开关），交互与 09b 一致；若未完成：按本 ticket 原样做最小页面
+## Comments
+
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

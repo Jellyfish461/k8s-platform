@@ -20,3 +20,4 @@
 - 待人工完成：Docker Desktop 仅对 `k8s-dev` 开启 WSL integration；执行 `wsl --shutdown` 后复核 mirrored networking；`gh auth login`。前两项会短暂中断当前 Vite 服务。
 - 2026-12-08 23:00 +08:00: 复核：Go 1.24.6 / Node 22.20.0 / kubectl 1.31.14 / helm 3.17.3 与 mirrored `.wslconfig` 仍在；`docker` 在 `k8s-dev` 内仍不可用（Docker Desktop WSL integration 未启用），`gh` 未登录。保持 ready-for-human，待完成 Docker integration、`wsl --shutdown` 后网络复核与 `gh auth login`。
 - 2026-12-09 10:15 +08:00: 用户完成 Docker Desktop WSL integration（仅 `k8s-dev`）。codex 复核：`docker` 29.9.3 / `docker compose` 5.7.0 在 `k8s-dev` 内可用；`wsl --shutdown` 重启后 `eth3` 仍与 Windows WLAN 同网段，mirrored networking 生效；Go 1.24.6、kubectl 1.36.1、Helm 3.17.3、Node 22.20.0、pnpm 10.34.6、gh 2.45.0 均可用。01 完成；`gh auth login` 属 08 前置，仍待完成。
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

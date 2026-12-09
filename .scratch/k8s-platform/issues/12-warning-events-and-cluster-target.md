@@ -11,3 +11,6 @@
 - [ ] `get_events` 工具返回指定范围事件；鉴权与操作记录同 10
 - [ ] fake clientset 驱动的测试覆盖过滤、去重与 count 同步；API 缝测试覆盖事件与告警成组
 - [ ] 目标管理页能看到 `business` 集群及其连通状态（K8s API 可达 / 不可达）——若 09b 已完成则切到真实数据，否则做最小页面
+## Comments
+
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

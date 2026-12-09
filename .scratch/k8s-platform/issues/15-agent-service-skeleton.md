@@ -14,3 +14,6 @@
 - [ ] `POST /runs/{id}/abort` 停止运行且事件流以“已中止”结束
 - [ ] 测试（API 缝，LLM 用脚本化的 OpenAI 兼容假服务）：一轮文本回复、一轮工具调用、中止
 - [ ] 若 09b 已完成：复用其聊天组件（消息流、工具卡片），把事件源从 mock 事件流换成 platform 的真实 SSE，不改组件；否则按本 ticket 原样实现
+## Comments
+
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

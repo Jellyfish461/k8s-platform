@@ -7,7 +7,7 @@
 - **开发真源在 WSL2 distro `k8s-dev`**：Ubuntu 24.04.5 LTS，普通用户 `dev`，仓库位于 `/home/dev/k8s-platform`。
 - Windows 侧通过 `\\wsl.localhost\k8s-dev\home\dev\k8s-platform` 访问同一份文件；`D:\xiangmu-study\k8s-platform` 是迁移前副本，**不再作为开发目录**。
 - 所有命令统一经 `wsl.exe -d k8s-dev --exec bash -lc '<command>'` 执行。不要修改 `warden-dev`；它属于另一个项目且当前停止。
-- 仓库已完成本地 `git init` 与首次提交；`gh` 未登录；GitHub 远程仓库与 CI 尚未创建。
+- 仓库已推送到公开 GitHub 仓库 `Jellyfish461/k8s-platform`；`gh` 已在 `k8s-dev` 登录；CI 全绿，GHCR 已发布三张镜像。
 - Docker Desktop 的 WSL integration 已启用，`k8s-dev` 内可直接使用 `docker` 与 `docker compose`。
 
 ## 工具版本
@@ -19,9 +19,9 @@
 | Go | 1.24.6 linux/amd64 |
 | Node.js | 22.20.0 |
 | pnpm | 10.34.6（由 `package.json` 的 `packageManager` 与 Corepack 锁定） |
-| kubectl | v1.36.1，**无 context** |
+| kubectl | v1.36.1，context `k8s-business` 指向 `k8s-master` |
 | Helm | v3.17.3 |
-| GitHub CLI | 2.45.0（Ubuntu 包），**未登录** |
+| GitHub CLI | 2.45.0（Ubuntu 包），已登录 `Jellyfish461` |
 | Git | 2.43.0 |
 | Docker CLI | 29.9.3（来自 Docker Desktop） |
 | Docker daemon | 可用；WSL integration 仅对 `k8s-dev` 开启，`docker compose` v5.7.0 |
@@ -42,8 +42,8 @@ wsl.exe -d k8s-dev --exec bash -lc 'cd ~/k8s-platform && bash'
 
 ## 运维机 k8s-ops
 
-- `k8s-dev` 的 `~/.ssh/config` 已配置别名 `k8s-ops`（用户 `admin1`），`ssh k8s-ops` 免密；真实内网地址只记录在本地未跟踪的 `env/README.local.md`，不提交到公开仓库。
-- Docker Engine 29.1.3、Compose v2.40.3 已安装；`admin1` 在 `docker` 组，`docker ps` 不需要 sudo。
+- `k8s-dev` 的 `~/.ssh/config` 已配置别名 `k8s-ops`（用户见本地 `env/README.local.md`），`ssh k8s-ops` 免密；真实内网地址只记录在本地未跟踪的 `env/README.local.md`，不提交到公开仓库。
+- Docker Engine 29.1.3、Compose v2.40.3 已安装；项目用户在 `docker` 组，`docker ps` 不需要 sudo。
 - 项目用户已配置免密 sudo，仅用于本项目 VM 的自动化安装与巡检。
 - Docker Hub 直连在此网络会 IPv6 超时，`/etc/docker/daemon.json` 已配置 registry mirror `https://docker.m.daocloud.io`。
 - 仓库部署副本位于 `~/k8s-platform`，通过 `rsync` 从 `k8s-dev` 同步；`deploy/.env` 只在运维机本地生成，权限 `0600`。
@@ -94,7 +94,10 @@ make dev
 - kubeconfig context 固定 `k8s-business`。
 - 中间件密码只在业务集群 Secret；平台凭据只在 `deploy/.env`；`.env` 已被 `.gitignore` 覆盖，永不提交。
 
-## 尚未完成
+## 仓库与交付状态
 
-1. 在 Windows 与 `k8s-dev` 各完成一次 `gh auth login`，创建公开仓库 `k8s-platform`，推送后验证 CI 与 GHCR 镜像。
-2. tickets 02–07 已完成：K3s 三节点、监控栈、中间件、业务 namespace、webhook 双路径均已验证；08 仅剩 `gh` 登录、远程仓库、CI 与镜像推送。
+- 仓库：https://github.com/Jellyfish461/k8s-platform （公开，默认分支 `main`）。
+- CI：run `48245312832` 全绿；go、agent、web 与三个镜像矩阵均通过。
+- GHCR：`ghcr.io/jellyfish461/k8s-platform-{platform,mcp-server,agent}:<sha>` 已发布，`k8s-ops` 可匿名拉取。
+- 部署：`make deploy OPS_HOST=k8s-ops OPS_DIR=/home/<ops-user>/k8s-platform` 已在运维机验证，五个服务 healthy。
+- tickets 01–09b 已完成；10 起仍为 `ready-for-agent`，按 `.scratch/k8s-platform/issues/` 的 frontier 继续。

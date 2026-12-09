@@ -41,6 +41,6 @@ curl -fsS http://127.0.0.1:8090/healthz
 
 ## 文档
 
-- `docs/DEVENV.md`：开发环境事实与阻塞项
+- `docs/DEVENV.md`：开发环境事实与交付状态
 - `deploy/README.md`：本地依赖、完整 compose 与运维机部署
 - `.scratch/k8s-platform/`：本地 spec 与 tickets

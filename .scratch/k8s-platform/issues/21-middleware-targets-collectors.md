@@ -12,3 +12,6 @@
 - [ ] secretRef 指向不存在的 Secret 时错误可读，不崩溃
 - [ ] 测试（MCP 缝，采集器用接口替身 + 一个 testcontainers Redis 真连）：四类状态、错误路径、凭据不落盘断言
 - [ ] 若 09b 已完成：目标管理页（表单、测试连接、状态）从 mock 切到真实数据；否则做最小页面
+## Comments
+
+- 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。
