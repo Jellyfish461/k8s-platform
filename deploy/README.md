@@ -43,7 +43,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 前置条件：`k8s-dev` 到 `k8s-ops` 已配置 SSH 免密；运维机已安装 Docker Engine 与 compose 插件；`deploy/.env` 已在运维机本地生成。真实内网地址只记录在本地未跟踪的 `env/README.local.md`，不提交到公开仓库。
 
 ```sh
-make deploy OPS_HOST=k8s-ops OPS_DIR=/home/admin1/k8s-platform
+make deploy OPS_HOST=k8s-ops OPS_DIR=/home/<ops-user>/k8s-platform
 ```
 
 该命令只更新 compose 服务，不修改业务集群，也不接触中间件凭据。
@@ -51,9 +51,9 @@ make deploy OPS_HOST=k8s-ops OPS_DIR=/home/admin1/k8s-platform
 运维机首次准备：
 
 ```sh
-ssh k8s-ops 'sudo mkdir -p /home/admin1/k8s-platform'
+ssh k8s-ops 'sudo mkdir -p ~/k8s-platform'
 rsync -az --delete --exclude deploy/.env --exclude node_modules --exclude bin --exclude web/dist \
-  ./ k8s-ops:/home/admin1/k8s-platform/
+  ./ k8s-ops:~/k8s-platform/
 ssh k8s-ops 'cd ~/k8s-platform && sh scripts/bootstrap-env.sh'
 ```
 

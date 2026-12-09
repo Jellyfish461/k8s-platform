@@ -9,7 +9,7 @@
 | server | `k8s-master` | `k8s-master` | `user` | `<master-ip>` |
 | agent | `k8s-worker1` | `k8s-worker1` | `user` | `<worker1-ip>` |
 | agent | `k8s-worker2` | `k8s-worker2` | `user1` | `<worker2-ip>` |
-| 运维机 | `k8s-ops` | `k8s-ops` | `admin1` | `<ops-ip>` |
+| 运维机 | `k8s-ops` | `k8s-ops` | `<ops-user>` | `<ops-ip>` |
 
 `k8s-dev` 的 `~/.ssh/config` 已为四个别名配置免密登录。三台业务节点与运维机都使用项目专用用户，已配置免密 sudo（仅用于本项目自动化）。
 
