@@ -692,15 +692,21 @@ function OperationsSection({
   );
 }
 
-function LogsSection({ incidentId }: { incidentId: string }) {
+function LogsSection({
+  incidentId,
+  openedAt,
+}: {
+  incidentId: string;
+  openedAt: string;
+}) {
   const [windowKey, setWindowKey] = useState<"30m" | "1h" | "3h">("1h");
   const minutes = windowKey === "30m" ? 30 : windowKey === "3h" ? 180 : 60;
   const logsQuery = useQuery({
     queryKey: ["incident", incidentId, "logs", windowKey],
     queryFn: () =>
       api.getIncidentLogs(incidentId, {
-        from: dayjs().subtract(minutes, "minute").toISOString(),
-        to: dayjs().toISOString(),
+        from: dayjs(openedAt).subtract(minutes, "minute").toISOString(),
+        to: dayjs(openedAt).add(minutes, "minute").toISOString(),
         limit: 500,
       }),
   });
@@ -801,15 +807,21 @@ function LogsSection({ incidentId }: { incidentId: string }) {
   );
 }
 
-function MetricsSection({ incidentId }: { incidentId: string }) {
+function MetricsSection({
+  incidentId,
+  openedAt,
+}: {
+  incidentId: string;
+  openedAt: string;
+}) {
   const [windowKey, setWindowKey] = useState<"30m" | "1h" | "3h">("1h");
   const minutes = windowKey === "30m" ? 30 : windowKey === "3h" ? 180 : 60;
   const metricsQuery = useQuery({
     queryKey: ["incident", incidentId, "metrics", windowKey],
     queryFn: () =>
       api.getIncidentMetrics(incidentId, {
-        from: dayjs().subtract(minutes, "minute").toISOString(),
-        to: dayjs().toISOString(),
+        from: dayjs(openedAt).subtract(minutes, "minute").toISOString(),
+        to: dayjs(openedAt).add(minutes, "minute").toISOString(),
         step: windowKey === "3h" ? "5m" : "1m",
       }),
   });
@@ -1602,8 +1614,8 @@ export function IncidentDetailPage() {
       />
 
       <div className="observability-grid">
-        <LogsSection incidentId={incident.id} />
-        <MetricsSection incidentId={incident.id} />
+        <LogsSection incidentId={incident.id} openedAt={incident.opened_at} />
+        <MetricsSection incidentId={incident.id} openedAt={incident.opened_at} />
       </div>
 
       <div className="detail-bottom-grid">

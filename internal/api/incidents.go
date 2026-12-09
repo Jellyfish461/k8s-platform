@@ -15,6 +15,7 @@ import (
 
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/convergence"
+	"k8s-platform/internal/obs"
 	"k8s-platform/internal/store"
 )
 
@@ -224,6 +225,75 @@ func (s *server) getIncident(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, detail)
+}
+
+func (s *server) getIncidentLogs(c *gin.Context) {
+	if s.opts.Observability == nil {
+		writeError(c, http.StatusServiceUnavailable, "not_configured", "可观测查询服务未配置")
+		return
+	}
+	from, err := queryTime(c, "from")
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", "from 必须是 RFC3339 时间")
+		return
+	}
+	to, err := queryTime(c, "to")
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", "to 必须是 RFC3339 时间")
+		return
+	}
+	result, err := s.opts.Observability.QueryIncidentLogs(c.Request.Context(), c.Param("id"), obs.IncidentLogsRequest{
+		From:      from,
+		To:        to,
+		Limit:     queryInt(c, "limit", 200),
+		Pod:       strings.TrimSpace(c.Query("pod")),
+		Container: strings.TrimSpace(c.Query("container")),
+	})
+	writeObservabilityResult(c, result, err)
+}
+
+func (s *server) getIncidentMetrics(c *gin.Context) {
+	if s.opts.Observability == nil {
+		writeError(c, http.StatusServiceUnavailable, "not_configured", "可观测查询服务未配置")
+		return
+	}
+	from, err := queryTime(c, "from")
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", "from 必须是 RFC3339 时间")
+		return
+	}
+	to, err := queryTime(c, "to")
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", "to 必须是 RFC3339 时间")
+		return
+	}
+	step, err := queryDuration(c, "step")
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", "step 必须是 Prometheus duration，例如 30s 或 5m")
+		return
+	}
+	result, err := s.opts.Observability.QueryIncidentMetrics(c.Request.Context(), c.Param("id"), obs.IncidentMetricsRequest{
+		From:    from,
+		To:      to,
+		Step:    step,
+		Metrics: queryList(c, "metric"),
+	})
+	writeObservabilityResult(c, result, err)
+}
+
+func writeObservabilityResult[T any](c *gin.Context, result T, err error) {
+	var queryError *obs.QueryError
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(c, http.StatusNotFound, "not_found", "故障不存在")
+	case errors.As(err, &queryError) && queryError.Kind == "invalid_query":
+		writeError(c, http.StatusBadRequest, "invalid_query", err.Error())
+	case err != nil:
+		slog.Error("incident observability query failed", "error", err)
+		writeError(c, http.StatusBadGateway, "observability_unavailable", err.Error())
+	default:
+		c.JSON(http.StatusOK, result)
+	}
 }
 
 func (s *server) closeIncident(c *gin.Context) {

@@ -41,6 +41,8 @@ export const REAL_SLICE_OPERATIONS: OperationId[] = [
   "deleteTarget",
   "testTargetConnection",
   "getTargetStatus",
+  "getIncidentLogs",
+  "getIncidentMetrics",
 ];
 const defaultSettings: MockSettings = {
   disabled: REAL_SLICE_OPERATIONS,

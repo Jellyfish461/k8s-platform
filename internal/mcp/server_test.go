@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/obs"
 	"k8s-platform/internal/store"
 )
 
@@ -72,8 +74,38 @@ func TestMCPInitializeAndToolsList(t *testing.T) {
 	for _, tool := range toolsResult.Tools {
 		names[tool.Name] = true
 	}
-	if !names["list_incidents"] || !names["get_incident"] || !names["get_events"] {
+	if !names["list_incidents"] || !names["get_incident"] || !names["get_events"] || !names["query_metrics"] || !names["query_logs"] {
 		t.Fatalf("tools/list missing required tools: %+v", toolsResult.Tools)
+	}
+}
+
+func TestMCPQueryMetricsSuccessAndAudit(t *testing.T) {
+	var received url.Values
+	prometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received = r.URL.Query()
+		_, _ = w.Write([]byte(`{"status":"success","data":{"result":[{"metric":{"pod":"checkout-api-1"},"values":[["1","2"],["2","4"]]}]}}`))
+	}))
+	t.Cleanup(prometheus.Close)
+	handler, repo, _, _ := newTestMCPObservability(t, prometheus.URL, "")
+
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"query_metrics","arguments":{"query":"up","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:10:00Z","step":"30s","target_id":"tgt-test-cluster"}}}`)
+	if call.Code != http.StatusOK {
+		t.Fatalf("query_metrics status = %d, body = %s", call.Code, call.Body.String())
+	}
+	response := decodeRPC(t, call)
+	var result toolResult
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		t.Fatalf("decode query_metrics result: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected query_metrics error: %+v", result.Content)
+	}
+	if received.Get("query") != "up" || received.Get("step") != "30s" {
+		t.Fatalf("unexpected Prometheus query: %s", received.Encode())
+	}
+	operation := latestOperation(t, repo)
+	if operation.Tool != "query_metrics" || operation.Status != "succeeded" {
+		t.Fatalf("unexpected operation: %+v", operation)
 	}
 }
 
@@ -268,6 +300,106 @@ func TestMCPToolCallReportsAuditCompletionFailure(t *testing.T) {
 	}
 }
 
+func TestMCPQueryMetricsInvalidPromQL(t *testing.T) {
+	prometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": parse error"}`))
+	}))
+	t.Cleanup(prometheus.Close)
+	handler, repo, _, _ := newTestMCPObservability(t, prometheus.URL, "")
+
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"query_metrics","arguments":{"query":"up{","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:01:00Z","step":"30s"}}}`)
+	response := decodeRPC(t, call)
+	var result toolResult
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		t.Fatalf("decode invalid metrics result: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("expected invalid PromQL to be a tool error")
+	}
+	structured, ok := result.StructuredContent.(map[string]any)
+	if !ok {
+		t.Fatalf("structured error missing: %+v", result.StructuredContent)
+	}
+	errValue := structured["error"].(map[string]any)
+	if errValue["code"] != "invalid_query" || !strings.Contains(errValue["message"].(string), "parse error") {
+		t.Fatalf("unexpected structured error: %+v", errValue)
+	}
+	if operation := latestOperation(t, repo); operation.Status != "failed" {
+		t.Fatalf("operation status = %q, want failed", operation.Status)
+	}
+}
+
+func TestMCPQueryMetricsTimeout(t *testing.T) {
+	release := make(chan struct{})
+	prometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-release
+	}))
+	t.Cleanup(func() { close(release); prometheus.Close() })
+	handler, _, _, _ := newTestMCPObservability(t, prometheus.URL, "", obs.WithTimeout(10*time.Millisecond))
+
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"query_metrics","arguments":{"query":"up","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:01:00Z","step":"30s"}}}`)
+	response := decodeRPC(t, call)
+	var result toolResult
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		t.Fatalf("decode timeout result: %v", err)
+	}
+	if !result.IsError || !strings.Contains(result.Content[0]["text"].(string), "查询超时") {
+		t.Fatalf("expected timeout, got %+v", result)
+	}
+	if result.StructuredContent == nil {
+		t.Fatal("expected structured timeout error")
+	}
+}
+
+func TestMCPQueryLogsSuccessInvalidLogQLAndUnreachable(t *testing.T) {
+	loki := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("query") != `{job="pods",namespace="business",pod="checkout-api-1"}` {
+			t.Fatalf("unexpected Loki query: %q", r.URL.Query().Get("query"))
+		}
+		_, _ = w.Write([]byte(`{"status":"success","data":{"result":[{"stream":{"pod":"checkout-api-1","namespace":"business"},"values":[["1733712000000000000","ready"]]}]}}`))
+	}))
+	t.Cleanup(loki.Close)
+	handler, repo, _, _ := newTestMCPObservability(t, "", loki.URL)
+
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"query_logs","arguments":{"query":"{job=\"pods\"}","namespace":"business","pod":"checkout-api-1","from":"2026-12-09T00:00:00Z","to":"2026-12-09T00:10:00Z","limit":100}}}`)
+	response := decodeRPC(t, call)
+	var result toolResult
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		t.Fatalf("decode query_logs result: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected query_logs error: %+v", result.Content)
+	}
+	if operation := latestOperation(t, repo); operation.Status != "succeeded" {
+		t.Fatalf("operation status = %q, want succeeded", operation.Status)
+	}
+
+	invalid := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"query_logs","arguments":{"query":"sum(rate({job=\"pods\"}[5m]))","namespace":"business","from":"2026-12-09T00:00:00Z","to":"2026-12-09T00:10:00Z"}}}`)
+	invalidResponse := decodeRPC(t, invalid)
+	var invalidResult toolResult
+	if err := json.Unmarshal(invalidResponse.Result, &invalidResult); err != nil {
+		t.Fatalf("decode invalid LogQL result: %v", err)
+	}
+	if !invalidResult.IsError {
+		t.Fatal("expected invalid LogQL to be a tool error")
+	}
+	if invalidResult.StructuredContent == nil {
+		t.Fatal("expected structured LogQL error")
+	}
+
+	unreachable, _, _, _ := newTestMCPObservability(t, "", "")
+	unreachableCall := performMCP(t, unreachable, testInternalToken, `{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"query_logs","arguments":{"query":"{job=\"pods\"}","from":"2026-12-09T00:00:00Z","to":"2026-12-09T00:10:00Z"}}}`)
+	unreachableResponse := decodeRPC(t, unreachableCall)
+	var unreachableResult toolResult
+	if err := json.Unmarshal(unreachableResponse.Result, &unreachableResult); err != nil {
+		t.Fatalf("decode unavailable result: %v", err)
+	}
+	if !unreachableResult.IsError || !strings.Contains(unreachableResult.Content[0]["text"].(string), "未配置 Loki") {
+		t.Fatalf("expected readable unavailable error, got %+v", unreachableResult)
+	}
+}
+
 func TestMCPRejectsExpiredAndTamperedSessionTokens(t *testing.T) {
 	handler, _, _, _ := newTestMCP(t)
 
@@ -443,6 +575,57 @@ type fakeMCPRepository struct {
 	operations     map[string]store.Operation
 	operationSeq   int
 	failCompletion bool
+}
+
+type fakeTargetProvider struct {
+	target store.Target
+}
+
+func (f *fakeTargetProvider) GetTarget(_ context.Context, id string) (store.Target, error) {
+	if f.target.ID != "" && f.target.ID == id {
+		return f.target, nil
+	}
+	return store.Target{}, store.ErrNotFound
+}
+
+func (f *fakeTargetProvider) ListTargets(_ context.Context, filter store.TargetFilter) (store.TargetPage, error) {
+	if filter.Kind != "cluster" {
+		return store.TargetPage{}, nil
+	}
+	return store.TargetPage{Items: []store.Target{f.target}, Total: 1, Page: 1, PageSize: 20}, nil
+}
+
+func (f *fakeTargetProvider) GetIncident(context.Context, string) (store.IncidentDetail, error) {
+	return store.IncidentDetail{}, store.ErrNotFound
+}
+
+func newTestMCPObservability(
+	t *testing.T,
+	prometheusURL string,
+	lokiURL string,
+	options ...obs.Option,
+) (http.Handler, *fakeMCPRepository, *fakeTargetProvider, *obs.Service) {
+	t.Helper()
+	repo := &fakeMCPRepository{operations: map[string]store.Operation{}}
+	targets := &fakeTargetProvider{target: store.Target{
+		ID:            "tgt-test-cluster",
+		Name:          "business",
+		Kind:          "cluster",
+		PrometheusURL: prometheusURL,
+		LokiURL:       lokiURL,
+	}}
+	observability := obs.NewService(targets, targets, options...)
+	sessionSigner, err := auth.NewSessionSigner(strings.Repeat("t", 32), "k8s-platform-test", time.Hour)
+	if err != nil {
+		t.Fatalf("new session signer: %v", err)
+	}
+	handler := NewServer(repo, Options{
+		Version:       "test",
+		InternalToken: testInternalToken,
+		SessionSigner: sessionSigner,
+		Observability: observability,
+	})
+	return handler, repo, targets, observability
 }
 
 func (f *fakeMCPRepository) ListIncidents(_ context.Context, filter store.IncidentFilter) (store.IncidentPage, error) {

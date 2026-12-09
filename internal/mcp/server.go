@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/obs"
 	"k8s-platform/internal/store"
 )
 
@@ -37,6 +38,7 @@ type Options struct {
 	Version       string
 	InternalToken string
 	SessionSigner *auth.SessionSigner
+	Observability *obs.Service
 	Logger        *slog.Logger
 }
 
@@ -337,6 +339,18 @@ func (s *Server) executeTool(ctx context.Context, current principal, name string
 			return toolError(err.Error()), err.Error()
 		}
 		return toolSuccess(page), fmt.Sprintf("返回 %d 条 Kubernetes 事件（共 %d 条）", len(page.Items), page.Total)
+	case "query_metrics":
+		result, summary, err := s.queryMetrics(ctx, arguments)
+		if err != nil {
+			return observabilityToolError(err), summary
+		}
+		return toolSuccess(result), summary
+	case "query_logs":
+		result, summary, err := s.queryLogs(ctx, arguments)
+		if err != nil {
+			return observabilityToolError(err), summary
+		}
+		return toolSuccess(result), summary
 	default:
 		message := "未知工具 " + name
 		return toolError(message), message
@@ -410,8 +424,100 @@ func (s *Server) getEvents(ctx context.Context, arguments json.RawMessage) (stor
 	})
 }
 
+func (s *Server) queryMetrics(ctx context.Context, arguments json.RawMessage) (obs.MetricsResult, string, error) {
+	if s.opts.Observability == nil {
+		return obs.MetricsResult{}, "可观测查询服务未配置", obs.Unavailable("可观测查询服务未配置")
+	}
+	var args struct {
+		Query    string `json:"query"`
+		Start    string `json:"start"`
+		End      string `json:"end"`
+		Step     string `json:"step"`
+		TargetID string `json:"target_id"`
+	}
+	if err := json.Unmarshal(arguments, &args); err != nil {
+		err := obs.InvalidQuery("参数格式不正确")
+		return obs.MetricsResult{}, err.Error(), err
+	}
+	start, err := parseTime(args.Start)
+	if err != nil || start == nil {
+		err := obs.InvalidQuery("start 必须是 RFC3339 时间")
+		return obs.MetricsResult{}, err.Error(), err
+	}
+	end, err := parseTime(args.End)
+	if err != nil || end == nil {
+		err := obs.InvalidQuery("end 必须是 RFC3339 时间")
+		return obs.MetricsResult{}, err.Error(), err
+	}
+	step, err := time.ParseDuration(args.Step)
+	if err != nil {
+		err := obs.InvalidQuery("step 必须是 duration，例如 30s 或 1m")
+		return obs.MetricsResult{}, err.Error(), err
+	}
+	result, err := s.opts.Observability.QueryMetrics(ctx, args.TargetID, args.Query, *start, *end, step)
+	if err != nil {
+		return obs.MetricsResult{}, observabilitySummary(err), err
+	}
+	return result, fmt.Sprintf(
+		"返回 %d 个指标序列（from %s 到 %s，step %s）",
+		len(result.Series),
+		result.From.Format(time.RFC3339),
+		result.To.Format(time.RFC3339),
+		result.Step,
+	), nil
+}
+
+func (s *Server) queryLogs(ctx context.Context, arguments json.RawMessage) (obs.LogsResult, string, error) {
+	if s.opts.Observability == nil {
+		return obs.LogsResult{}, "可观测查询服务未配置", obs.Unavailable("可观测查询服务未配置")
+	}
+	var args struct {
+		Query     string `json:"query"`
+		Namespace string `json:"namespace"`
+		Pod       string `json:"pod"`
+		Container string `json:"container"`
+		From      string `json:"from"`
+		To        string `json:"to"`
+		Limit     int    `json:"limit"`
+		TargetID  string `json:"target_id"`
+	}
+	if err := json.Unmarshal(arguments, &args); err != nil {
+		err := obs.InvalidQuery("参数格式不正确")
+		return obs.LogsResult{}, err.Error(), err
+	}
+	from, err := parseTime(args.From)
+	if err != nil || from == nil {
+		err := obs.InvalidQuery("from 必须是 RFC3339 时间")
+		return obs.LogsResult{}, err.Error(), err
+	}
+	to, err := parseTime(args.To)
+	if err != nil || to == nil {
+		err := obs.InvalidQuery("to 必须是 RFC3339 时间")
+		return obs.LogsResult{}, err.Error(), err
+	}
+	result, err := s.opts.Observability.QueryLogs(
+		ctx,
+		args.TargetID,
+		args.Query,
+		*from,
+		*to,
+		args.Limit,
+		args.Namespace,
+		args.Pod,
+		args.Container,
+	)
+	if err != nil {
+		return obs.LogsResult{}, observabilitySummary(err), err
+	}
+	summary := fmt.Sprintf("返回 %d 条日志", len(result.Entries))
+	if result.Truncated {
+		summary += "（已截断）"
+	}
+	return result, summary, nil
+}
+
 func toolsForMode(mode auth.SessionMode) []map[string]any {
-	tools := []map[string]any{listIncidentsTool(), getIncidentTool(), getEventsTool()}
+	tools := []map[string]any{listIncidentsTool(), getIncidentTool(), getEventsTool(), queryMetricsTool(), queryLogsTool()}
 	if mode == auth.SessionModeDiagnose {
 		filtered := tools[:0]
 		for _, tool := range tools {
@@ -422,6 +528,59 @@ func toolsForMode(mode auth.SessionMode) []map[string]any {
 		return filtered
 	}
 	return tools
+}
+
+func queryMetricsTool() map[string]any {
+	return map[string]any{
+		"name":        "query_metrics",
+		"description": "执行只读 Prometheus range 查询。start/end 使用 RFC3339，step 使用 duration。",
+		"inputSchema": map[string]any{
+			"type":     "object",
+			"required": []string{"query", "start", "end", "step"},
+			"properties": map[string]any{
+				"query":     map[string]any{"type": "string", "description": "PromQL 查询"},
+				"start":     map[string]any{"type": "string", "format": "date-time"},
+				"end":       map[string]any{"type": "string", "format": "date-time"},
+				"step":      map[string]any{"type": "string", "examples": []string{"30s", "1m"}},
+				"target_id": map[string]any{"type": "string", "description": "cluster 目标；仅一个 cluster 目标时可省略"},
+			},
+			"additionalProperties": false,
+		},
+		"annotations": map[string]any{
+			"readOnlyHint":    true,
+			"destructiveHint": false,
+			"idempotentHint":  true,
+			"openWorldHint":   true,
+		},
+	}
+}
+
+func queryLogsTool() map[string]any {
+	return map[string]any{
+		"name":        "query_logs",
+		"description": "执行只读 Loki range 查询，返回最多 500 条日志并支持 namespace/pod/container 约束。",
+		"inputSchema": map[string]any{
+			"type":     "object",
+			"required": []string{"query", "from", "to"},
+			"properties": map[string]any{
+				"query":     map[string]any{"type": "string", "description": "LogQL 流选择器或管道查询"},
+				"namespace": map[string]any{"type": "string"},
+				"pod":       map[string]any{"type": "string"},
+				"container": map[string]any{"type": "string"},
+				"from":      map[string]any{"type": "string", "format": "date-time"},
+				"to":        map[string]any{"type": "string", "format": "date-time"},
+				"limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "default": 200},
+				"target_id": map[string]any{"type": "string", "description": "cluster 目标；仅一个 cluster 目标时可省略"},
+			},
+			"additionalProperties": false,
+		},
+		"annotations": map[string]any{
+			"readOnlyHint":    true,
+			"destructiveHint": false,
+			"idempotentHint":  true,
+			"openWorldHint":   true,
+		},
+	}
 }
 
 func getEventsTool() map[string]any {
@@ -536,6 +695,33 @@ func toolError(message string) toolResult {
 		},
 		IsError: true,
 	}
+}
+
+func observabilityToolError(err error) toolResult {
+	var queryError *obs.QueryError
+	code := "service_unavailable"
+	message := err.Error()
+	if errors.As(err, &queryError) {
+		code = queryError.Kind
+		message = queryError.Message
+	}
+	return toolResult{
+		Content: []map[string]any{
+			{"type": "text", "text": message},
+		},
+		StructuredContent: map[string]any{
+			"error": map[string]any{"code": code, "message": message},
+		},
+		IsError: true,
+	}
+}
+
+func observabilitySummary(err error) string {
+	var queryError *obs.QueryError
+	if errors.As(err, &queryError) {
+		return queryError.Message
+	}
+	return "可观测查询失败"
 }
 
 func incidentIDFromArguments(tool string, arguments json.RawMessage) *string {

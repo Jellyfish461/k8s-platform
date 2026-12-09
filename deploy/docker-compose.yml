@@ -85,6 +85,8 @@ services:
       MCP_SESSION_JWT_SECRET: ${MCP_SESSION_JWT_SECRET:?set MCP_SESSION_JWT_SECRET in deploy/.env}
       MCP_SESSION_TOKEN_TTL: ${MCP_SESSION_TOKEN_TTL:-30m}
       MCP_DATABASE_URL: postgres://${PLATFORM_PG_USER}:${PLATFORM_PG_PASSWORD}@postgres:5432/${PLATFORM_PG_DATABASE}?sslmode=disable
+      PLATFORM_PROMETHEUS_URL: ${PLATFORM_PROMETHEUS_URL:-}
+      PLATFORM_LOKI_URL: ${PLATFORM_LOKI_URL:-}
     depends_on:
       platform:
         condition: service_healthy

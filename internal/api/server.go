@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -14,9 +15,15 @@ import (
 	"k8s-platform/internal/agentclient"
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/convergence"
+	"k8s-platform/internal/obs"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/targets"
 )
+
+type IncidentObservability interface {
+	QueryIncidentLogs(ctx context.Context, incidentID string, request obs.IncidentLogsRequest) (obs.LogsResult, error)
+	QueryIncidentMetrics(ctx context.Context, incidentID string, request obs.IncidentMetricsRequest) (obs.MetricsResult, error)
+}
 
 type Options struct {
 	Version       string
@@ -26,6 +33,7 @@ type Options struct {
 	AgentClient   agentclient.Client
 	Converger     *convergence.Service
 	Targets       *targets.Service
+	Observability IncidentObservability
 }
 
 type server struct {
@@ -64,6 +72,8 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 	authenticated.POST("/auth/logout", s.logout)
 	authenticated.GET("/incidents", s.listIncidents)
 	authenticated.GET("/incidents/:id", s.getIncident)
+	authenticated.GET("/incidents/:id/logs", s.getIncidentLogs)
+	authenticated.GET("/incidents/:id/metrics", s.getIncidentMetrics)
 	authenticated.POST("/incidents/:id/close", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.closeIncident)
 	authenticated.GET("/targets", s.listTargets)
 	authenticated.GET("/targets/:targetId", s.getTarget)
@@ -290,6 +300,14 @@ func queryInt(c *gin.Context, key string, fallback int) int {
 		return fallback
 	}
 	return value
+}
+
+func queryDuration(c *gin.Context, key string) (time.Duration, error) {
+	raw := strings.TrimSpace(c.Query(key))
+	if raw == "" {
+		return 0, nil
+	}
+	return time.ParseDuration(raw)
 }
 
 func decodeOptionalJSON(c *gin.Context, target any) error {

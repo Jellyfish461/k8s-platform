@@ -23,6 +23,7 @@ import (
 
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/convergence"
+	"k8s-platform/internal/obs"
 	"k8s-platform/internal/rules"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/targets"
@@ -897,6 +898,109 @@ func fetchIncidentDetail(t *testing.T, router http.Handler, incidentID string) s
 	return detail
 }
 
+func TestIncidentObservabilityScopedProxy(t *testing.T) {
+	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	token := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
+	openedAt := time.Now().UTC().Add(-time.Minute)
+	incident, _, err := harness.repo.CreateIncidentWithSignal(context.Background(), store.AlertInput{
+		Fingerprint: "fp-observability",
+		Name:        "KubePodCrashLooping",
+		Severity:    "critical",
+		Namespace:   "business",
+		Workload:    "checkout-api",
+		Pod:         "checkout-api-1",
+		TargetID:    "tgt-business",
+		LastSeen:    openedAt,
+	}, "business/checkout-api", nil, openedAt)
+	if err != nil {
+		t.Fatalf("create incident: %v", err)
+	}
+	harness.observability.logs = obs.LogsResult{
+		Query:     `{namespace="business",app="checkout-api",pod=~"checkout-api-1"}`,
+		From:      openedAt.Add(-30 * time.Minute),
+		To:        openedAt.Add(30 * time.Minute),
+		Limit:     2,
+		Truncated: true,
+		Entries: []obs.LogEntry{
+			{Timestamp: openedAt, Pod: incident.ID, Namespace: "business", Line: "crash"},
+		},
+		Message: "结果已达日志上限（500 条），已截断。",
+	}
+	harness.observability.metrics = obs.MetricsResult{
+		From: openedAt.Add(-30 * time.Minute),
+		To:   openedAt.Add(30 * time.Minute),
+		Step: "1m",
+		Series: []obs.MetricSeries{{
+			Key: "restarts", Label: "重启次数", Unit: "count", Points: []obs.MetricPoint{{Timestamp: openedAt, Value: 1}},
+		}},
+	}
+
+	logsResponse := performRequest(
+		harness.router,
+		http.MethodGet,
+		"/api/v1/incidents/"+incident.ID+"/logs?limit=2&container=app",
+		token,
+		"",
+	)
+	if logsResponse.Code != http.StatusOK {
+		t.Fatalf("logs status = %d, body = %s", logsResponse.Code, logsResponse.Body.String())
+	}
+	var logs obs.LogsResult
+	if err := json.Unmarshal(logsResponse.Body.Bytes(), &logs); err != nil {
+		t.Fatalf("decode logs: %v", err)
+	}
+	if !logs.Truncated || len(logs.Entries) != 1 || !strings.Contains(logs.Message, "500") {
+		t.Fatalf("unexpected logs: %+v", logs)
+	}
+	if len(harness.observability.logRequests) != 1 || harness.observability.logRequests[0].Limit != 2 {
+		t.Fatalf("unexpected logs request: %+v", harness.observability.logRequests)
+	}
+
+	metricsResponse := performRequest(
+		harness.router,
+		http.MethodGet,
+		"/api/v1/incidents/"+incident.ID+"/metrics?step=1m&metric=restarts",
+		token,
+		"",
+	)
+	if metricsResponse.Code != http.StatusOK {
+		t.Fatalf("metrics status = %d, body = %s", metricsResponse.Code, metricsResponse.Body.String())
+	}
+	var metrics obs.MetricsResult
+	if err := json.Unmarshal(metricsResponse.Body.Bytes(), &metrics); err != nil {
+		t.Fatalf("decode metrics: %v", err)
+	}
+	if len(metrics.Series) != 1 || metrics.Series[0].Key != "restarts" {
+		t.Fatalf("unexpected metrics: %+v", metrics)
+	}
+	if len(harness.observability.metricRequests) != 1 || harness.observability.metricRequests[0].Metrics[0] != "restarts" {
+		t.Fatalf("unexpected metrics request: %+v", harness.observability.metricRequests)
+	}
+
+	harness.observability.err = obs.InvalidQuery("非法 LogQL")
+	invalid := performRequest(harness.router, http.MethodGet, "/api/v1/incidents/"+incident.ID+"/logs", token, "")
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("invalid logs status = %d, body = %s", invalid.Code, invalid.Body.String())
+	}
+	var errorResponse struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(invalid.Body.Bytes(), &errorResponse); err != nil {
+		t.Fatalf("decode invalid logs: %v", err)
+	}
+	if errorResponse.Error.Message != "非法 LogQL" {
+		t.Fatalf("unexpected structured API error: %+v", errorResponse)
+	}
+
+	harness.observability.err = obs.Unavailable("Loki 暂不可达")
+	unavailable := performRequest(harness.router, http.MethodGet, "/api/v1/incidents/"+incident.ID+"/logs", token, "")
+	if unavailable.Code != http.StatusBadGateway {
+		t.Fatalf("unavailable logs status = %d, want 502", unavailable.Code)
+	}
+}
+
 func newTestServer(t *testing.T, tokenTTL time.Duration) (*gin.Engine, *fakeRepository, *auth.Signer, string, *auth.SessionSigner) {
 	t.Helper()
 	harness := newTestHarness(t, tokenTTL, time.Now().UTC())
@@ -924,6 +1028,7 @@ type testHarness struct {
 	converger     *convergence.Service
 	targetRepo    *fakeTargetRepository
 	agentClient   *fakeAgentClient
+	observability *fakeIncidentObservability
 	redis         *miniredis.Miniredis
 	clock         *testClock
 }
@@ -998,6 +1103,7 @@ func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time)
 	targetRepo := newFakeTargetRepository()
 	targetService := targets.NewService(targetRepo, fixedTargetProvider{client: kubeClient}, nil)
 	agentClient := &fakeAgentClient{}
+	observability := &fakeIncidentObservability{}
 	router := NewServer(repo, signer, Options{
 		Version:       "test",
 		CORSOrigins:   []string{"http://localhost:5173"},
@@ -1006,6 +1112,7 @@ func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time)
 		AgentClient:   agentClient,
 		Converger:     converger,
 		Targets:       targetService,
+		Observability: observability,
 	})
 	return &testHarness{
 		router:        router,
@@ -1016,6 +1123,7 @@ func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time)
 		converger:     converger,
 		targetRepo:    targetRepo,
 		agentClient:   agentClient,
+		observability: observability,
 		redis:         redisServer,
 		clock:         clock,
 	}
@@ -1071,6 +1179,32 @@ func performRequest(router http.Handler, method, path, token, body string) *http
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)
 	return response
+}
+
+type fakeIncidentObservability struct {
+	logRequests    []obs.IncidentLogsRequest
+	metricRequests []obs.IncidentMetricsRequest
+	logs           obs.LogsResult
+	metrics        obs.MetricsResult
+	err            error
+}
+
+func (f *fakeIncidentObservability) QueryIncidentLogs(
+	_ context.Context,
+	_ string,
+	request obs.IncidentLogsRequest,
+) (obs.LogsResult, error) {
+	f.logRequests = append(f.logRequests, request)
+	return f.logs, f.err
+}
+
+func (f *fakeIncidentObservability) QueryIncidentMetrics(
+	_ context.Context,
+	_ string,
+	request obs.IncidentMetricsRequest,
+) (obs.MetricsResult, error) {
+	f.metricRequests = append(f.metricRequests, request)
+	return f.metrics, f.err
 }
 
 type fakeRepository struct {

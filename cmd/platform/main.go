@@ -21,6 +21,7 @@ import (
 	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/eventmanager"
 	"k8s-platform/internal/kube"
+	"k8s-platform/internal/obs"
 	"k8s-platform/internal/rules"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/suppression"
@@ -171,6 +172,7 @@ func run() error {
 		return err
 	}
 
+	observability := obs.NewService(repository, repository)
 	ruleService := rules.NewService(repository, repository, repository)
 	podResolver := kube.NewPodResolver(clientFactory)
 	suppressionService := suppression.NewService(
@@ -226,6 +228,7 @@ func run() error {
 		AgentClient:   agentclient.NewHTTPClient(agentURL, agentInternalToken),
 		Converger:     converger,
 		Targets:       targetService,
+		Observability: observability,
 	})
 	server := &http.Server{
 		Addr:              env("PLATFORM_HTTP_ADDR", ":8080"),
