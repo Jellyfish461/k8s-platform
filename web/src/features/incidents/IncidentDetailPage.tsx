@@ -1456,7 +1456,9 @@ export function IncidentDetailPage() {
               <Button onClick={() => setCloseOpen(true)}>关闭故障</Button>
             ) : null}
             {incident.status === "closed" && canWrite ? (
-              <Button onClick={() => setCaseOpen(true)}>沉淀为案例</Button>
+              <Button disabled title="案例沉淀将在知识库工单中开放">
+                沉淀为案例
+              </Button>
             ) : null}
             <Tooltip title="刷新详情">
               <Button
@@ -1506,6 +1508,11 @@ export function IncidentDetailPage() {
           <div>
             <strong>
               故障已关闭
+              {incident.close_method === "manual"
+                ? " · 手动关闭"
+                : incident.close_method === "automatic"
+                  ? " · 自动关闭"
+                  : ""}
               {incident.closed_by
                 ? ` · ${incident.closed_by.display_name}`
                 : ""}

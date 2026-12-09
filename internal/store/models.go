@@ -85,6 +85,7 @@ type Incident struct {
 	LastSignalAt          time.Time  `json:"last_signal_at"`
 	ClosedAt              *time.Time `json:"closed_at,omitempty"`
 	Resolution            string     `json:"resolution,omitempty"`
+	CloseMethod           string     `json:"close_method,omitempty"`
 	LinksToPrevious       []string   `json:"links_to_previous"`
 }
 

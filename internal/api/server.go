@@ -64,6 +64,7 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 	authenticated.POST("/auth/logout", s.logout)
 	authenticated.GET("/incidents", s.listIncidents)
 	authenticated.GET("/incidents/:id", s.getIncident)
+	authenticated.POST("/incidents/:id/close", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.closeIncident)
 	authenticated.GET("/targets", s.listTargets)
 	authenticated.GET("/targets/:targetId", s.getTarget)
 	authenticated.GET("/targets/:targetId/status", s.getTargetStatus)

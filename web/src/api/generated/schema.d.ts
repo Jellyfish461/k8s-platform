@@ -1186,6 +1186,8 @@ export interface components {
             last_signal_at: string;
             /** Format: date-time */
             closed_at?: string;
+            /** @enum {string} */
+            close_method?: "automatic" | "manual";
             closed_by?: components["schemas"]["UserSummary"];
             /** @example 回滚后 Pod 恢复，连续 10 分钟无新告警 */
             resolution?: string;

@@ -519,6 +519,99 @@ func TestKubernetesWarningEventGroupsWithAlertAndSyncsCount(t *testing.T) {
 	}
 }
 
+func TestIncidentCloseLifecycle(t *testing.T) {
+	start := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	harness := newTestHarness(t, time.Hour, start)
+	router := harness.router
+	viewer := loginToken(t, router, "viewer@example.invalid", "viewer-password")
+	admin := loginToken(t, router, "admin@example.invalid", "correct-password")
+	alert := alertFixture{
+		Name:        "KubePodCrashLooping",
+		Fingerprint: "fp-close-auto",
+		Severity:    "critical",
+		Namespace:   "business",
+		Workload:    "checkout-api",
+		Pod:         "checkout-api-close",
+		Summary:     "checkout-api 自动关闭验证",
+		StartsAt:    start,
+	}
+	created := postAlertFixture(t, router, alert)
+	autoID := created.Incidents[0]
+
+	harness.clock.Advance(time.Minute)
+	resolved := postAlertFixture(t, router, alertFixture{
+		Name:        alert.Name,
+		Status:      "resolved",
+		Fingerprint: alert.Fingerprint,
+		Severity:    alert.Severity,
+		Namespace:   alert.Namespace,
+		Workload:    alert.Workload,
+		Pod:         alert.Pod,
+		Summary:     alert.Summary,
+		StartsAt:    alert.StartsAt,
+		EndsAt:      start.Add(time.Minute),
+	})
+	if resolved.Resolved != 1 {
+		t.Fatalf("resolved response = %+v", resolved)
+	}
+	harness.clock.Advance(10*time.Minute + time.Second)
+	closedIDs, err := harness.converger.CloseResolved(context.Background())
+	if err != nil {
+		t.Fatalf("close resolved: %v", err)
+	}
+	if len(closedIDs) != 1 || closedIDs[0] != autoID {
+		t.Fatalf("closed IDs = %+v, want %s", closedIDs, autoID)
+	}
+	autoDetail := fetchIncidentDetail(t, router, autoID)
+	if autoDetail.Incident.Status != "closed" || autoDetail.Incident.CloseMethod != "automatic" {
+		t.Fatalf("automatic close detail = %+v", autoDetail.Incident)
+	}
+
+	manualAlert := alert
+	manualAlert.Fingerprint = "fp-close-manual"
+	manualAlert.Summary = "checkout-api 手动关闭验证"
+	manualCreated := postAlertFixture(t, router, manualAlert)
+	manualID := manualCreated.Incidents[0]
+	forbidden := performRequest(router, http.MethodPost, "/api/v1/incidents/"+manualID+"/close", viewer, `{"conclusion":"viewer 不能关闭"}`)
+	if forbidden.Code != http.StatusForbidden {
+		t.Fatalf("viewer close status = %d", forbidden.Code)
+	}
+	empty := performRequest(router, http.MethodPost, "/api/v1/incidents/"+manualID+"/close", admin, `{"conclusion":" "}`)
+	if empty.Code != http.StatusBadRequest {
+		t.Fatalf("empty conclusion status = %d", empty.Code)
+	}
+	closed := performRequest(router, http.MethodPost, "/api/v1/incidents/"+manualID+"/close", admin, `{"conclusion":"人工确认配置已修复"}`)
+	if closed.Code != http.StatusOK {
+		t.Fatalf("manual close status = %d, body = %s", closed.Code, closed.Body.String())
+	}
+	var manualIncident store.Incident
+	if err := json.Unmarshal(closed.Body.Bytes(), &manualIncident); err != nil {
+		t.Fatalf("decode manual close: %v", err)
+	}
+	if manualIncident.CloseMethod != "manual" || manualIncident.Resolution != "人工确认配置已修复" {
+		t.Fatalf("manual incident = %+v", manualIncident)
+	}
+
+	harness.clock.Advance(30 * time.Second)
+	recurrence := postAlertFixture(t, router, alertFixture{
+		Name:        manualAlert.Name,
+		Fingerprint: "fp-close-recurrence",
+		Severity:    manualAlert.Severity,
+		Namespace:   manualAlert.Namespace,
+		Workload:    manualAlert.Workload,
+		Pod:         "checkout-api-recurrence",
+		Summary:     manualAlert.Summary,
+		StartsAt:    start.Add(11 * time.Minute),
+	})
+	if len(recurrence.Incidents) != 1 || recurrence.Incidents[0] == manualID {
+		t.Fatalf("closed recurrence = %+v, previous %s", recurrence, manualID)
+	}
+	recurrenceDetail := fetchIncidentDetail(t, router, recurrence.Incidents[0])
+	if len(recurrenceDetail.Incident.LinksToPrevious) != 1 || recurrenceDetail.Incident.LinksToPrevious[0] != manualID {
+		t.Fatalf("recurrence links = %+v, want %s", recurrenceDetail.Incident.LinksToPrevious, manualID)
+	}
+}
+
 func TestInternalSessionTokenEndpoint(t *testing.T) {
 	router, _, _, internalToken, sessionSigner := newTestServer(t, time.Hour)
 	payload := `{"conversation_id":"conv-1","user_id":"viewer-1","mode":"diagnose"}`
@@ -561,6 +654,7 @@ func TestInternalSessionTokenEndpoint(t *testing.T) {
 
 type alertFixture struct {
 	Name        string
+	Status      string
 	Fingerprint string
 	Severity    string
 	Namespace   string
@@ -569,6 +663,7 @@ type alertFixture struct {
 	Pod         string
 	Summary     string
 	StartsAt    time.Time
+	EndsAt      time.Time
 }
 
 type webhookResponse struct {
@@ -579,13 +674,21 @@ type webhookResponse struct {
 
 func postAlertFixture(t *testing.T, router http.Handler, alert alertFixture) webhookResponse {
 	t.Helper()
+	status := alert.Status
+	if status == "" {
+		status = "firing"
+	}
+	endsAt := alert.EndsAt
+	if endsAt.IsZero() {
+		endsAt = time.Time{}
+	}
 	payload := map[string]any{
 		"version":  "4",
 		"status":   "firing",
 		"receiver": "platform-webhook",
 		"groupKey": alert.Name,
 		"alerts": []map[string]any{{
-			"status": "firing",
+			"status": status,
 			"labels": map[string]string{
 				"alertname": alert.Name,
 				"severity":  alert.Severity,
@@ -599,7 +702,7 @@ func postAlertFixture(t *testing.T, router http.Handler, alert alertFixture) web
 				"description": alert.Summary,
 			},
 			"startsAt":    alert.StartsAt.Format(time.RFC3339),
-			"endsAt":      "0001-01-01T00:00:00Z",
+			"endsAt":      endsAt.Format(time.RFC3339),
 			"fingerprint": alert.Fingerprint,
 		}},
 	}
@@ -1274,6 +1377,58 @@ func (f *fakeRepository) SealIdleIncidents(_ context.Context, idleBefore time.Ti
 		}
 	}
 	return count, nil
+}
+
+func (f *fakeRepository) CloseResolvedAlertIncidents(_ context.Context, resolvedBefore time.Time) ([]string, error) {
+	closedIDs := make([]string, 0)
+	for index := range f.incidents {
+		incident := &f.incidents[index]
+		if incident.ClosedAt != nil {
+			continue
+		}
+		signals := f.signals[incident.ID]
+		hasAlert := false
+		allResolved := true
+		var latestResolved time.Time
+		for _, signal := range signals {
+			if signal.Status != "resolved" {
+				allResolved = false
+				break
+			}
+			if signal.Kind == "alert" {
+				hasAlert = true
+				if signal.ResolvedAt != nil && signal.ResolvedAt.After(latestResolved) {
+					latestResolved = *signal.ResolvedAt
+				}
+			}
+		}
+		if !hasAlert || !allResolved || !latestResolved.Before(resolvedBefore) {
+			continue
+		}
+		closedAt := time.Now().UTC()
+		incident.Status = "closed"
+		incident.ClosedAt = &closedAt
+		incident.CloseMethod = "automatic"
+		incident.Resolution = "所有告警信号已恢复超过 10 分钟。"
+		closedIDs = append(closedIDs, incident.ID)
+	}
+	return closedIDs, nil
+}
+
+func (f *fakeRepository) CloseIncident(_ context.Context, id, resolution string) (store.Incident, error) {
+	index := f.incidentIndex(id)
+	if index < 0 {
+		return store.Incident{}, store.ErrNotFound
+	}
+	if f.incidents[index].ClosedAt != nil {
+		return store.Incident{}, store.ErrConflict
+	}
+	closedAt := time.Now().UTC()
+	f.incidents[index].Status = "closed"
+	f.incidents[index].ClosedAt = &closedAt
+	f.incidents[index].CloseMethod = "manual"
+	f.incidents[index].Resolution = resolution
+	return f.incidents[index], nil
 }
 
 func (f *fakeRepository) CreateIncidentWithSignal(

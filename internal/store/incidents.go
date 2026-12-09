@@ -19,6 +19,7 @@ const incidentSelect = `
 		i.namespace, i.workload, i.node, i.target_id, i.target_name,
 		i.summary, i.root_cause_tags, i.links_to_previous,
 		i.opened_at, i.diagnosed_at, i.sealed_at, i.last_signal_at, i.closed_at, i.resolution,
+		i.close_method,
 		(SELECT count(*) FROM signals s WHERE s.incident_id = i.id),
 		(SELECT count(*) FROM signals s WHERE s.incident_id = i.id AND s.suppressed),
 		(SELECT count(*) FROM operations o WHERE o.incident_id = i.id),
@@ -487,6 +488,81 @@ func (p *Postgres) SealIdleIncidents(ctx context.Context, idleBefore time.Time, 
 	return int(affected), nil
 }
 
+func (p *Postgres) CloseResolvedAlertIncidents(ctx context.Context, resolvedBefore time.Time) ([]string, error) {
+	rows, err := p.db.QueryContext(ctx, `
+		WITH closeable AS (
+			SELECT i.id
+			FROM incidents i
+			JOIN signals alert_signal ON alert_signal.incident_id = i.id AND alert_signal.kind = 'alert'
+			WHERE i.closed_at IS NULL
+			  AND NOT EXISTS (
+			      SELECT 1 FROM signals active_signal
+			      WHERE active_signal.incident_id = i.id AND active_signal.status = 'active'
+			  )
+			GROUP BY i.id
+			HAVING max(alert_signal.resolved_at) < $1
+		), closed AS (
+			UPDATE incidents i
+			SET status = 'closed',
+			    closed_at = now(),
+			    close_method = 'automatic',
+			    resolution = '所有告警信号已恢复超过 10 分钟。',
+			    updated_at = now()
+			FROM closeable
+			WHERE i.id = closeable.id
+			RETURNING i.id
+		)
+		SELECT id FROM closed ORDER BY id
+	`, resolvedBefore)
+	if err != nil {
+		return nil, fmt.Errorf("close resolved alert incidents: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan closed incident: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate closed incidents: %w", err)
+	}
+	return ids, nil
+}
+
+func (p *Postgres) CloseIncident(ctx context.Context, id, resolution string) (Incident, error) {
+	resolution = strings.TrimSpace(resolution)
+	if resolution == "" {
+		return Incident{}, errors.New("incident resolution is required")
+	}
+	if _, err := p.db.ExecContext(ctx, `
+		UPDATE incidents
+		SET status = 'closed',
+		    closed_at = now(),
+		    close_method = 'manual',
+		    resolution = $2,
+		    updated_at = now()
+		WHERE id = $1 AND closed_at IS NULL
+	`, id, resolution); err != nil {
+		return Incident{}, fmt.Errorf("close incident: %w", err)
+	}
+
+	incident, err := scanIncident(p.db.QueryRowContext(ctx, incidentSelect+` WHERE i.id = $1`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Incident{}, ErrNotFound
+	}
+	if err != nil {
+		return Incident{}, fmt.Errorf("load closed incident: %w", err)
+	}
+	if incident.CloseMethod != "manual" {
+		return Incident{}, ErrConflict
+	}
+	return incident, nil
+}
+
 func (p *Postgres) CreateIncidentWithSignal(
 	ctx context.Context,
 	alert AlertInput,
@@ -726,6 +802,7 @@ func scanIncident(row rowScanner) (Incident, error) {
 		&incident.Namespace, &incident.Workload, &incident.Node, &incident.TargetID, &incident.TargetName,
 		&incident.Summary, &roots, &links,
 		&incident.OpenedAt, &diagnosedAt, &sealedAt, &incident.LastSignalAt, &closedAt, &incident.Resolution,
+		&incident.CloseMethod,
 		&incident.SignalCount, &incident.SuppressedSignalCount, &incident.OperationCount,
 		&incident.DiagnosisCount,
 	)

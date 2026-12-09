@@ -259,6 +259,14 @@ func (s *Service) SealIdle(ctx context.Context) (int, error) {
 	return count, nil
 }
 
+func (s *Service) CloseResolved(ctx context.Context) ([]string, error) {
+	ids, err := s.repo.CloseResolvedAlertIncidents(ctx, s.now().UTC().Add(-s.cfg.SealWindow))
+	if err != nil {
+		return nil, fmt.Errorf("close resolved incidents: %w", err)
+	}
+	return ids, nil
+}
+
 func (s *Service) RunSealer(ctx context.Context) {
 	interval := s.cfg.SealWindow / 2
 	switch {
@@ -269,6 +277,11 @@ func (s *Service) RunSealer(ctx context.Context) {
 	}
 
 	seal := func() {
+		if closedIDs, closeErr := s.CloseResolved(ctx); closeErr != nil {
+			s.logger.Warn("close resolved incidents failed", "error", closeErr)
+		} else if len(closedIDs) > 0 {
+			s.logger.Info("closed resolved incidents", "count", len(closedIDs), "incident_ids", closedIDs)
+		}
 		count, err := s.SealIdle(ctx)
 		if err != nil {
 			s.logger.Warn("seal idle incidents failed", "error", err)

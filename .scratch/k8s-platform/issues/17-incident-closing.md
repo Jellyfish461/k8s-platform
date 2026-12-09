@@ -4,14 +4,16 @@
 
 **Blocked by:** 11
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] 清理 06 的 chaos 后告警 resolved，故障在 10 分钟内自动关闭，详情显示“自动关闭”
-- [ ] 手动关闭需要填写结论，详情显示“手动关闭 + 结论”
-- [ ] 已关闭故障的同组新信号开新故障并链接旧故障
-- [ ] 列表页 open / diagnosed / closed 过滤正确；closed 故障不再接收新信号
-- [ ] API 缝测试覆盖三条路径；MCP 缝 `list_incidents` 按状态过滤
-- [ ] 若 09b 已完成：关闭 / 手动关闭 / 链接旧故障的界面从 mock 切到真实数据；否则做最小页面
+- [x] 清理 06 的 chaos 后告警 resolved，故障在 10 分钟内自动关闭，详情显示“自动关闭”
+- [x] 手动关闭需要填写结论，详情显示“手动关闭 + 结论”
+- [x] 已关闭故障的同组新信号开新故障并链接旧故障
+- [x] 列表页 open / diagnosed / closed 过滤正确；closed 故障不再接收新信号
+- [x] API 缝测试覆盖三条路径；MCP 缝 `list_incidents` 按状态过滤
+- [x] 若 09b 已完成：关闭 / 手动关闭 / 链接旧故障的界面从 mock 切到真实数据；否则做最小页面
 ## Comments
+
+- 2026-12-09 21:45 +08:00: 实现迁移 `00010`、自动关闭 sealer、管理员/approver 手动关闭 API、关闭方式与结论展示、关闭态复发链接和 `list_incidents` 状态过滤。真实 E2E 验证自动关闭（`inc-20261209-613286d0`，automatic）、手动关闭（`inc-20261209-4ffec590`，manual，空结论返回 400）、同组复发开新故障并链接旧故障（`inc-20261209-7013b987` → `inc-20261209-4ffec590`）。`make lint`、`make test`、`make build`、Web production build 通过。
 
 - 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

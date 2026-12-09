@@ -2287,6 +2287,9 @@ components:
         closed_at:
           type: string
           format: date-time
+        close_method:
+          type: string
+          enum: [automatic, manual]
         closed_by:
           $ref: "#/components/schemas/UserSummary"
         resolution:

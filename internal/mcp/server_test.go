@@ -167,6 +167,44 @@ func TestMCPToolCallRecordsOperations(t *testing.T) {
 	}
 }
 
+func TestMCPListIncidentsFiltersClosed(t *testing.T) {
+	handler, repo, _, _ := newTestMCP(t)
+	closedAt := time.Now().UTC()
+	repo.incidents = append(repo.incidents, store.Incident{
+		ID:           "inc-test-closed",
+		Title:        "closed incident",
+		Status:       "closed",
+		Severity:     "warning",
+		GroupKey:     "business/closed-api",
+		Namespace:    "business",
+		Workload:     "closed-api",
+		OpenedAt:     time.Now().UTC(),
+		LastSignalAt: time.Now().UTC(),
+		ClosedAt:     &closedAt,
+		CloseMethod:  "manual",
+	})
+
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"list_incidents","arguments":{"status":["closed"]}}}`)
+	if call.Code != http.StatusOK {
+		t.Fatalf("tools/call status = %d, body = %s", call.Code, call.Body.String())
+	}
+	response := decodeRPC(t, call)
+	var result struct {
+		Content []map[string]any `json:"content"`
+		IsError bool             `json:"isError"`
+	}
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		t.Fatalf("decode tool result: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected tool error: %+v", result.Content)
+	}
+	text := result.Content[0]["text"].(string)
+	if !strings.Contains(text, "inc-test-closed") || strings.Contains(text, "inc-test-1") {
+		t.Fatalf("unexpected filtered content: %s", text)
+	}
+}
+
 func TestMCPGetIncidentReturnsRuleDiagnosis(t *testing.T) {
 	handler, _, _, _ := newTestMCP(t)
 

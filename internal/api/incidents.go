@@ -226,6 +226,33 @@ func (s *server) getIncident(c *gin.Context) {
 	c.JSON(http.StatusOK, detail)
 }
 
+func (s *server) closeIncident(c *gin.Context) {
+	var request struct {
+		Conclusion string `json:"conclusion" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", "请填写关闭结论")
+		return
+	}
+	if strings.TrimSpace(request.Conclusion) == "" {
+		writeError(c, http.StatusBadRequest, "invalid_request", "关闭结论不能为空白")
+		return
+	}
+	incident, err := s.repo.CloseIncident(c.Request.Context(), c.Param("id"), request.Conclusion)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(c, http.StatusNotFound, "not_found", "故障不存在")
+		return
+	case errors.Is(err, store.ErrConflict):
+		writeError(c, http.StatusConflict, "invalid_state", "故障已关闭")
+		return
+	case err != nil:
+		writeError(c, http.StatusInternalServerError, "close_failed", "关闭故障失败")
+		return
+	}
+	c.JSON(http.StatusOK, incident)
+}
+
 type sessionTokenRequest struct {
 	ConversationID string `json:"conversation_id" binding:"required"`
 	UserID         string `json:"user_id" binding:"required"`
