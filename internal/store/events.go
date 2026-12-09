@@ -32,15 +32,15 @@ func (p *Postgres) FindActiveSignal(ctx context.Context, fingerprint string) (Si
 
 func (p *Postgres) RecordEventOccurrence(
 	ctx context.Context,
-	signalID string,
-	count int,
+	signalID, rawRef string,
+	rawCount int,
 	lastSeen time.Time,
 	message string,
 	signalSeverity string,
 	incidentSeverity string,
 ) (Signal, Incident, error) {
-	if count < 1 {
-		count = 1
+	if rawCount < 1 {
+		rawCount = 1
 	}
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -48,16 +48,38 @@ func (p *Postgres) RecordEventOccurrence(
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var existingCount, existingRawCount int
+	var existingRawRef string
+	err = tx.QueryRowContext(ctx, `
+		SELECT count, event_raw_count, raw_ref
+		FROM signals
+		WHERE id = $1
+			AND status = 'active'
+		FOR UPDATE
+	`, signalID).Scan(&existingCount, &existingRawCount, &existingRawRef)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Signal{}, Incident{}, ErrNotFound
+	}
+	if err != nil {
+		return Signal{}, Incident{}, fmt.Errorf("lock event signal: %w", err)
+	}
+
+	rawRef = strings.TrimSpace(rawRef)
+	existingRawRef = strings.TrimSpace(existingRawRef)
+	newCount, newRawCount := nextEventCount(existingCount, existingRawCount, existingRawRef, rawRef, rawCount)
+
 	result, err := tx.ExecContext(ctx, `
 		UPDATE signals
-		SET count = GREATEST(count, $2),
-			last_seen = GREATEST(last_seen, $3),
-			message = CASE WHEN $4 <> '' THEN $4 ELSE message END,
-			severity = $5,
+		SET count = $2,
+			event_raw_count = $3,
+			raw_ref = CASE WHEN $4 <> '' THEN $4 ELSE raw_ref END,
+			last_seen = GREATEST(last_seen, $5),
+			message = CASE WHEN $6 <> '' THEN $6 ELSE message END,
+			severity = $7,
 			updated_at = now()
 		WHERE id = $1
 			AND status = 'active'
-	`, signalID, count, lastSeen, strings.TrimSpace(message), signalSeverity)
+	`, signalID, newCount, newRawCount, rawRef, lastSeen, strings.TrimSpace(message), signalSeverity)
 	if err != nil {
 		return Signal{}, Incident{}, fmt.Errorf("update event occurrence: %w", err)
 	}
@@ -112,6 +134,38 @@ func (p *Postgres) RecordEventOccurrence(
 		return Signal{}, Incident{}, fmt.Errorf("commit event update transaction: %w", err)
 	}
 	return signal, incident, nil
+}
+
+func nextEventCount(existingCount, existingRawCount int, existingRawRef, rawRef string, rawCount int) (int, int) {
+	rawRef = strings.TrimSpace(rawRef)
+	existingRawRef = strings.TrimSpace(existingRawRef)
+	if rawCount < 1 {
+		rawCount = 1
+	}
+	newCount := existingCount
+	newRawCount := existingRawCount
+	switch {
+	case rawRef == "" || existingRawRef == "":
+		if rawCount > newCount {
+			newCount = rawCount
+		}
+		if rawCount > newRawCount {
+			newRawCount = rawCount
+		}
+	case rawRef == existingRawRef:
+		delta := rawCount - existingRawCount
+		if delta < 0 {
+			delta = 0
+		}
+		newCount = existingCount + delta
+		if rawCount > newRawCount {
+			newRawCount = rawCount
+		}
+	default:
+		newCount = existingCount + rawCount
+		newRawCount = rawCount
+	}
+	return newCount, newRawCount
 }
 
 func (p *Postgres) ListEvents(ctx context.Context, filter EventFilter) (EventPage, error) {

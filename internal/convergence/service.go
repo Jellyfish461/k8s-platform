@@ -148,6 +148,7 @@ func (s *Service) IngestEvent(ctx context.Context, event store.AlertInput) (stor
 			signal, incident, updateErr := s.repo.RecordEventOccurrence(
 				ctx,
 				active.ID,
+				event.RawRef,
 				event.Count,
 				event.LastSeen,
 				event.Message,

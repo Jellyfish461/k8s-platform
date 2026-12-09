@@ -134,6 +134,9 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("parse PLATFORM_EVENT_LOOKBACK: %w", err)
 	}
+	if eventLookback <= 0 {
+		return fmt.Errorf("PLATFORM_EVENT_LOOKBACK must be positive")
+	}
 	eventWatcher := kube.NewEventWatcher(
 		clientFactory,
 		kube.NewPodResolver(clientFactory),

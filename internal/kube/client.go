@@ -8,8 +8,11 @@ import (
 	"time"
 
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
+
+const BusinessContext = "k8s-business"
 
 type ClientProvider interface {
 	Client(kubeconfigPath string) (kubernetes.Interface, error)
@@ -48,13 +51,10 @@ func (f *ClientFactory) Client(kubeconfigPath string) (kubernetes.Interface, err
 		return cached.client, nil
 	}
 
-	config, err := clientcmd.BuildConfigFromFlags("", path)
+	config, err := loadRESTConfig(path)
 	if err != nil {
-		return nil, fmt.Errorf("load kubeconfig: %w", err)
+		return nil, err
 	}
-	config.Timeout = 10 * time.Second
-	config.QPS = 20
-	config.Burst = 40
 	client, err := kubernetes.NewForConfig(config)
 	if err != nil {
 		return nil, fmt.Errorf("create kubernetes client: %w", err)
@@ -65,4 +65,21 @@ func (f *ClientFactory) Client(kubeconfigPath string) (kubernetes.Interface, err
 		size:    info.Size(),
 	}
 	return client, nil
+}
+
+func loadRESTConfig(kubeconfigPath string) (*rest.Config, error) {
+	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
+	loadingRules.ExplicitPath = kubeconfigPath
+	clientConfig := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
+		loadingRules,
+		&clientcmd.ConfigOverrides{CurrentContext: BusinessContext},
+	)
+	config, err := clientConfig.ClientConfig()
+	if err != nil {
+		return nil, fmt.Errorf("load kubeconfig context %s: %w", BusinessContext, err)
+	}
+	config.Timeout = 10 * time.Second
+	config.QPS = 20
+	config.Burst = 40
+	return config, nil
 }

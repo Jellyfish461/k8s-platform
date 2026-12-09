@@ -23,7 +23,7 @@ type Repository interface {
 	FindActiveSignal(ctx context.Context, fingerprint string) (Signal, error)
 	GetSignal(ctx context.Context, id string) (Signal, error)
 	RecordSignalHit(ctx context.Context, signalID string, lastSeen, windowStart time.Time, signalSeverity, incidentSeverity string) (Signal, Incident, error)
-	RecordEventOccurrence(ctx context.Context, signalID string, count int, lastSeen time.Time, message, signalSeverity, incidentSeverity string) (Signal, Incident, error)
+	RecordEventOccurrence(ctx context.Context, signalID, rawRef string, rawCount int, lastSeen time.Time, message, signalSeverity, incidentSeverity string) (Signal, Incident, error)
 	FindGroupIncident(ctx context.Context, alert AlertInput, groupKey string, since time.Time) (Incident, error)
 	FindPreviousIncident(ctx context.Context, alert AlertInput, groupKey string) (Incident, error)
 	SealIdleIncidents(ctx context.Context, idleBefore time.Time, sealWindow time.Duration) (int, error)

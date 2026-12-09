@@ -17,7 +17,12 @@ type Manager struct {
 	logger  *slog.Logger
 
 	mu     sync.Mutex
-	active map[string]context.CancelFunc
+	active map[string]*watcherRun
+}
+
+type watcherRun struct {
+	kubeconfigPath string
+	cancel         context.CancelFunc
 }
 
 func NewManager(targets store.TargetRepository, watcher *kube.EventWatcher, logger *slog.Logger) *Manager {
@@ -28,7 +33,7 @@ func NewManager(targets store.TargetRepository, watcher *kube.EventWatcher, logg
 		targets: targets,
 		watcher: watcher,
 		logger:  logger,
-		active:  map[string]context.CancelFunc{},
+		active:  map[string]*watcherRun{},
 	}
 }
 
@@ -65,9 +70,10 @@ func (m *Manager) reconcile(ctx context.Context) {
 	}
 
 	m.mu.Lock()
-	for id, cancel := range m.active {
-		if _, ok := desired[id]; !ok {
-			cancel()
+	for id, run := range m.active {
+		target, ok := desired[id]
+		if !ok || strings.TrimSpace(target.KubeconfigPath) != run.kubeconfigPath {
+			run.cancel()
 			delete(m.active, id)
 		}
 	}
@@ -78,17 +84,23 @@ func (m *Manager) reconcile(ctx context.Context) {
 		_, running := m.active[id]
 		if !running {
 			targetCtx, cancel := context.WithCancel(ctx)
-			m.active[id] = cancel
-			go m.runTarget(targetCtx, target)
+			run := &watcherRun{
+				kubeconfigPath: strings.TrimSpace(target.KubeconfigPath),
+				cancel:         cancel,
+			}
+			m.active[id] = run
+			go m.runTarget(targetCtx, target, run)
 		}
 		m.mu.Unlock()
 	}
 }
 
-func (m *Manager) runTarget(ctx context.Context, target store.Target) {
+func (m *Manager) runTarget(ctx context.Context, target store.Target, run *watcherRun) {
 	defer func() {
 		m.mu.Lock()
-		delete(m.active, target.ID)
+		if current, ok := m.active[target.ID]; ok && current == run {
+			delete(m.active, target.ID)
+		}
 		m.mu.Unlock()
 	}()
 

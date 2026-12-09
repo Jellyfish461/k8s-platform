@@ -37,3 +37,4 @@ sed \
 chmod 600 "$env_file"
 echo "created deploy/.env with generated platform credentials"
 echo "set DEEPSEEK_API_KEY and EMBEDDING_API_KEY locally before enabling Agent diagnosis"
+echo "set PLATFORM_KUBECONFIG_PATH to the business kubeconfig before compose up"

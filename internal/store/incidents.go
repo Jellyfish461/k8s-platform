@@ -30,7 +30,8 @@ const signalSelect = `
 		s.id, COALESCE(s.incident_id, ''), s.kind, s.source, s.fingerprint, s.name, s.message,
 		s.severity, s.status, s.count, s.suppressed, s.suppressed_by, COALESCE(s.suppression_reason, ''),
 		s.fingerprint_window_start, s.labels, s.annotations, s.namespace, s.workload, s.node, s.pod,
-		s.target_id, s.first_seen, s.last_seen, s.resolved_at, s.created_at, s.raw_ref
+		s.target_id, s.first_seen, s.last_seen, s.resolved_at, s.created_at, s.raw_ref,
+		s.event_raw_count
 	FROM signals s
 `
 
@@ -269,26 +270,30 @@ func insertSignal(
 		lastSeen = resolvedAt.UTC()
 	}
 	signal := Signal{
-		ID:          newID("sig"),
-		Kind:        kind,
-		Source:      source,
-		Fingerprint: alert.Fingerprint,
-		Name:        alert.Name,
-		Message:     alert.Message,
-		Severity:    alert.Severity,
-		Status:      status,
-		Count:       count,
-		Labels:      alert.Labels,
-		Annotations: alert.Annotations,
-		Namespace:   alert.Namespace,
-		Workload:    alert.Workload,
-		Node:        alert.Node,
-		Pod:         alert.Pod,
-		TargetID:    alert.TargetID,
-		FirstSeen:   firstSeen,
-		LastSeen:    lastSeen,
-		ResolvedAt:  resolvedAt,
-		RawRef:      alert.RawRef,
+		ID:            newID("sig"),
+		Kind:          kind,
+		Source:        source,
+		Fingerprint:   alert.Fingerprint,
+		Name:          alert.Name,
+		Message:       alert.Message,
+		Severity:      alert.Severity,
+		Status:        status,
+		Count:         count,
+		Labels:        alert.Labels,
+		Annotations:   alert.Annotations,
+		Namespace:     alert.Namespace,
+		Workload:      alert.Workload,
+		Node:          alert.Node,
+		Pod:           alert.Pod,
+		TargetID:      alert.TargetID,
+		FirstSeen:     firstSeen,
+		LastSeen:      lastSeen,
+		ResolvedAt:    resolvedAt,
+		RawRef:        alert.RawRef,
+		EventRawCount: 0,
+	}
+	if kind == "event" {
+		signal.EventRawCount = count
 	}
 	if incidentID != nil {
 		signal.IncidentID = *incidentID
@@ -312,13 +317,15 @@ func insertSignal(
                 INSERT INTO signals (
                         id, incident_id, kind, source, fingerprint, name, message, severity, status,
                         count, labels, annotations, namespace, workload, node, pod, target_id,
-                        fingerprint_window_start, first_seen, last_seen, resolved_at, raw_ref
+                        fingerprint_window_start, first_seen, last_seen, resolved_at, raw_ref,
+                        event_raw_count
                 )
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
 		RETURNING created_at
         `, signal.ID, nullableIncident, kind, source, signal.Fingerprint, signal.Name, signal.Message, signal.Severity, signal.Status,
 		signal.Count, labels, annotations, signal.Namespace, signal.Workload, signal.Node, signal.Pod, signal.TargetID,
 		nullableWindowStart, signal.FirstSeen, signal.LastSeen, nullableResolved, signal.RawRef,
+		signal.EventRawCount,
 	).Scan(&signal.CreatedAt)
 	if err != nil {
 		return Signal{}, fmt.Errorf("insert signal: %w", err)
@@ -810,7 +817,8 @@ func (p *Postgres) listIncidentSignals(ctx context.Context, incidentID string) (
 			id, COALESCE(incident_id, ''), kind, source, fingerprint, name, message,
 			severity, status, count, suppressed, suppressed_by, COALESCE(suppression_reason, ''),
 			fingerprint_window_start, labels, annotations, namespace, workload, node, pod,
-			target_id, first_seen, last_seen, resolved_at, created_at, raw_ref
+                        target_id, first_seen, last_seen, resolved_at, created_at, raw_ref,
+                        event_raw_count
 		FROM signals
 		WHERE incident_id = $1
 		ORDER BY first_seen ASC, id ASC
@@ -845,7 +853,7 @@ func scanSignal(row rowScanner) (Signal, error) {
 		&signal.Suppressed, &suppressedBy, &signal.SuppressionReason, &windowStart,
 		&labels, &annotations, &signal.Namespace, &signal.Workload, &signal.Node, &signal.Pod,
 		&signal.TargetID, &signal.FirstSeen, &signal.LastSeen, &resolvedAt, &signal.CreatedAt,
-		&signal.RawRef,
+		&signal.RawRef, &signal.EventRawCount,
 	)
 	if err != nil {
 		return Signal{}, fmt.Errorf("scan signal: %w", err)

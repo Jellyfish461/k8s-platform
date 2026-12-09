@@ -956,7 +956,8 @@ func (f *fakeRepository) GetSignal(_ context.Context, id string) (store.Signal, 
 func (f *fakeRepository) RecordEventOccurrence(
 	_ context.Context,
 	signalID string,
-	count int,
+	rawRef string,
+	rawCount int,
 	lastSeen time.Time,
 	message string,
 	signalSeverity string,
@@ -971,8 +972,14 @@ func (f *fakeRepository) RecordEventOccurrence(
 			if incidentIndex < 0 {
 				return store.Signal{}, store.Incident{}, store.ErrNotFound
 			}
-			if count > signals[index].Count {
-				signals[index].Count = count
+			switch {
+			case rawRef != "" && signals[index].RawRef != "" && rawRef != signals[index].RawRef:
+				signals[index].Count += rawCount
+			case rawCount > signals[index].Count:
+				signals[index].Count = rawCount
+			}
+			if rawRef != "" {
+				signals[index].RawRef = rawRef
 			}
 			if lastSeen.After(signals[index].LastSeen) {
 				signals[index].LastSeen = lastSeen

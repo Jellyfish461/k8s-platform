@@ -38,6 +38,11 @@ dev: deps dev-infra
 	@set -eu; \
 	trap 'kill 0' EXIT INT TERM; \
 	set -a; . deploy/.env; set +a; \
+	if [ -n "$${PLATFORM_KUBECONFIG_PATH:-}" ] && [ -f "$$PLATFORM_KUBECONFIG_PATH" ]; then \
+		export PLATFORM_BUSINESS_KUBECONFIG="$$PLATFORM_KUBECONFIG_PATH"; \
+	elif [ ! -f "$${PLATFORM_BUSINESS_KUBECONFIG:-}" ]; then \
+		export PLATFORM_BUSINESS_KUBECONFIG="$$HOME/.kube/config"; \
+	fi; \
 	go run ./cmd/platform & \
 	go run ./cmd/mcp-server & \
 	(cd agent && pnpm dev) & \

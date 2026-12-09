@@ -115,6 +115,7 @@ type Signal struct {
 	ResolvedAt            *time.Time        `json:"resolved_at,omitempty"`
 	CreatedAt             time.Time         `json:"created_at"`
 	RawRef                string            `json:"raw_ref,omitempty"`
+	EventRawCount         int               `json:"-"`
 }
 
 type IncidentTimelineEntry struct {

@@ -127,7 +127,7 @@ k8s-platform/
 
 ### 5.3 事件接入范围
 
-只接 `type=Warning` 的 K8s 事件，按 `reason + involvedObject` 去重并同步 count 变化。informer 首次同步会拿到集群内已有事件，因此只回放 `PLATFORM_EVENT_LOOKBACK`（默认 15 分钟）内仍有更新的 Warning；更早的历史事件不入库，后续再次更新时仍会被采集。
+只接 `type=Warning` 的 K8s 事件，按 `reason + involvedObject` 去重并同步 count 变化。同一 fingerprint 下 Event 对象被重建时，count 继续累加而不是被重置。informer 首次同步会拿到集群内已有事件，因此只回放 `PLATFORM_EVENT_LOOKBACK`（默认 15 分钟，必须为正）内仍有更新的 Warning；更早的历史事件不入库，后续再次更新时仍会被采集。
 
 ### 5.4 多维查询
 

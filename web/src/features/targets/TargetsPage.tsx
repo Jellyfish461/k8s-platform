@@ -784,7 +784,11 @@ export function TargetsPage() {
                     >
                       <Input placeholder="redis.middleware.svc.cluster.local" />
                     </Form.Item>
-                    <Form.Item name="port" label="端口">
+                    <Form.Item
+                      name="port"
+                      label="端口"
+                      rules={[{ required: true, message: "请输入端口" }]}
+                    >
                       <InputNumber min={1} max={65535} style={{ width: "100%" }} />
                     </Form.Item>
                   </div>

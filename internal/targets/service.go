@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
@@ -141,6 +142,12 @@ func validateInput(input store.TargetInput) error {
 		if strings.TrimSpace(input.KubeconfigPath) == "" {
 			return errors.New("cluster 目标需要 kubeconfig_path")
 		}
+		if err := validateEndpointURL("prometheus_url", input.PrometheusURL); err != nil {
+			return err
+		}
+		if err := validateEndpointURL("loki_url", input.LokiURL); err != nil {
+			return err
+		}
 	case "middleware":
 		if strings.TrimSpace(input.Name) == "" {
 			return errors.New("目标名称不能为空")
@@ -150,8 +157,38 @@ func validateInput(input store.TargetInput) error {
 		default:
 			return fmt.Errorf("不支持的中间件类型 %q", input.Type)
 		}
+		if strings.TrimSpace(input.Address) == "" {
+			return errors.New("middleware 目标需要 address")
+		}
+		if strings.Contains(input.Address, "@") {
+			return errors.New("middleware address 不能包含凭据")
+		}
+		if input.Port < 1 || input.Port > 65535 {
+			return errors.New("middleware 目标需要 1-65535 的 port")
+		}
+		if input.SecretRef != nil && strings.TrimSpace(input.SecretRef.Name) == "" {
+			return errors.New("secret_ref.name 不能为空")
+		}
 	default:
 		return fmt.Errorf("不支持的目标类型 %q", input.Kind)
+	}
+	return nil
+}
+
+func validateEndpointURL(field, raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return fmt.Errorf("%s 不是有效的 URL", field)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return fmt.Errorf("%s 只支持 http/https", field)
+	}
+	if parsed.User != nil {
+		return fmt.Errorf("%s 不能包含用户名或密码", field)
 	}
 	return nil
 }
