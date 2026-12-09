@@ -12,18 +12,28 @@ import (
 )
 
 type Service struct {
-	repo      store.Repository
-	windows   WindowStore
-	cfg       Config
-	now       func() time.Time
-	logger    *slog.Logger
-	diagnoser Diagnoser
+	repo        store.Repository
+	windows     WindowStore
+	cfg         Config
+	now         func() time.Time
+	logger      *slog.Logger
+	diagnoser   Diagnoser
+	suppressor  Suppressor
+	podResolver PodResolver
 }
 
 type Option func(*Service)
 
 type Diagnoser interface {
 	Diagnose(ctx context.Context, incidentID string) (store.Diagnosis, error)
+}
+
+type Suppressor interface {
+	Apply(ctx context.Context, incidentID string) error
+}
+
+type PodResolver interface {
+	ResolvePod(ctx context.Context, targetID, namespace, pod string) (node, workload string, err error)
 }
 
 func WithClock(now func() time.Time) Option {
@@ -45,6 +55,18 @@ func WithLogger(logger *slog.Logger) Option {
 func WithDiagnoser(diagnoser Diagnoser) Option {
 	return func(service *Service) {
 		service.diagnoser = diagnoser
+	}
+}
+
+func WithSuppressor(suppressor Suppressor) Option {
+	return func(service *Service) {
+		service.suppressor = suppressor
+	}
+}
+
+func WithPodResolver(resolver PodResolver) Option {
+	return func(service *Service) {
+		service.podResolver = resolver
 	}
 }
 
@@ -71,6 +93,9 @@ func (s *Service) IngestAlert(ctx context.Context, alert store.AlertInput) (stor
 	if err != nil {
 		return result, err
 	}
+	if err := s.applySuppression(ctx, incidentIDForResult(result)); err != nil {
+		return result, err
+	}
 	if err := s.refreshDiagnosis(ctx, incidentIDForResult(result)); err != nil {
 		return result, err
 	}
@@ -90,6 +115,7 @@ func (s *Service) ingestAlert(ctx context.Context, alert store.AlertInput) (stor
 		return result, err
 	}
 
+	alert = s.enrichAlertLocation(ctx, alert)
 	if alert.StartsAt.IsZero() {
 		alert.StartsAt = now
 	}
@@ -141,6 +167,9 @@ func (s *Service) IngestEvent(ctx context.Context, event store.AlertInput) (stor
 	if err != nil {
 		return result, err
 	}
+	if err := s.applySuppression(ctx, incidentIDForResult(result)); err != nil {
+		return result, err
+	}
 	if err := s.refreshDiagnosis(ctx, incidentIDForResult(result)); err != nil {
 		return result, err
 	}
@@ -152,6 +181,7 @@ func (s *Service) ingestEvent(ctx context.Context, event store.AlertInput) (stor
 	if strings.TrimSpace(event.Fingerprint) == "" {
 		return store.AlertIngest{}, errors.New("event fingerprint is required")
 	}
+	event = s.enrichAlertLocation(ctx, event)
 	event.Kind = "event"
 	event.Source = "kubernetes"
 	if event.Count < 1 {
@@ -416,6 +446,47 @@ func (s *Service) refreshDiagnosis(ctx context.Context, incidentID string) error
 		return fmt.Errorf("diagnose incident %s: %w", incidentID, err)
 	}
 	return nil
+}
+
+func (s *Service) applySuppression(ctx context.Context, incidentID string) error {
+	if s.suppressor == nil || incidentID == "" {
+		return nil
+	}
+	if err := s.suppressor.Apply(ctx, incidentID); err != nil {
+		return fmt.Errorf("suppress incident %s: %w", incidentID, err)
+	}
+	return nil
+}
+
+func (s *Service) enrichAlertLocation(ctx context.Context, alert store.AlertInput) store.AlertInput {
+	if s.podResolver == nil || strings.TrimSpace(alert.Pod) == "" || strings.TrimSpace(alert.Namespace) == "" {
+		return alert
+	}
+	if strings.TrimSpace(alert.Node) != "" && strings.TrimSpace(alert.Workload) != "" {
+		return alert
+	}
+	node, workload, err := s.podResolver.ResolvePod(ctx, alert.TargetID, alert.Namespace, alert.Pod)
+	if err != nil {
+		s.logger.Warn("resolve pod location failed",
+			"namespace", alert.Namespace,
+			"pod", alert.Pod,
+			"error", err,
+		)
+		return alert
+	}
+	changed := false
+	if strings.TrimSpace(alert.Node) == "" && strings.TrimSpace(node) != "" {
+		alert.Node = strings.TrimSpace(node)
+		changed = true
+	}
+	if strings.TrimSpace(alert.Workload) == "" && strings.TrimSpace(workload) != "" {
+		alert.Workload = strings.TrimSpace(workload)
+		changed = true
+	}
+	if changed {
+		alert.GroupKey = GroupKey(alert.Namespace, alert.Workload, alert.Node, alert.Name)
+	}
+	return alert
 }
 
 func incidentIDForResult(result store.AlertIngest) string {

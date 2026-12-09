@@ -196,6 +196,10 @@ func TestMCPGetIncidentReturnsRuleDiagnosis(t *testing.T) {
 	if len(detail.Diagnoses) != 1 {
 		t.Fatalf("diagnoses = %d, want 1", len(detail.Diagnoses))
 	}
+	if len(detail.Signals) != 2 || !detail.Signals[1].Suppressed ||
+		detail.Signals[1].SuppressedBy == nil || *detail.Signals[1].SuppressedBy != "sig-node-1" {
+		t.Fatalf("suppressed signal not returned: %+v", detail.Signals)
+	}
 	diagnosis := detail.Diagnoses[0]
 	if diagnosis.Source != "rules" || len(diagnosis.RootCauses) != 1 {
 		t.Fatalf("unexpected diagnosis: %+v", diagnosis)
@@ -299,22 +303,41 @@ func newTestMCP(t *testing.T) (http.Handler, *fakeMCPRepository, *auth.SessionSi
 			OpenedAt:        time.Now().UTC().Add(-time.Minute),
 			LastSignalAt:    time.Now().UTC(),
 		}},
-		signals: map[string][]store.Signal{"inc-test-1": {{
-			ID:          "sig-test-1",
-			IncidentID:  "inc-test-1",
-			Kind:        "alert",
-			Source:      "alertmanager",
-			Fingerprint: "fp-test",
-			Name:        "KubePodCrashLooping",
-			Message:     "Pod 在 10 分钟内重启 12 次",
-			Severity:    "critical",
-			Status:      "active",
-			Count:       1,
-			Labels:      map[string]string{"alertname": "KubePodCrashLooping"},
-			FirstSeen:   time.Now().UTC().Add(-time.Minute),
-			LastSeen:    time.Now().UTC(),
-			CreatedAt:   time.Now().UTC().Add(-time.Minute),
-		}}},
+		signals: map[string][]store.Signal{"inc-test-1": {
+			{
+				ID:          "sig-test-1",
+				IncidentID:  "inc-test-1",
+				Kind:        "alert",
+				Source:      "alertmanager",
+				Fingerprint: "fp-test",
+				Name:        "KubePodCrashLooping",
+				Message:     "Pod 在 10 分钟内重启 12 次",
+				Severity:    "critical",
+				Status:      "active",
+				Count:       1,
+				Labels:      map[string]string{"alertname": "KubePodCrashLooping"},
+				FirstSeen:   time.Now().UTC().Add(-time.Minute),
+				LastSeen:    time.Now().UTC(),
+				CreatedAt:   time.Now().UTC().Add(-time.Minute),
+			},
+			{
+				ID:                "sig-test-2",
+				IncidentID:        "inc-test-1",
+				Kind:              "alert",
+				Source:            "alertmanager",
+				Fingerprint:       "fp-suppressed",
+				Name:              "KubePodNotReady",
+				Severity:          "warning",
+				Status:            "active",
+				Count:             1,
+				Suppressed:        true,
+				SuppressedBy:      mcpStringPointer("sig-node-1"),
+				SuppressionReason: "节点 NotReady 是上游根因",
+				FirstSeen:         time.Now().UTC().Add(-time.Minute),
+				LastSeen:          time.Now().UTC(),
+				CreatedAt:         time.Now().UTC().Add(-time.Minute),
+			},
+		}},
 		events: []store.Signal{{
 			ID:          "sig-event-1",
 			IncidentID:  "inc-test-1",
@@ -548,4 +571,8 @@ func containsString(values []string, target string) bool {
 		}
 	}
 	return false
+}
+
+func mcpStringPointer(value string) *string {
+	return &value
 }

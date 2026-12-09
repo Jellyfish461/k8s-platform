@@ -124,7 +124,7 @@ func (w *EventWatcher) handle(ctx context.Context, target store.Target, obj any,
 	if w.lookback > 0 && eventLastSeen(event).Before(cutoff) {
 		return
 	}
-	input := eventInput(ctx, target, event, w.resolver)
+	input := eventInput(ctx, target, event, w.resolver, w.logger)
 	if _, err := w.sink.IngestEvent(ctx, input); err != nil {
 		w.logger.Warn("ingest kubernetes warning event failed",
 			"target", target.Name,
@@ -140,6 +140,7 @@ func eventInput(
 	target store.Target,
 	event *corev1.Event,
 	resolver *PodResolver,
+	logger *slog.Logger,
 ) store.AlertInput {
 	involved := event.InvolvedObject
 	namespace := involved.Namespace
@@ -157,7 +158,16 @@ func eventInput(
 
 	var metadata PodMetadata
 	if involved.Kind == "Pod" && resolver != nil {
-		metadata = resolver.Resolve(ctx, target.KubeconfigPath, namespace, involved.Name)
+		resolved, err := resolver.Resolve(ctx, target.KubeconfigPath, namespace, involved.Name)
+		if err != nil && logger != nil {
+			logger.Warn("resolve event pod location failed",
+				"target", target.Name,
+				"namespace", namespace,
+				"pod", involved.Name,
+				"error", err,
+			)
+		}
+		metadata = resolved
 	}
 	node := firstNonEmpty(metadata.Node, event.Labels["node"], event.Labels["kubernetes_node"])
 	workload := firstNonEmpty(

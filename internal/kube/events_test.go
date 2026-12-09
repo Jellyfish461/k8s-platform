@@ -166,7 +166,7 @@ func TestEventInputNodeEventHasNoNamespace(t *testing.T) {
 			Name: "k8s-worker1",
 		},
 	}
-	input := eventInput(context.Background(), store.Target{ID: "tgt-business"}, event, nil)
+	input := eventInput(context.Background(), store.Target{ID: "tgt-business"}, event, nil, nil)
 	if input.Namespace != "" {
 		t.Fatalf("node event namespace = %q, want empty", input.Namespace)
 	}

@@ -394,7 +394,8 @@ func (p *Postgres) RecordSignalHit(
 			id, COALESCE(incident_id, ''), kind, source, fingerprint, name, message,
 			severity, status, count, suppressed, suppressed_by, COALESCE(suppression_reason, ''),
 			fingerprint_window_start, labels, annotations, namespace, workload, node, pod,
-			target_id, first_seen, last_seen, resolved_at, created_at, raw_ref
+			target_id, first_seen, last_seen, resolved_at, created_at, raw_ref,
+			event_raw_count
 	`, signalID, lastSeen, windowStart, signalSeverity)
 	signal, err := scanSignal(row)
 	if errors.Is(err, sql.ErrNoRows) {

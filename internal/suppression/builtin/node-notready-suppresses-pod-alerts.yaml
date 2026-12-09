@@ -1,0 +1,23 @@
+# 全部字段说明见同目录 README.md。
+# 规则 ID：必填且全局唯一；同 id 的 YAML 会覆盖 PG 中的旧定义。
+id: node-notready-suppresses-pod-alerts
+# 规则名称：用于日志和后续规则库展示。
+name: 节点 NotReady 抑制 Pod 告警
+# 规则说明：给维护者看的用途说明。
+description: 节点失联或 kubelet 不健康时，该节点上的 KubePod* 告警是下游症状，标记为已抑制。
+# 是否启用：省略时默认为 true。
+enabled: true
+# 排序优先级：多条抑制规则同时命中时，数值越大越先采用。
+priority: 100
+# 触发信号：节点自身的 KubeNodeNotReady 告警；上游告警 resolved 后新信号不再被抑制。
+trigger:
+  alertname: [KubeNodeNotReady]
+# 被抑制信号：该节点上的 Pod 告警；kind 限定 alert，alertname_prefix 匹配 KubePod*。
+target:
+  all:
+    - kind: [alert]
+    - alertname_prefix: [KubePod]
+# 作用域：触发信号与被抑制信号必须位于同一 node。
+scope: node
+# 抑制原因：写入被抑制信号的 suppression_reason，并展示在故障详情中。
+reason: 节点 NotReady 是上游根因，抑制该节点上的 Pod 下游告警

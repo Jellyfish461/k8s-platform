@@ -2,6 +2,7 @@ package kube
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -27,31 +28,48 @@ type PodResolver struct {
 	cache   map[string]podCacheEntry
 }
 
-func NewPodResolver(clients ClientProvider) *PodResolver {
-	return &PodResolver{
+type PodResolverOption func(*PodResolver)
+
+func WithPodCacheTTL(ttl time.Duration) PodResolverOption {
+	return func(resolver *PodResolver) {
+		if ttl > 0 {
+			resolver.ttl = ttl
+		}
+	}
+}
+
+func NewPodResolver(clients ClientProvider, options ...PodResolverOption) *PodResolver {
+	resolver := &PodResolver{
 		clients: clients,
 		ttl:     2 * time.Minute,
 		cache:   map[string]podCacheEntry{},
 	}
+	for _, option := range options {
+		option(resolver)
+	}
+	return resolver
 }
 
-func (r *PodResolver) Resolve(ctx context.Context, kubeconfigPath, namespace, name string) PodMetadata {
+func (r *PodResolver) Resolve(ctx context.Context, kubeconfigPath, namespace, name string) (PodMetadata, error) {
 	key := kubeconfigPath + "|" + namespace + "/" + name
 	now := time.Now()
 	r.mu.Lock()
-	if cached, ok := r.cache[key]; ok && now.Before(cached.expiresAt) {
-		r.mu.Unlock()
-		return cached.metadata
+	if cached, ok := r.cache[key]; ok {
+		if now.Before(cached.expiresAt) {
+			r.mu.Unlock()
+			return cached.metadata, nil
+		}
+		delete(r.cache, key)
 	}
 	r.mu.Unlock()
 
 	client, err := r.clients.Client(kubeconfigPath)
 	if err != nil {
-		return PodMetadata{}
+		return PodMetadata{}, err
 	}
 	pod, err := client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		return PodMetadata{}
+		return PodMetadata{}, fmt.Errorf("get pod %s/%s: %w", namespace, name, err)
 	}
 
 	metadata := PodMetadata{Node: pod.Spec.NodeName}
@@ -67,10 +85,25 @@ func (r *PodResolver) Resolve(ctx context.Context, kubeconfigPath, namespace, na
 		metadata.Workload = resolveOwnerWorkload(ctx, client, namespace, pod.OwnerReferences)
 	}
 
+	if strings.TrimSpace(metadata.Node) != "" {
+		r.mu.Lock()
+		now = time.Now()
+		for cacheKey, entry := range r.cache {
+			if !now.Before(entry.expiresAt) {
+				delete(r.cache, cacheKey)
+			}
+		}
+		r.cache[key] = podCacheEntry{metadata: metadata, expiresAt: now.Add(r.ttl)}
+		r.mu.Unlock()
+	}
+	return metadata, nil
+}
+
+func (r *PodResolver) Invalidate(kubeconfigPath, namespace, name string) {
+	key := kubeconfigPath + "|" + namespace + "/" + name
 	r.mu.Lock()
-	r.cache[key] = podCacheEntry{metadata: metadata, expiresAt: now.Add(r.ttl)}
+	delete(r.cache, key)
 	r.mu.Unlock()
-	return metadata
 }
 
 func resolveOwnerWorkload(

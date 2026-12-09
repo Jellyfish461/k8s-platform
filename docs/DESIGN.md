@@ -159,6 +159,16 @@ YAML 规则存 PG（migration seed），每条：`match`（alertname / label 条
 
 内置诊断规则位于 `internal/rules/builtin/diagnosis/*.yaml`，字段说明见同目录 `README.md`。platform 启动时按 `id` 将 YAML 与解析后的匹配字段 upsert 到 `rules` 表（原始 YAML 保存在 `rules.yaml` 列）；设置 `PLATFORM_RULES_DIR` 时可再加载一个挂载目录中的 YAML。`platform --seed-rules`（运维栈 `make seed-rules`）可只重新 seed 而不重启服务，因此新增规则只需新增 YAML 并重新 seed，不改 Go 代码。规则求值发生在信号已落库之后：命中与零命中都会写一条 `source=rules` 的诊断，并把 `open` 故障推进为 `diagnosed`；启动时会对缺少规则诊断的历史故障做一次回填。`target_type` / `check_item` 从信号标签读取，供巡检发现等非告警信号匹配。
 
+拓扑抑制规则使用独立 YAML（`internal/suppression/builtin/*.yaml`），按同一 seed 命令
+upsert 到 `suppression_rules` 表；设置 `PLATFORM_SUPPRESSION_RULES_DIR` 可加载外部
+规则。`trigger` 匹配活跃且自身未被抑制的上游信号，`target` 匹配下游信号，`scope: node`
+要求两者位于同一节点。信号落库后、规则诊断前求值：被抑制信号保留完整记录，
+`suppressed_by` 指向上游信号，`suppression_reason` 记录原因，并从故障严重级别派生与
+规则诊断证据中排除。告警缺少 `node` 标签时，收敛层在成组前通过 Kubernetes API 把
+Pod 映射到节点；解析结果在进程内缓存 2 分钟。上游信号恢复后已有抑制记录保留，之后
+到达的新信号不会再被该信号抑制。抑制写入与严重级别重算在同一个数据库事务内完成，
+并重新校验上下游信号仍为活跃且未被抑制；Pod 映射只缓存已调度 Pod，过期条目会清理。
+
 ## 8. 巡检
 
 进程内调度（cron）+ Redis leader 锁；每种巡检是注册在代码里的检查项，排期在配置：Redis 内存与连接、Kafka 消费延迟、MySQL 慢查询、Nginx `nginx -t`（经 client-go exec）。结果写巡检报告；越阈值合成为巡检发现注入收敛管道。
