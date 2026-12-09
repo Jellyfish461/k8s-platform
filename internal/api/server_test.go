@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -819,6 +820,7 @@ type testHarness struct {
 	sessionSigner *auth.SessionSigner
 	converger     *convergence.Service
 	targetRepo    *fakeTargetRepository
+	agentClient   *fakeAgentClient
 	redis         *miniredis.Miniredis
 	clock         *testClock
 }
@@ -828,13 +830,17 @@ func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time)
 	gin.SetMode(gin.TestMode)
 
 	repo := &fakeRepository{
-		usersByEmail: map[string]store.User{},
-		usersByID:    map[string]store.User{},
-		operations:   map[string]store.Operation{},
-		incidents:    []store.Incident{},
-		signals:      map[string][]store.Signal{},
-		diagnoses:    map[string][]store.Diagnosis{},
-		settings:     store.AutoExecution{Whitelist: []store.WhitelistRule{}},
+		usersByEmail:  map[string]store.User{},
+		usersByID:     map[string]store.User{},
+		operations:    map[string]store.Operation{},
+		incidents:     []store.Incident{},
+		signals:       map[string][]store.Signal{},
+		diagnoses:     map[string][]store.Diagnosis{},
+		settings:      store.AutoExecution{Whitelist: []store.WhitelistRule{}},
+		conversations: map[string]store.Conversation{},
+		runs:          map[string]store.AgentRun{},
+		eventSeq:      map[string]int64{},
+		runEvents:     map[string][]store.StoredRunEvent{},
 	}
 	addUser(t, repo, "admin-1", "admin@example.invalid", "平台管理员", auth.RoleAdmin, "correct-password")
 	addUser(t, repo, "approver-1", "approver@example.invalid", "审批者", auth.RoleApprover, "approver-password")
@@ -888,11 +894,13 @@ func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time)
 	kubeClient.Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &version.Info{GitVersion: "v1.33.0"}
 	targetRepo := newFakeTargetRepository()
 	targetService := targets.NewService(targetRepo, fixedTargetProvider{client: kubeClient}, nil)
+	agentClient := &fakeAgentClient{}
 	router := NewServer(repo, signer, Options{
 		Version:       "test",
 		CORSOrigins:   []string{"http://localhost:5173"},
 		InternalToken: internalToken,
 		SessionSigner: sessionSigner,
+		AgentClient:   agentClient,
 		Converger:     converger,
 		Targets:       targetService,
 	})
@@ -904,6 +912,7 @@ func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time)
 		sessionSigner: sessionSigner,
 		converger:     converger,
 		targetRepo:    targetRepo,
+		agentClient:   agentClient,
 		redis:         redisServer,
 		clock:         clock,
 	}
@@ -962,17 +971,23 @@ func performRequest(router http.Handler, method, path, token, body string) *http
 }
 
 type fakeRepository struct {
-	usersByEmail map[string]store.User
-	usersByID    map[string]store.User
-	operations   map[string]store.Operation
-	incidents    []store.Incident
-	signals      map[string][]store.Signal
-	diagnoses    map[string][]store.Diagnosis
-	rules        []store.RuleRecord
-	settings     store.AutoExecution
-	alertSeq     int
-	operationSeq int
-	diagnosisSeq int
+	mu            sync.Mutex
+	usersByEmail  map[string]store.User
+	usersByID     map[string]store.User
+	operations    map[string]store.Operation
+	incidents     []store.Incident
+	signals       map[string][]store.Signal
+	diagnoses     map[string][]store.Diagnosis
+	rules         []store.RuleRecord
+	settings      store.AutoExecution
+	messages      []store.Message
+	conversations map[string]store.Conversation
+	runEvents     map[string][]store.StoredRunEvent
+	runs          map[string]store.AgentRun
+	eventSeq      map[string]int64
+	alertSeq      int
+	operationSeq  int
+	diagnosisSeq  int
 }
 
 func (f *fakeRepository) FindUserByEmail(_ context.Context, email string) (store.User, error) {

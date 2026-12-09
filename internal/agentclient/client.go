@@ -1,0 +1,148 @@
+package agentclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+)
+
+type RunRequest struct {
+	RunID          string         `json:"run_id"`
+	ConversationID string         `json:"conversation_id"`
+	Mode           string         `json:"mode"`
+	Prompt         string         `json:"prompt"`
+	UserID         string         `json:"user_id"`
+	UserRole       string         `json:"user_role,omitempty"`
+	IncidentID     string         `json:"incident_id,omitempty"`
+	PageContext    any            `json:"page_context,omitempty"`
+	MCPToken       string         `json:"mcp_token"`
+	Previous       []PreviousTurn `json:"previous,omitempty"`
+	Tools          map[string]any `json:"-"`
+}
+
+type PreviousTurn struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type Client interface {
+	StartRun(ctx context.Context, request RunRequest) error
+	StreamEvents(ctx context.Context, runID, lastEventID string) (io.ReadCloser, error)
+	AbortRun(ctx context.Context, runID string) error
+}
+
+type HTTPClient struct {
+	baseURL string
+	token   string
+	http    *http.Client
+}
+
+type cancelingReadCloser struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c *cancelingReadCloser) Close() error {
+	err := c.ReadCloser.Close()
+	c.cancel()
+	return err
+}
+
+func NewHTTPClient(baseURL, token string) *HTTPClient {
+	return &HTTPClient{
+		baseURL: strings.TrimRight(baseURL, "/"),
+		token:   token,
+		http:    &http.Client{},
+	}
+}
+
+func (c *HTTPClient) StartRun(ctx context.Context, request RunRequest) error {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return fmt.Errorf("encode agent run: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/runs", bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("create agent run request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", "application/json")
+	response, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("start agent run: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return statusError(response)
+	}
+	_, _ = io.Copy(io.Discard, response.Body)
+	return nil
+}
+
+func (c *HTTPClient) StreamEvents(ctx context.Context, runID, lastEventID string) (io.ReadCloser, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/runs/"+runID+"/events", nil)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("create agent event request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "text/event-stream")
+	if lastEventID != "" {
+		req.Header.Set("Last-Event-ID", lastEventID)
+	}
+	response, err := c.http.Do(req)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("stream agent events: %w", err)
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		_ = response.Body.Close()
+		cancel()
+		return nil, statusError(response)
+	}
+	return &cancelingReadCloser{ReadCloser: response.Body, cancel: cancel}, nil
+}
+
+func (c *HTTPClient) AbortRun(ctx context.Context, runID string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/runs/"+runID+"/abort", nil)
+	if err != nil {
+		return fmt.Errorf("create agent abort request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	response, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("abort agent run: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return statusError(response)
+	}
+	_, _ = io.Copy(io.Discard, response.Body)
+	return nil
+}
+
+type Error struct {
+	Status  int
+	Message string
+}
+
+func (e Error) Error() string {
+	return fmt.Sprintf("agent service returned %d: %s", e.Status, e.Message)
+}
+
+func statusError(response *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(response.Body, 8192))
+	message := strings.TrimSpace(string(body))
+	if message == "" {
+		message = http.StatusText(response.StatusCode)
+	}
+	return Error{Status: response.StatusCode, Message: message}
+}
+
+var ErrRunNotFound = errors.New("agent run not found")

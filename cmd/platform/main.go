@@ -15,6 +15,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"k8s-platform/internal/agentclient"
 	"k8s-platform/internal/api"
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/convergence"
@@ -116,6 +117,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	agentInternalToken, err := requiredEnv("AGENT_INTERNAL_TOKEN")
+	if err != nil {
+		return err
+	}
+	agentURL, err := requiredEnv("PLATFORM_AGENT_URL")
+	if err != nil {
+		return err
+	}
 	convergenceConfig, err := convergence.LoadConfig(os.Getenv)
 	if err != nil {
 		return err
@@ -214,6 +223,7 @@ func run() error {
 		CORSOrigins:   splitCSV(env("PLATFORM_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")),
 		InternalToken: internalToken,
 		SessionSigner: sessionSigner,
+		AgentClient:   agentclient.NewHTTPClient(agentURL, agentInternalToken),
 		Converger:     converger,
 		Targets:       targetService,
 	})
@@ -222,7 +232,7 @@ func run() error {
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
+		WriteTimeout:      0,
 		IdleTimeout:       120 * time.Second,
 	}
 

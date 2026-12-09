@@ -33,15 +33,30 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.platform
-    env_file:
-      - .env
     environment:
+      PLATFORM_VERSION: ${PLATFORM_VERSION:-dev}
+      PLATFORM_JWT_ISSUER: ${PLATFORM_JWT_ISSUER:-k8s-platform}
+      PLATFORM_TOKEN_TTL: ${PLATFORM_TOKEN_TTL:-8h}
+      PLATFORM_JWT_SECRET: ${PLATFORM_JWT_SECRET:?set PLATFORM_JWT_SECRET in deploy/.env}
+      PLATFORM_ADMIN_EMAIL: ${PLATFORM_ADMIN_EMAIL:?set PLATFORM_ADMIN_EMAIL in deploy/.env}
+      PLATFORM_ADMIN_NAME: ${PLATFORM_ADMIN_NAME:-平台管理员}
+      PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:?set PLATFORM_ADMIN_PASSWORD in deploy/.env}
+      PLATFORM_CORS_ORIGINS: ${PLATFORM_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
       PLATFORM_DATABASE_URL: postgres://${PLATFORM_PG_USER}:${PLATFORM_PG_PASSWORD}@postgres:5432/${PLATFORM_PG_DATABASE}?sslmode=disable
       PLATFORM_REDIS_URL: redis://:${PLATFORM_REDIS_PASSWORD}@redis:6379/0
       PLATFORM_HTTP_ADDR: :8080
       PLATFORM_BUSINESS_KUBECONFIG: /run/secrets/kubeconfig
+      PLATFORM_KUBECONFIG_PATH: ${PLATFORM_KUBECONFIG_PATH:?set PLATFORM_KUBECONFIG_PATH in deploy/.env}
       PLATFORM_PROMETHEUS_URL: ${PLATFORM_PROMETHEUS_URL:-}
       PLATFORM_LOKI_URL: ${PLATFORM_LOKI_URL:-}
+      PLATFORM_EVENT_LOOKBACK: ${PLATFORM_EVENT_LOOKBACK:-15m}
+      PLATFORM_RULES_DIR: ${PLATFORM_RULES_DIR:-}
+      PLATFORM_SUPPRESSION_RULES_DIR: ${PLATFORM_SUPPRESSION_RULES_DIR:-}
+      MCP_INTERNAL_TOKEN: ${MCP_INTERNAL_TOKEN:?set MCP_INTERNAL_TOKEN in deploy/.env}
+      MCP_SESSION_JWT_SECRET: ${MCP_SESSION_JWT_SECRET:?set MCP_SESSION_JWT_SECRET in deploy/.env}
+      MCP_SESSION_TOKEN_TTL: ${MCP_SESSION_TOKEN_TTL:-30m}
+      AGENT_INTERNAL_TOKEN: ${AGENT_INTERNAL_TOKEN:?set AGENT_INTERNAL_TOKEN in deploy/.env}
+      PLATFORM_AGENT_URL: http://agent:8090
     volumes:
         - ${PLATFORM_KUBECONFIG_PATH:?set PLATFORM_KUBECONFIG_PATH in deploy/.env}:/run/secrets/kubeconfig:ro
     ports:
@@ -63,10 +78,12 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.mcp-server
-    env_file:
-      - .env
     environment:
+      MCP_VERSION: ${MCP_VERSION:-dev}
       MCP_HTTP_ADDR: :8081
+      MCP_INTERNAL_TOKEN: ${MCP_INTERNAL_TOKEN:?set MCP_INTERNAL_TOKEN in deploy/.env}
+      MCP_SESSION_JWT_SECRET: ${MCP_SESSION_JWT_SECRET:?set MCP_SESSION_JWT_SECRET in deploy/.env}
+      MCP_SESSION_TOKEN_TTL: ${MCP_SESSION_TOKEN_TTL:-30m}
       MCP_DATABASE_URL: postgres://${PLATFORM_PG_USER}:${PLATFORM_PG_PASSWORD}@postgres:5432/${PLATFORM_PG_DATABASE}?sslmode=disable
     depends_on:
       platform:
@@ -83,10 +100,15 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.agent
-    env_file:
-      - .env
     environment:
+      AGENT_VERSION: ${AGENT_VERSION:-dev}
       AGENT_PORT: "8090"
+      AGENT_INTERNAL_TOKEN: ${AGENT_INTERNAL_TOKEN:?set AGENT_INTERNAL_TOKEN in deploy/.env}
+      MCP_PLATFORM_URL: http://mcp-server:8081/mcp
+      AGENT_LLM_PROVIDER: ${AGENT_LLM_PROVIDER:-deepseek}
+      AGENT_LLM_BASE_URL: ${AGENT_LLM_BASE_URL:-${DEEPSEEK_BASE_URL:-https://api.deepseek.com}}
+      AGENT_LLM_MODEL: ${AGENT_LLM_MODEL:-${DEEPSEEK_MODEL:-deepseek-chat}}
+      AGENT_LLM_API_KEY: ${AGENT_LLM_API_KEY:-${DEEPSEEK_API_KEY:-}}
     depends_on:
       mcp-server:
         condition: service_healthy

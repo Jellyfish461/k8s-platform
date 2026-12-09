@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"k8s-platform/internal/agentclient"
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/store"
@@ -21,15 +23,18 @@ type Options struct {
 	CORSOrigins   []string
 	InternalToken string
 	SessionSigner *auth.SessionSigner
+	AgentClient   agentclient.Client
 	Converger     *convergence.Service
 	Targets       *targets.Service
 }
 
 type server struct {
-	repo      store.Repository
-	signer    *auth.Signer
-	converger *convergence.Service
-	opts      Options
+	repo           store.Repository
+	signer         *auth.Signer
+	converger      *convergence.Service
+	opts           Options
+	runMu          sync.Mutex
+	runSubscribers map[string]map[chan store.StoredRunEvent]struct{}
 }
 
 func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.Engine {
@@ -72,6 +77,14 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 	authenticated.POST("/operations/:id/reject", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.rejectOperation)
 	authenticated.GET("/settings/auto-execution", auth.RequireRoles(auth.RoleAdmin), s.getAutoExecution)
 	authenticated.PUT("/settings/auto-execution", auth.RequireRoles(auth.RoleAdmin), s.putAutoExecution)
+	authenticated.GET("/conversations", s.listConversations)
+	authenticated.POST("/conversations", s.createConversation)
+	authenticated.GET("/conversations/:conversationId", s.getConversation)
+	authenticated.GET("/conversations/:conversationId/messages", s.listConversationMessages)
+	authenticated.POST("/runs", s.startAgentRun)
+	authenticated.GET("/runs/:runId", s.getAgentRun)
+	authenticated.GET("/runs/:runId/events", s.streamAgentRunEvents)
+	authenticated.POST("/runs/:runId/abort", s.abortAgentRun)
 
 	return router
 }

@@ -39,6 +39,8 @@ dev: deps dev-infra
 	@set -eu; \
 	trap 'kill 0' EXIT INT TERM; \
 	set -a; . deploy/.env; set +a; \
+	export MCP_PLATFORM_URL="http://127.0.0.1:8081/mcp"; \
+	export PLATFORM_AGENT_URL="http://127.0.0.1:8090"; \
 	if [ -n "$${PLATFORM_KUBECONFIG_PATH:-}" ] && [ -f "$$PLATFORM_KUBECONFIG_PATH" ]; then \
 		export PLATFORM_BUSINESS_KUBECONFIG="$$PLATFORM_KUBECONFIG_PATH"; \
 	elif [ ! -f "$${PLATFORM_BUSINESS_KUBECONFIG:-}" ]; then \

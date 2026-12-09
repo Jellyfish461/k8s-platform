@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -40,4 +41,22 @@ type Repository interface {
 
 	GetAutoExecution(ctx context.Context) (AutoExecution, error)
 	SaveAutoExecution(ctx context.Context, settings AutoExecution) (AutoExecution, error)
+
+	CreateConversation(ctx context.Context, input ConversationInput) (Conversation, error)
+	ListConversations(ctx context.Context, userID string, page, pageSize int) (ConversationPage, error)
+	GetConversation(ctx context.Context, userID, id string) (Conversation, error)
+	AppendMessage(ctx context.Context, input MessageInput) (Message, error)
+	UpsertToolCard(ctx context.Context, runID string, toolCall ToolCall) (Message, error)
+	ListMessages(ctx context.Context, userID, conversationID string, page, pageSize int) (MessagePage, error)
+	ListConversationHistory(ctx context.Context, conversationID string, limit int) ([]Message, error)
+
+	CreateAgentRun(ctx context.Context, conversationID, userID, mode, prompt string) (AgentRun, error)
+	GetAgentRun(ctx context.Context, userID, id string) (AgentRun, error)
+	GetAgentRunInternal(ctx context.Context, id string) (AgentRun, error)
+	FinishAgentRun(ctx context.Context, id, status, error, abortedReason string) (AgentRun, error)
+	IncrementRunToolCalls(ctx context.Context, id string) error
+	SetRunDiagnosis(ctx context.Context, id, diagnosisID string) error
+	AppendRunEvent(ctx context.Context, runID, eventType string, payload json.RawMessage) (StoredRunEvent, error)
+	ListRunEventsAfter(ctx context.Context, runID string, afterSeq int64) ([]StoredRunEvent, error)
+	ListRunMessages(ctx context.Context, runID string) ([]Message, error)
 }

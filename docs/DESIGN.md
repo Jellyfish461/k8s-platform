@@ -136,6 +136,7 @@ k8s-platform/
 ## 6. Agent 设计（pi agent 运行时，ADR-0005）
 
 - **运行时**：`agent` 服务用 pi SDK `createAgentSession`，`SessionManager.inMemory()`，**内置工具全部关闭**，`cwd` 为空工作区，系统提示由 agent 服务按模板拼出；pi 会话按会话保活（空闲 30 分钟），过期后由 platform 的消息记录重建。
+- **已核实 SDK 行为**：`noTools: "builtin"` 关闭默认读写/bash 工具并保留扩展注册的 MCP 工具；每个会话用隔离临时 cwd/agent dir 和内存 settings。MCP 在扩展工厂内动态 `registerMcpServer` 后再挂载 `createMcpExtension()`；绑定后用 `getActiveToolNames()` 校验只存在 `mcp__platform__*`。`message_update/text_delta`、`message_end`、`tool_execution_start/end`、`agent_settled` 可直接映射为 OpenAPI 运行事件。
 - **内部 API（platform → agent）**：`POST /runs`（mode、会话 id、上下文、会话 token、prompt）、`GET /runs/{id}/events`（SSE）、`POST /runs/{id}/abort`。pi 事件（`text_delta`、工具执行开始 / 结束、`agent_settled`）映射为 SSE；platform 转发给浏览器并持久化。
 - **LLM 供应商**：pi 的 provider 配置，DeepSeek 为自定义 OpenAI 兼容 provider，key 走环境变量。**Embedding 不经 pi**：SiliconFlow `BAAI/bge-m3`（1024 维，OpenAI 兼容），备用 Ollama `bge-m3`。
 - **MCP 接入**：agent 服务用 `createMcpExtension()` + `pi.registerMcpServer("platform", { url, headers: Bearer 会话 token, exposure: "direct" })`；mcp-server 校验会话 token，把发起者记为 `agent:<conversation_id>`；agent 服务不持有长期内部凭据。
