@@ -1,6 +1,6 @@
 # 开发环境事实
 
-更新时间：2026-12-08（Asia/Shanghai）。
+更新时间：2026-12-09（Asia/Shanghai）。
 
 ## 结论
 
@@ -8,6 +8,7 @@
 - Windows 侧通过 `\\wsl.localhost\k8s-dev\home\dev\k8s-platform` 访问同一份文件；`D:\xiangmu-study\k8s-platform` 是迁移前副本，**不再作为开发目录**。
 - 所有命令统一经 `wsl.exe -d k8s-dev --exec bash -lc '<command>'` 执行。不要修改 `warden-dev`；它属于另一个项目且当前停止。
 - 仓库已完成本地 `git init` 与首次提交；`gh` 未登录；GitHub 远程仓库与 CI 尚未创建。
+- Docker Desktop 的 WSL integration 已启用，`k8s-dev` 内可直接使用 `docker` 与 `docker compose`。
 
 ## 工具版本
 
@@ -18,12 +19,12 @@
 | Go | 1.24.6 linux/amd64 |
 | Node.js | 22.20.0 |
 | pnpm | 10.34.6（由 `package.json` 的 `packageManager` 与 Corepack 锁定） |
-| kubectl | v1.31.14，**无 context** |
+| kubectl | v1.36.1，**无 context** |
 | Helm | v3.17.3 |
 | GitHub CLI | 2.45.0（Ubuntu 包），**未登录** |
 | Git | 2.43.0 |
-| Docker CLI | 29.9.3（来自 Docker Desktop 的 Windows CLI） |
-| Docker daemon | **WSL integration 未启用**：`docker info` 报 “docker could not be found in this WSL 2 distro” |
+| Docker CLI | 29.9.3（来自 Docker Desktop） |
+| Docker daemon | 可用；WSL integration 仅对 `k8s-dev` 开启，`docker compose` v5.7.0 |
 
 ## 目录
 
@@ -39,11 +40,30 @@
 wsl.exe -d k8s-dev --exec bash -lc 'cd ~/k8s-platform && bash'
 ```
 
+## 运维机 k8s-ops
+
+- `k8s-dev` 的 `~/.ssh/config` 已配置别名 `k8s-ops`（用户 `admin1`），`ssh k8s-ops` 免密；真实内网地址只记录在本地未跟踪的 `env/README.local.md`，不提交到公开仓库。
+- Docker Engine 29.1.3、Compose v2.40.3 已安装；`admin1` 在 `docker` 组，`docker ps` 不需要 sudo。
+- 项目用户已配置免密 sudo，仅用于本项目 VM 的自动化安装与巡检。
+- Docker Hub 直连在此网络会 IPv6 超时，`/etc/docker/daemon.json` 已配置 registry mirror `https://docker.m.daocloud.io`。
+- 仓库部署副本位于 `~/k8s-platform`，通过 `rsync` 从 `k8s-dev` 同步；`deploy/.env` 只在运维机本地生成，权限 `0600`。
+
+compose 底座（PostgreSQL 16 + Redis 7）：
+
+```sh
+ssh k8s-ops 'cd ~/k8s-platform && docker compose --project-name k8s-platform -f deploy/docker-compose.yml up -d postgres redis'
+ssh k8s-ops 'cd ~/k8s-platform && docker compose --project-name k8s-platform -f deploy/docker-compose.yml ps'
+```
+
+2026-12-09 已验证两个服务 `healthy`，命名卷为 `k8s-platform_platform_pg_data`，PG/Redis 只暴露容器端口，不发布宿主端口。
+
 ## 网络
 
 - `C:\Users\<user>\.wslconfig` 已写入 `networkingMode=mirrored`、`dnsTunneling=true`、`firewall=true`、`autoProxy=true`，以及 `hostAddressLoopback=true`。
-- **配置尚未生效**：当前 `k8s-dev` 仍为 NAT 网络（`eth0` 为 WSL 私有地址），Windows 侧存在对应的 `vEthernet (WSL)` 适配器。验证 mirrored 需要 `wsl --shutdown` 后重新启动所有 distro；这会同时停止 `docker-desktop`，因此安排在无并行任务时执行。
-- 当前 NAT 下 Windows 已实测可通过 `http://127.0.0.1:5173` 访问 WSL 内的 Vite（WSL localhost forwarding）。若该转发失效，可用 `wsl.exe -d k8s-dev --exec bash -lc 'hostname -I'` 取得地址，并以 `pnpm dev --host 0.0.0.0` 启动 Vite；或临时配置 Windows `netsh interface portproxy`。文档与提交中不记录具体内网地址。
+- **已验证 mirrored 生效**：2026-12-09 执行 `wsl --shutdown` 并重启后，`k8s-dev` 的 `eth3` 与 Windows WLAN 处于同一局域网；`hostname -I` 返回该地址。文档与提交中不记录具体内网地址。
+- Windows 侧通过 `http://127.0.0.1:5173` 访问 WSL 内 Vite；若使用 NAT 回退模式且 localhost 转发失效，可用 `wsl.exe -d k8s-dev --exec bash -lc 'hostname -I'` 取得地址，并以 `pnpm dev --host 0.0.0.0` 启动 Vite。
+- mirrored 模式下 WSL 出站正常，但 **LAN → WSL 入站默认被 Windows 防火墙拦截**。ticket 07 验证时已添加仅放行宿主机 LAN 网段 TCP 8080 的入站规则；规则名 `k8s-platform dev webhook 8080`。
+- Docker Desktop 的 `docker run -p 8080:8080` 只在 WSL 命名空间内可见，VM 侧无法直连。需要在 `k8s-dev` 内直接监听（如 `python3 env/monitoring/tools/webhook-echo.py 8080`），不要用 Docker 端口发布验证 LAN 入站。
 
 ## 本地网页开发
 
@@ -55,6 +75,16 @@ wsl.exe -d k8s-dev --exec bash -lc 'cd ~/k8s-platform/web && pnpm dev --host 0.0
 - Vite 默认端口 `5173`；前端默认启用 MSW，所有接口由 OpenAPI mock 提供，不依赖 02–07 的 VM。
 - 关闭 mock 后，`/api` 代理到 `VITE_PLATFORM_URL`（默认 `http://127.0.0.1:8080`）；后端未就绪时页面显示统一错误态。
 - 质量命令：`pnpm typecheck`、`pnpm test`、`pnpm build`、`node ../scripts/openapi-generate.mjs --check`。
+- `make dev` 只用一条命令拉起 PostgreSQL/Redis（15432/16379）、platform（8080）、mcp-server（8081）、agent（8090）与 web（5173）。`dev-infra` 使用 `docker compose up -d --wait`，依赖 healthy 后才启动 Go/Node 进程。
+- 如果 `deploy/.env` 被重新生成，而 Docker Desktop 里仍保留旧的 `k8s-platform_platform_pg_data` 卷，PostgreSQL 密码会与 `.env` 不一致。仅清理本地开发数据：
+
+```sh
+docker compose --project-name k8s-platform -f deploy/docker-compose.dev.yml --env-file deploy/.env down -v
+make dev
+```
+
+- Docker Desktop 直连 Docker Hub 在部分网络下会走 IPv6 超时。可先从 `docker.m.daocloud.io/library/<image>:<tag>` 拉取并 `docker tag` 成 Dockerfile 需要的名字。
+- Go Dockerfile 默认 `GOPROXY=https://proxy.golang.org,direct`（GitHub CI 使用）；`make build` 通过 `GO_DOCKER_PROXY` build-arg 覆盖为 `https://goproxy.cn,direct`，适配本地网络。
 
 ## 隔离与固定值
 
@@ -66,7 +96,5 @@ wsl.exe -d k8s-dev --exec bash -lc 'cd ~/k8s-platform/web && pnpm dev --host 0.0
 
 ## 尚未完成
 
-1. 在 Docker Desktop → Settings → Resources → WSL Integration 中只勾选 `k8s-dev`，不勾选也不修改 `warden-dev`；随后验证 `docker info` 与 `docker compose config`。
-2. 在无并行任务时执行 `wsl --shutdown`，重新启动 `k8s-dev`，验证 mirrored networking 与 Windows `localhost` 直达。
-3. 在 Windows 与 `k8s-dev` 各完成一次 `gh auth login`，创建公开仓库 `k8s-platform`，推送后验证 CI 与 GHCR 镜像。
-4. tickets 02–07 的 VMware VM、K3s、监控栈、中间件、业务 namespace、webhook 入站仍未创建；网页线不依赖这些环境。
+1. 在 Windows 与 `k8s-dev` 各完成一次 `gh auth login`，创建公开仓库 `k8s-platform`，推送后验证 CI 与 GHCR 镜像。
+2. tickets 02–07 已完成：K3s 三节点、监控栈、中间件、业务 namespace、webhook 双路径均已验证；08 仅剩 `gh` 登录、远程仓库、CI 与镜像推送。

@@ -17,3 +17,4 @@
 - claimed by codex-root at 2026-12-08 21:15 +08:00
 - 2026-12-08 22:18 +08:00: done。JWT 登录 / `me` / 登出、RBAC、goose 迁移与 admin seed 已实现；OpenAPI 3.1 覆盖 44 operations（含 SSE 事件），`node scripts/openapi-generate.mjs --check` 通过；`internal/api/server_test.go` 覆盖登录成功/失败、过期 token、三角色权限、审批不变量、`me` / 登出，`go test ./...` 通过；前端登录页、五个页面与聊天侧栏已接入角色可见性。
 - 说明：本机 Docker integration 未开启，未对真实 PostgreSQL 容器执行迁移；迁移与认证行为由 HTTP 缝测试覆盖。
+- 2026-12-08 23:00 +08:00: 09b 已由用户验收通过；前端 mock 线完成，本 ticket 的 OpenAPI 与角色契约保持稳定，无变更。

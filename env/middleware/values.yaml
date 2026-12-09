@@ -1,0 +1,56 @@
+externalHost: __WORKER2_IP__
+
+mysql:
+  image: mysql:8.0
+  storage: 1Gi
+  nodePort: 30306
+  nodeSelector:
+    kubernetes.io/hostname: k8s-worker1
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 640Mi
+
+redis:
+  image: redis:7-alpine
+  nodePort: 30379
+  nodeSelector:
+    kubernetes.io/hostname: k8s-worker1
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      cpu: 100m
+      memory: 128Mi
+
+kafka:
+  image: apache/kafka:3.9.1
+  storage: 1Gi
+  nodePort: 30092
+  clusterId: MkU3OEVBNTcwNTJENDM2Qk
+  nodeSelector:
+    kubernetes.io/hostname: k8s-worker2
+  resources:
+    requests:
+      cpu: 200m
+      memory: 384Mi
+    limits:
+      cpu: 800m
+      memory: 768Mi
+
+nginx:
+  image: nginx:1.27-alpine
+  nodePort: 30080
+  nodeSelector:
+    kubernetes.io/hostname: k8s-worker1
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 64Mi

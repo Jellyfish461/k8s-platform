@@ -1,5 +1,7 @@
 SHELL := /bin/sh
 
+GO_DOCKER_PROXY ?= https://goproxy.cn,direct
+
 COMPOSE := docker compose --project-name k8s-platform
 DEV_COMPOSE := $(COMPOSE) -f deploy/docker-compose.dev.yml --env-file deploy/.env
 PROD_COMPOSE := $(COMPOSE) -f deploy/docker-compose.yml --env-file deploy/.env
@@ -27,7 +29,7 @@ deps: env-init
 	@if [ -d web ]; then cd web && pnpm install; fi
 
 dev-infra: env-init
-	$(DEV_COMPOSE) up -d
+	$(DEV_COMPOSE) up -d --wait
 	$(DEV_COMPOSE) ps
 
 dev: deps dev-infra
@@ -61,8 +63,8 @@ build:
 	go build -trimpath -o bin/mcp-server ./cmd/mcp-server
 	cd agent && pnpm build
 	@if [ -d web ]; then cd web && pnpm build; fi
-	docker build -f deploy/Dockerfile.platform -t k8s-platform/platform:dev .
-	docker build -f deploy/Dockerfile.mcp-server -t k8s-platform/mcp-server:dev .
+	docker build --build-arg GOPROXY=$(GO_DOCKER_PROXY) -f deploy/Dockerfile.platform -t k8s-platform/platform:dev .
+	docker build --build-arg GOPROXY=$(GO_DOCKER_PROXY) -f deploy/Dockerfile.mcp-server -t k8s-platform/mcp-server:dev .
 	docker build -f deploy/Dockerfile.agent -t k8s-platform/agent:dev .
 
 openapi:

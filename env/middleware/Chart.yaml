@@ -1,0 +1,6 @@
+apiVersion: v2
+name: k8s-platform-middleware
+description: Single-node MySQL, Redis, Kafka KRaft and Nginx for the k8s-platform demo cluster
+type: application
+version: 0.1.0
+appVersion: "1.0"

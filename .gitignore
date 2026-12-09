@@ -30,3 +30,8 @@ Thumbs.db
 # Local artifacts
 *.log
 docs/img/*.webm
+
+# Local environment facts: real LAN addresses and endpoints
+env/README.local.md
+env/**/*.local.yaml
+env/**/*.local.yml
