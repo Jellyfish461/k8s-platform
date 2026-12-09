@@ -99,8 +99,39 @@ function page<T>(
 function readUser(request: Request): User | undefined {
   const header = request.headers.get("authorization");
   const token = header?.startsWith("Bearer ") ? header.slice(7) : "";
-  if (!token.startsWith("mock-")) return undefined;
-  return demoUsers.find((user) => user.id === token.slice("mock-".length));
+  if (token.startsWith("mock-")) {
+    return demoUsers.find((user) => user.id === token.slice("mock-".length));
+  }
+  return userFromJWT(token);
+}
+
+function userFromJWT(token: string): User | undefined {
+  const parts = token.split(".");
+  if (parts.length !== 3) return undefined;
+  try {
+    const normalized = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = normalized.padEnd(
+      Math.ceil(normalized.length / 4) * 4,
+      "=",
+    );
+    const bytes = Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
+    const payload = JSON.parse(new TextDecoder().decode(bytes)) as {
+      sub?: string;
+      email?: string;
+      name?: string;
+      role?: User["role"];
+    };
+    if (!payload.sub || !payload.role) return undefined;
+    return {
+      id: payload.sub,
+      email: payload.email ?? "",
+      display_name: payload.name ?? "",
+      role: payload.role,
+      created_at: new Date(0).toISOString(),
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 function unauthorized() {

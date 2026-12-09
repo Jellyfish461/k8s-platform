@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto/subtle"
 	"net/http"
 	"strings"
 
@@ -8,6 +9,7 @@ import (
 )
 
 const identityContextKey = "k8s-platform.identity"
+const internalContextKey = "k8s-platform.internal"
 
 func RequireBearer(signer *Signer) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -52,6 +54,38 @@ func RequireRoles(roles ...Role) gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+func RequireInternalToken(expected string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		provided := c.GetHeader("X-Internal-Token")
+		if header := c.GetHeader("Authorization"); header != "" {
+			parts := strings.SplitN(header, " ", 2)
+			if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+				provided = parts[1]
+			}
+		}
+		if !MatchInternalToken(expected, provided) {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+				"error": gin.H{
+					"code":    "unauthorized",
+					"message": "内部凭据无效",
+				},
+			})
+			return
+		}
+		c.Set(internalContextKey, true)
+		c.Next()
+	}
+}
+
+func MatchInternalToken(expected, provided string) bool {
+	expected = strings.TrimSpace(expected)
+	provided = strings.TrimSpace(provided)
+	if expected == "" || provided == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(expected), []byte(provided)) == 1
 }
 
 func IdentityFrom(c *gin.Context) (Identity, bool) {

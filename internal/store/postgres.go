@@ -19,6 +19,14 @@ type Postgres struct {
 }
 
 func Open(ctx context.Context, dsn string) (*Postgres, error) {
+	return open(ctx, dsn, true)
+}
+
+func OpenWithoutMigrations(ctx context.Context, dsn string) (*Postgres, error) {
+	return open(ctx, dsn, false)
+}
+
+func open(ctx context.Context, dsn string, runMigrations bool) (*Postgres, error) {
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
@@ -34,9 +42,11 @@ func Open(ctx context.Context, dsn string) (*Postgres, error) {
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
 
-	if err := migrate(db); err != nil {
-		_ = db.Close()
-		return nil, err
+	if runMigrations {
+		if err := migrate(db); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 	}
 	return &Postgres{db: db}, nil
 }

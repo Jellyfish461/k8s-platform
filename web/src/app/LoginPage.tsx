@@ -5,10 +5,14 @@ import {
   SafetyCertificateOutlined,
 } from "@ant-design/icons";
 import { Alert, Button, Form, Input } from "antd";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
+import {
+  REAL_SLICE_OPERATIONS,
+  useMockSettings,
+} from "@/api/mock/MockProvider";
 import { useAuth } from "@/auth/AuthProvider";
 import type { Role } from "@/api/types";
 
@@ -51,11 +55,22 @@ const roleLabels: Record<Role, string> = {
 
 export function LoginPage() {
   const { user, login } = useAuth();
+  const { isMocked, setAllMocked, setMocked } = useMockSettings();
   const navigate = useNavigate();
   const location = useLocation();
   const [form] = Form.useForm<LoginValues>();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mockAuth = isMocked("login");
+
+  useEffect(() => {
+    form.setFieldsValue(
+      mockAuth
+        ? { email: "admin@kubesignal.local", password: "demo-pass" }
+        : { email: "", password: "" },
+    );
+    setError(null);
+  }, [form, mockAuth]);
 
   if (user) return <Navigate to="/incidents" replace />;
 
@@ -82,6 +97,16 @@ export function LoginPage() {
   const fill = (email: string) => {
     form.setFieldsValue({ email, password: "demo-pass" });
     setError(null);
+  };
+
+  const switchToMock = () => {
+    setAllMocked(true);
+  };
+
+  const switchToReal = () => {
+    for (const operation of REAL_SLICE_OPERATIONS) {
+      setMocked(operation, false);
+    }
   };
 
   return (
@@ -140,7 +165,7 @@ export function LoginPage() {
             </div>
             <span className="status-pill" data-tone="ok">
               <span className="dot dot--live" />
-              MOCK 就绪
+              {mockAuth ? "MOCK 就绪" : "真实后端"}
             </span>
           </div>
 
@@ -154,11 +179,12 @@ export function LoginPage() {
           ) : null}
 
           <Form<LoginValues>
+            key={mockAuth ? "mock" : "real"}
             form={form}
             layout="vertical"
             initialValues={{
-              email: "admin@kubesignal.local",
-              password: "demo-pass",
+              email: mockAuth ? "admin@kubesignal.local" : "",
+              password: mockAuth ? "demo-pass" : "",
             }}
             onFinish={submit}
             requiredMark={false}
@@ -175,7 +201,9 @@ export function LoginPage() {
                 size="large"
                 prefix={<MailOutlined />}
                 autoComplete="username"
-                placeholder="admin@kubesignal.local"
+                placeholder={
+                  mockAuth ? "admin@kubesignal.local" : "PLATFORM_ADMIN_EMAIL"
+                }
               />
             </Form.Item>
             <Form.Item
@@ -187,7 +215,7 @@ export function LoginPage() {
                 size="large"
                 prefix={<LockOutlined />}
                 autoComplete="current-password"
-                placeholder="demo-pass"
+                placeholder={mockAuth ? "demo-pass" : "PLATFORM_ADMIN_PASSWORD"}
               />
             </Form.Item>
             <Button
@@ -203,34 +231,50 @@ export function LoginPage() {
             </Button>
           </Form>
 
-          <div className="login-divider">
-            <span>演示账号</span>
-          </div>
-          <div className="demo-accounts">
-            {demoAccounts.map((account) => (
-              <button
-                key={account.email}
-                type="button"
-                className="demo-account"
-                onClick={() => fill(account.email)}
-              >
-                <span className="demo-avatar">
-                  {account.name.slice(0, 1)}
-                </span>
-                <span className="demo-account-copy">
-                  <span>
-                    {roleLabels[account.role]}
-                    <em>{account.email}</em>
-                  </span>
-                  <small>{account.note}</small>
-                </span>
-                <ArrowRightOutlined />
-              </button>
-            ))}
-          </div>
-          <p className="login-caption">
-            统一演示密码 <code>demo-pass</code>；凭据仅存在于 mock 层，不会请求真实后端。
-          </p>
+          {mockAuth ? (
+            <>
+              <div className="login-divider">
+                <span>演示账号</span>
+              </div>
+              <div className="demo-accounts">
+                {demoAccounts.map((account) => (
+                  <button
+                    key={account.email}
+                    type="button"
+                    className="demo-account"
+                    onClick={() => fill(account.email)}
+                  >
+                    <span className="demo-avatar">
+                      {account.name.slice(0, 1)}
+                    </span>
+                    <span className="demo-account-copy">
+                      <span>
+                        {roleLabels[account.role]}
+                        <em>{account.email}</em>
+                      </span>
+                      <small>{account.note}</small>
+                    </span>
+                    <ArrowRightOutlined />
+                  </button>
+                ))}
+              </div>
+              <p className="login-caption">
+                统一演示密码 <code>demo-pass</code>；凭据仅存在于 mock 层。
+                <Button type="link" size="small" onClick={switchToReal}>
+                  连接真实后端
+                </Button>
+              </p>
+            </>
+          ) : (
+            <p className="login-caption">
+              账号来自本机 <code>deploy/.env</code> 的{" "}
+              <code>PLATFORM_ADMIN_EMAIL</code> /{" "}
+              <code>PLATFORM_ADMIN_PASSWORD</code>。
+              <Button type="link" size="small" onClick={switchToMock}>
+                使用 Mock 演示账号
+              </Button>
+            </p>
+          )}
         </div>
       </section>
     </div>

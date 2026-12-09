@@ -1494,6 +1494,10 @@ export function IncidentDetailPage() {
             </Tooltip>
           </DetailMeta>
         </div>
+          <div className="detail-group-key">
+            <span className="detail-meta-label">group_key</span>
+            <code>{incident.group_key}</code>
+          </div>
       </header>
 
       {incident.status === "closed" ? (

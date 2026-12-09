@@ -3,45 +3,83 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
-	"github.com/gin-gonic/gin"
+	"k8s-platform/internal/auth"
+	"k8s-platform/internal/mcp"
+	"k8s-platform/internal/store"
 )
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
+	if err := run(); err != nil {
+		slog.Error("mcp-server stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	dsn := env("MCP_DATABASE_URL", env("PLATFORM_DATABASE_URL", ""))
+	if strings.TrimSpace(dsn) == "" {
+		return errors.New("MCP_DATABASE_URL or PLATFORM_DATABASE_URL is required")
+	}
+	internalToken, err := requiredEnv("MCP_INTERNAL_TOKEN")
+	if err != nil {
+		return err
+	}
+	sessionSecret, err := requiredEnv("MCP_SESSION_JWT_SECRET")
+	if err != nil {
+		return err
+	}
+	sessionTTL, err := time.ParseDuration(env("MCP_SESSION_TOKEN_TTL", "30m"))
+	if err != nil {
+		return fmt.Errorf("parse MCP_SESSION_TOKEN_TTL: %w", err)
+	}
+	sessionSigner, err := auth.NewSessionSigner(
+		sessionSecret,
+		env("MCP_SESSION_JWT_ISSUER", env("PLATFORM_JWT_ISSUER", "k8s-platform")),
+		sessionTTL,
+	)
+	if err != nil {
+		return err
+	}
+
+	repository, err := store.OpenWithoutMigrations(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer repository.Close()
+
 	addr := env("MCP_HTTP_ADDR", ":8081")
 	version := env("MCP_VERSION", "dev")
 
-	gin.SetMode(gin.ReleaseMode)
-	router := gin.New()
-	router.Use(gin.Recovery())
-	router.GET("/healthz", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{
-			"status":  "ok",
-			"service": "mcp-server",
-			"version": version,
-		})
+	handler := mcp.NewServer(repository, mcp.Options{
+		Version:       version,
+		InternalToken: internalToken,
+		SessionSigner: sessionSigner,
+		Logger:        slog.Default(),
 	})
 
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           router,
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	serverErrors := make(chan error, 1)
 	go func() {
@@ -53,18 +91,29 @@ func main() {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = server.Shutdown(shutdownCtx)
-	case err := <-serverErrors:
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("mcp-server stopped", "error", err)
-			os.Exit(1)
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("shutdown mcp-server: %w", err)
 		}
+		return nil
+	case err := <-serverErrors:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
 	}
 }
 
 func env(key, fallback string) string {
-	if value := os.Getenv(key); value != "" {
+	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
 		return value
 	}
 	return fallback
+}
+
+func requiredEnv(key string) (string, error) {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return "", fmt.Errorf("%s is required", key)
+	}
+	return value, nil
 }

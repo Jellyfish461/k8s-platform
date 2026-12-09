@@ -12,9 +12,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	"k8s-platform/internal/api"
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/convergence"
+	"k8s-platform/internal/eventmanager"
+	"k8s-platform/internal/kube"
 	"k8s-platform/internal/store"
+	"k8s-platform/internal/targets"
 )
 
 func main() {
@@ -57,6 +63,41 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	internalToken, err := requiredEnv("MCP_INTERNAL_TOKEN")
+	if err != nil {
+		return err
+	}
+	sessionSecret, err := requiredEnv("MCP_SESSION_JWT_SECRET")
+	if err != nil {
+		return err
+	}
+	sessionTTL, err := time.ParseDuration(env("MCP_SESSION_TOKEN_TTL", "30m"))
+	if err != nil {
+		return fmt.Errorf("parse MCP_SESSION_TOKEN_TTL: %w", err)
+	}
+	sessionSigner, err := auth.NewSessionSigner(sessionSecret, env("PLATFORM_JWT_ISSUER", "k8s-platform"), sessionTTL)
+	if err != nil {
+		return err
+	}
+	convergenceConfig, err := convergence.LoadConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
+	redisURL, err := requiredEnv("PLATFORM_REDIS_URL")
+	if err != nil {
+		return err
+	}
+	redisOptions, err := redis.ParseURL(redisURL)
+	if err != nil {
+		return fmt.Errorf("parse PLATFORM_REDIS_URL: %w", err)
+	}
+	redisClient := redis.NewClient(redisOptions)
+	defer redisClient.Close()
+	pingCtx, cancelPing := context.WithTimeout(ctx, 3*time.Second)
+	if err := redisClient.Ping(pingCtx).Err(); err != nil {
+		slog.Warn("redis unavailable; convergence will fall back to PostgreSQL", "error", err)
+	}
+	cancelPing()
 
 	repository, err := store.Open(ctx, dsn)
 	if err != nil {
@@ -71,11 +112,46 @@ func run() error {
 	if _, err := repository.UpsertAdmin(ctx, adminEmail, adminName, passwordHash); err != nil {
 		return err
 	}
+	converger := convergence.NewService(
+		repository,
+		convergence.NewRedisWindowStore(redisClient),
+		convergenceConfig,
+	)
+	go converger.RunSealer(ctx)
+
+	clientFactory := kube.NewClientFactory()
+	targetService := targets.NewService(repository, clientFactory, slog.Default())
+	businessKubeconfig := env("PLATFORM_BUSINESS_KUBECONFIG", "/run/secrets/kubeconfig")
+	if err := targetService.EnsureBusinessTarget(
+		ctx,
+		businessKubeconfig,
+		env("PLATFORM_PROMETHEUS_URL", ""),
+		env("PLATFORM_LOKI_URL", ""),
+	); err != nil {
+		return err
+	}
+	eventLookback, err := time.ParseDuration(env("PLATFORM_EVENT_LOOKBACK", "15m"))
+	if err != nil {
+		return fmt.Errorf("parse PLATFORM_EVENT_LOOKBACK: %w", err)
+	}
+	eventWatcher := kube.NewEventWatcher(
+		clientFactory,
+		kube.NewPodResolver(clientFactory),
+		converger,
+		slog.Default(),
+		kube.WithEventLookback(eventLookback),
+	)
+	eventManager := eventmanager.NewManager(repository, eventWatcher, slog.Default())
+	go eventManager.Run(ctx)
 
 	version := env("PLATFORM_VERSION", "dev")
 	router := api.NewServer(repository, signer, api.Options{
-		Version:     version,
-		CORSOrigins: splitCSV(env("PLATFORM_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")),
+		Version:       version,
+		CORSOrigins:   splitCSV(env("PLATFORM_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")),
+		InternalToken: internalToken,
+		SessionSigner: sessionSigner,
+		Converger:     converger,
+		Targets:       targetService,
 	})
 	server := &http.Server{
 		Addr:              env("PLATFORM_HTTP_ADDR", ":8080"),

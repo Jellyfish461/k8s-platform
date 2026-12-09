@@ -30,6 +30,15 @@ type Operation struct {
 	UpdatedAt  time.Time       `json:"updated_at"`
 }
 
+type OperationInput struct {
+	Tool       string
+	Params     json.RawMessage
+	Target     json.RawMessage
+	Initiator  string
+	IncidentID *string
+	Auto       bool
+}
+
 type OperationFilter struct {
 	Status string
 	Limit  int
@@ -51,4 +60,243 @@ type WhitelistRule struct {
 type AutoExecution struct {
 	Enabled   bool            `json:"enabled"`
 	Whitelist []WhitelistRule `json:"whitelist"`
+}
+
+type Incident struct {
+	ID                    string     `json:"id"`
+	Title                 string     `json:"title"`
+	Status                string     `json:"status"`
+	Severity              string     `json:"severity"`
+	GroupKey              string     `json:"group_key"`
+	Namespace             string     `json:"namespace,omitempty"`
+	Workload              string     `json:"workload,omitempty"`
+	Node                  string     `json:"node,omitempty"`
+	TargetID              string     `json:"target_id,omitempty"`
+	TargetName            string     `json:"target_name,omitempty"`
+	SignalCount           int        `json:"signal_count"`
+	SuppressedSignalCount int        `json:"suppressed_signal_count"`
+	DiagnosisCount        int        `json:"diagnosis_count"`
+	OperationCount        int        `json:"operation_count"`
+	RootCauseTags         []string   `json:"root_cause_tags"`
+	Summary               string     `json:"summary,omitempty"`
+	OpenedAt              time.Time  `json:"opened_at"`
+	DiagnosedAt           *time.Time `json:"diagnosed_at,omitempty"`
+	SealedAt              *time.Time `json:"sealed_at,omitempty"`
+	LastSignalAt          time.Time  `json:"last_signal_at"`
+	ClosedAt              *time.Time `json:"closed_at,omitempty"`
+	Resolution            string     `json:"resolution,omitempty"`
+	LinksToPrevious       []string   `json:"links_to_previous"`
+}
+
+type Signal struct {
+	ID                    string            `json:"id"`
+	IncidentID            string            `json:"incident_id"`
+	Kind                  string            `json:"kind"`
+	Source                string            `json:"source"`
+	Fingerprint           string            `json:"fingerprint"`
+	Name                  string            `json:"name"`
+	Message               string            `json:"message"`
+	Severity              string            `json:"severity"`
+	Status                string            `json:"status"`
+	Count                 int               `json:"count"`
+	Suppressed            bool              `json:"suppressed"`
+	SuppressedBy          *string           `json:"suppressed_by,omitempty"`
+	SuppressionReason     string            `json:"suppression_reason,omitempty"`
+	FingerprintWindowFrom *time.Time        `json:"fingerprint_window_start,omitempty"`
+	Labels                map[string]string `json:"labels"`
+	Annotations           map[string]string `json:"annotations,omitempty"`
+	Namespace             string            `json:"namespace,omitempty"`
+	Workload              string            `json:"workload,omitempty"`
+	Node                  string            `json:"node,omitempty"`
+	Pod                   string            `json:"pod,omitempty"`
+	TargetID              string            `json:"target_id,omitempty"`
+	FirstSeen             time.Time         `json:"first_seen"`
+	LastSeen              time.Time         `json:"last_seen"`
+	ResolvedAt            *time.Time        `json:"resolved_at,omitempty"`
+	CreatedAt             time.Time         `json:"created_at"`
+	RawRef                string            `json:"raw_ref,omitempty"`
+}
+
+type IncidentTimelineEntry struct {
+	ID       string    `json:"id"`
+	Type     string    `json:"type"`
+	At       time.Time `json:"at"`
+	Title    string    `json:"title"`
+	Detail   string    `json:"detail,omitempty"`
+	Severity string    `json:"severity,omitempty"`
+	Actor    string    `json:"actor,omitempty"`
+	RefID    string    `json:"ref_id,omitempty"`
+	Status   string    `json:"status,omitempty"`
+}
+
+type IncidentDetail struct {
+	Incident   Incident                `json:"incident"`
+	Signals    []Signal                `json:"signals"`
+	Diagnoses  []json.RawMessage       `json:"diagnoses"`
+	Timeline   []IncidentTimelineEntry `json:"timeline"`
+	Operations []Operation             `json:"operations"`
+}
+
+type IncidentCounts struct {
+	Total     int `json:"total"`
+	Open      int `json:"open"`
+	Diagnosed int `json:"diagnosed"`
+	Closed    int `json:"closed"`
+	Critical  int `json:"critical"`
+	Warning   int `json:"warning"`
+	Info      int `json:"info"`
+}
+
+type IncidentFilter struct {
+	Page          int
+	PageSize      int
+	From          *time.Time
+	To            *time.Time
+	Statuses      []string
+	Severities    []string
+	Namespaces    []string
+	Workloads     []string
+	Nodes         []string
+	TargetID      string
+	SignalKinds   []string
+	Sources       []string
+	RootCauseTags []string
+	Query         string
+	Sort          string
+}
+
+type IncidentPage struct {
+	Items     []Incident     `json:"items"`
+	Total     int            `json:"total"`
+	Page      int            `json:"page"`
+	PageSize  int            `json:"page_size"`
+	Counts    IncidentCounts `json:"counts"`
+	ServerNow time.Time      `json:"server_now"`
+}
+
+type AlertInput struct {
+	Fingerprint string
+	Kind        string
+	Source      string
+	Count       int
+	Name        string
+	Message     string
+	Summary     string
+	Severity    string
+	Status      string
+	GroupKey    string
+	Namespace   string
+	Workload    string
+	Node        string
+	Pod         string
+	TargetID    string
+	Labels      map[string]string
+	Annotations map[string]string
+	StartsAt    time.Time
+	LastSeen    time.Time
+	EndsAt      time.Time
+	RawRef      string
+}
+
+type AlertIngest struct {
+	Incident *Incident
+	Signal   Signal
+	Resolved bool
+}
+
+type TargetSecretRef struct {
+	Namespace   string   `json:"namespace,omitempty"`
+	Name        string   `json:"name"`
+	Keys        []string `json:"keys"`
+	Description string   `json:"description,omitempty"`
+}
+
+type Target struct {
+	ID             string            `json:"id"`
+	Name           string            `json:"name"`
+	Kind           string            `json:"kind"`
+	Type           string            `json:"type,omitempty"`
+	Address        string            `json:"address,omitempty"`
+	Port           int               `json:"port,omitempty"`
+	SecretRef      *TargetSecretRef  `json:"secret_ref,omitempty"`
+	KubeconfigPath string            `json:"kubeconfig_path,omitempty"`
+	PrometheusURL  string            `json:"prometheus_url,omitempty"`
+	LokiURL        string            `json:"loki_url,omitempty"`
+	Status         string            `json:"status"`
+	LastCheckedAt  *time.Time        `json:"last_checked_at,omitempty"`
+	LastLatencyMS  int               `json:"-"`
+	LastError      string            `json:"last_error,omitempty"`
+	Labels         map[string]string `json:"labels"`
+	CreatedAt      time.Time         `json:"created_at"`
+	UpdatedAt      time.Time         `json:"updated_at"`
+}
+
+type TargetInput struct {
+	Name           string
+	Kind           string
+	Type           string
+	Address        string
+	Port           int
+	SecretRef      *TargetSecretRef
+	KubeconfigPath string
+	PrometheusURL  string
+	LokiURL        string
+	Labels         map[string]string
+}
+
+type TargetFilter struct {
+	Kind     string
+	Type     string
+	Status   string
+	Page     int
+	PageSize int
+}
+
+type TargetPage struct {
+	Items    []Target `json:"items"`
+	Total    int      `json:"total"`
+	Page     int      `json:"page"`
+	PageSize int      `json:"page_size"`
+}
+
+type TargetCheck struct {
+	Key       string  `json:"key"`
+	Label     string  `json:"label"`
+	Status    string  `json:"status"`
+	Value     float64 `json:"value,omitempty"`
+	Unit      string  `json:"unit,omitempty"`
+	Threshold float64 `json:"threshold,omitempty"`
+	Message   string  `json:"message,omitempty"`
+}
+
+type TargetStatus struct {
+	TargetID  string         `json:"target_id"`
+	Status    string         `json:"status"`
+	CheckedAt time.Time      `json:"checked_at"`
+	LatencyMS int            `json:"latency_ms,omitempty"`
+	Summary   string         `json:"summary,omitempty"`
+	Checks    []TargetCheck  `json:"checks"`
+	Details   map[string]any `json:"details,omitempty"`
+}
+
+type TargetConnectionResult struct {
+	TargetID  string    `json:"target_id"`
+	OK        bool      `json:"ok"`
+	Status    string    `json:"status"`
+	CheckedAt time.Time `json:"checked_at"`
+	LatencyMS int       `json:"latency_ms"`
+	Message   string    `json:"message"`
+}
+
+type EventFilter struct {
+	Namespace string
+	Pod       string
+	From      *time.Time
+	To        *time.Time
+	Limit     int
+}
+
+type EventPage struct {
+	Items []Signal `json:"items"`
+	Total int      `json:"total"`
 }

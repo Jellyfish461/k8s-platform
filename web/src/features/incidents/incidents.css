@@ -387,6 +387,19 @@
   overflow: hidden;
 }
 
+.detail-group-key {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 8px;
+  padding: 0 2px;
+}
+
+.detail-group-key code {
+  color: var(--ink-soft);
+  font-size: 11px;
+}
+
 .detail-meta-item {
   min-width: 0;
   padding: 9px 11px 10px;

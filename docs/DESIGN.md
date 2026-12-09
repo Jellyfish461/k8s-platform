@@ -119,7 +119,7 @@ k8s-platform/
 
 ### 5.1 收敛参数（默认，可配置）
 
-去重窗口 **5 分钟**（同 fingerprint 合并，count+1）；成组窗口 **3 分钟**（共享 namespace / workload / node 之一的信号归同一故障）；故障空闲 **10 分钟**封口；严重级别 = 故障内信号最高级（critical > warning > info）。拓扑抑制：Node NotReady 时压掉该节点上 Pod 的告警。
+去重窗口 **5 分钟**（同 fingerprint 合并，count+1）；成组窗口 **3 分钟**（共享 namespace / workload / node 之一的信号归同一故障，按最近信号滑动）；故障空闲 **10 分钟**封口；严重级别 = 故障内信号最高级（默认 critical > warning > info）。三个窗口、级别别名、级别顺序与默认级别分别由 `PLATFORM_CONVERGENCE_DEDUP_WINDOW`、`PLATFORM_CONVERGENCE_GROUP_WINDOW`、`PLATFORM_CONVERGENCE_SEAL_WINDOW`、`PLATFORM_CONVERGENCE_SEVERITY_MAP`、`PLATFORM_CONVERGENCE_SEVERITY_ORDER`、`PLATFORM_CONVERGENCE_DEFAULT_SEVERITY` 配置。拓扑抑制：Node NotReady 时压掉该节点上 Pod 的告警。
 
 ### 5.2 故障生命周期
 
@@ -127,7 +127,7 @@ k8s-platform/
 
 ### 5.3 事件接入范围
 
-只接 `type=Warning` 的 K8s 事件，按 `reason + involvedObject` 去重并同步 count 变化。
+只接 `type=Warning` 的 K8s 事件，按 `reason + involvedObject` 去重并同步 count 变化。informer 首次同步会拿到集群内已有事件，因此只回放 `PLATFORM_EVENT_LOOKBACK`（默认 15 分钟）内仍有更新的 Warning；更早的历史事件不入库，后续再次更新时仍会被采集。
 
 ### 5.4 多维查询
 
@@ -139,6 +139,7 @@ k8s-platform/
 - **内部 API（platform → agent）**：`POST /runs`（mode、会话 id、上下文、会话 token、prompt）、`GET /runs/{id}/events`（SSE）、`POST /runs/{id}/abort`。pi 事件（`text_delta`、工具执行开始 / 结束、`agent_settled`）映射为 SSE；platform 转发给浏览器并持久化。
 - **LLM 供应商**：pi 的 provider 配置，DeepSeek 为自定义 OpenAI 兼容 provider，key 走环境变量。**Embedding 不经 pi**：SiliconFlow `BAAI/bge-m3`（1024 维，OpenAI 兼容），备用 Ollama `bge-m3`。
 - **MCP 接入**：agent 服务用 `createMcpExtension()` + `pi.registerMcpServer("platform", { url, headers: Bearer 会话 token, exposure: "direct" })`；mcp-server 校验会话 token，把发起者记为 `agent:<conversation_id>`；agent 服务不持有长期内部凭据。
+- **MCP 传输与审计**：mcp-server 在 `POST /mcp` 暴露 MCP Streamable HTTP；内部调用用 `MCP_INTERNAL_TOKEN`（发起者 `system`），Agent 调用用 platform 签发的短期会话 token（发起者 `agent:<conversation_id>`）。每次 `tools/call` 先写一条 `executing` 操作，再按结果补成 `succeeded` / `failed`；会话 token 默认 30 分钟过期，签名密钥与 platform 共享。
 - **两种运行模式**：`chat`（自由问答，全部工具，写入照常进审批）；`diagnose`（一键诊断，只给只读工具，产出 JSON 契约写回为 Agent 诊断；处置只是提议，用户点“发起处置”才创建操作）。
 - **工具策略双重实施**：diagnose 模式下 agent 服务把写入工具设为 `hidden`；mcp-server 也根据会话 token 的 `mode` 拒绝写入工具。
 - **一键诊断 prompt 五段**：角色 → 平台规则 → 上下文（信号、规则诊断、时间线、目标 / 命名空间、`kb_refs` 的 SOP 正文截断）→ 工具由 MCP 提供 → 输出契约 `{root_causes[], steps_taken[], remediation[], summary}`；`message_end` 取最终文本解析，失败重试一次，之前的工具调用全部记为 steps_taken。
@@ -167,7 +168,7 @@ SOP + 案例两种知识条目；混合检索（PG 全文 + pgvector）；Agent 
 ## 10. 存储
 
 - **PG（持久）**：用户、目标、信号（30 天）、故障、诊断、操作、审批、巡检定义与报告（90 天）、知识条目、规则、会话 / 消息 / Agent 运行；pgvector。
-- **Redis（易失，单副本）**：fingerprint → 首见 / count（TTL = 去重窗口）；group_key → open incident_id（TTL = 空闲超时）；调度器 leader 锁；MCP 按客户端限流。**Redis 里没有任何不可重建的东西。**
+- **Redis（易失，单副本）**：fingerprint → signal_id / window_start / count（TTL = 去重窗口）；group_key → open incident_id / last_signal_at（TTL = 空闲超时）；调度器 leader 锁；MCP 按客户端限流。count 是 PG 事实的缓存副本，故障事实都在 PG；缓存丢失时从 signal 的 `fingerprint_window_start` 与未封口故障重建。**Redis 里没有任何不可重建的东西。**
 
 ## 11. 凭据
 
@@ -180,7 +181,7 @@ SOP + 案例两种知识条目；混合检索（PG 全文 + pgvector）；Agent 
 - 新建 WSL2 distro `k8s-dev`（Ubuntu 24.04）；装 Go、kubectl、helm、Node 22、pnpm、gh（Docker 走 Docker Desktop integration）；仓库放 WSL2 文件系统 `~/k8s-platform`，VS Code Remote-WSL；Windows 侧 pi 经 `\\wsl.localhost\k8s-dev\...` 读写、`wsl -d k8s-dev -- ...` 执行。
 - `.wslconfig` 开 mirrored networking。
 - `make dev`：本地 compose 起 PG / Redis，`go run` 两个二进制，`agent` 用 `tsx --watch`，vite 热重载；本地 platform 经 kubeconfig **连真实业务集群**（出站全部可达，只有入站 webhook 特殊）。
-- `make fake-alert`：向 localhost 发 Alertmanager 格式假告警。
+- `make fake-alert SCENARIO=single|repeat|related|recurrence`：向 localhost 发 Alertmanager 格式假告警，覆盖去重、成组、封口后复发场景。
 - `make deploy` / `make env`。
 
 ## 13. 开发顺序与演示里程碑

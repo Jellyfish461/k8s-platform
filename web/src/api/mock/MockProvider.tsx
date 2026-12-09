@@ -27,8 +27,25 @@ interface MockContextValue extends MockSettings {
   operations: typeof operations;
 }
 
-const STORAGE_KEY = "kubesignal.mock-settings.v1";
-const defaultSettings: MockSettings = { disabled: [], state: "normal" };
+const STORAGE_KEY = "kubesignal.mock-settings.v2";
+export const REAL_SLICE_OPERATIONS: OperationId[] = [
+  "login",
+  "getCurrentUser",
+  "logout",
+  "listIncidents",
+  "getIncident",
+  "listTargets",
+  "getTarget",
+  "createTarget",
+  "updateTarget",
+  "deleteTarget",
+  "testTargetConnection",
+  "getTargetStatus",
+];
+const defaultSettings: MockSettings = {
+  disabled: REAL_SLICE_OPERATIONS,
+  state: "normal",
+};
 const MockContext = createContext<MockContextValue | null>(null);
 
 function readSettings(): MockSettings {

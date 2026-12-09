@@ -14,9 +14,46 @@ docker compose --project-name k8s-platform -f deploy/docker-compose.dev.yml --en
 
 `deploy/.env` 由脚本在本地生成随机值，`.gitignore` 已覆盖，禁止提交。`.env.example` 与真实变量一一对应。
 
+收敛窗口与级别映射也由 `deploy/.env` 配置：
+
+```sh
+PLATFORM_CONVERGENCE_DEDUP_WINDOW=5m
+PLATFORM_CONVERGENCE_GROUP_WINDOW=3m
+PLATFORM_CONVERGENCE_SEAL_WINDOW=10m
+PLATFORM_CONVERGENCE_SEVERITY_MAP=critical=critical,crit=critical,page=critical,warning=warning,warn=warning,info=info,information=info
+PLATFORM_CONVERGENCE_SEVERITY_ORDER=critical,warning,info
+PLATFORM_CONVERGENCE_DEFAULT_SEVERITY=warning
+```
+
+Redis 只保存可重建的去重 / 成组窗口；信号与故障事实始终以 PostgreSQL 为准。
+
+## 业务集群接入
+
+`platform` 需要一个指向业务集群的 kubeconfig，且 context 固定为
+`k8s-business`。Compose 将该文件只读挂载到
+`/run/secrets/kubeconfig`；宿主路径由 `deploy/.env` 的
+`PLATFORM_KUBECONFIG_PATH` 指定，未设置时 compose 会直接报错，避免静默挂载
+错误路径。
+
+```sh
+PLATFORM_KUBECONFIG_PATH=/home/<ops-user>/.kube/k8s-business.yaml
+PLATFORM_BUSINESS_KUBECONFIG=/run/secrets/kubeconfig
+PLATFORM_PROMETHEUS_URL=
+PLATFORM_LOKI_URL=
+```
+
+`platform` 启动时确保 `tgt-business` 目标存在，并用它建立 client-go
+客户端。事件 informer 只接 `type=Warning`，首次同步按
+`PLATFORM_EVENT_LOOKBACK`（默认 `15m`）过滤更早的历史事件；同一
+`reason + involvedObject` 只保留一条事件信号并同步 `count` / `last_seen`。
+
 ## 完整形态
 
 `docker-compose.yml` 包含 `platform`、`mcp-server`、`agent`、`postgres`、`redis` 五个服务。PostgreSQL 与 Redis 不暴露宿主端口；只有 `platform` 的 `8080` 对外。
+
+`platform` 是数据库 schema 的唯一迁移者；`mcp-server` 使用
+`MCP_DATABASE_URL`（compose 内指向 `postgres:5432`）连接同一个数据库，但
+不执行 goose 迁移，并在 compose 中等待 `platform` healthy 后启动。
 
 ```sh
 docker compose --project-name k8s-platform -f deploy/docker-compose.yml --env-file deploy/.env config

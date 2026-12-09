@@ -1,0 +1,449 @@
+package convergence
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"k8s-platform/internal/store"
+)
+
+type Service struct {
+	repo    store.Repository
+	windows WindowStore
+	cfg     Config
+	now     func() time.Time
+	logger  *slog.Logger
+}
+
+type Option func(*Service)
+
+func WithClock(now func() time.Time) Option {
+	return func(service *Service) {
+		if now != nil {
+			service.now = now
+		}
+	}
+}
+
+func WithLogger(logger *slog.Logger) Option {
+	return func(service *Service) {
+		if logger != nil {
+			service.logger = logger
+		}
+	}
+}
+
+func NewService(repo store.Repository, windows WindowStore, cfg Config, options ...Option) *Service {
+	service := &Service{
+		repo:    repo,
+		windows: windows,
+		cfg:     cfg,
+		now:     func() time.Time { return time.Now().UTC() },
+		logger:  slog.Default(),
+	}
+	for _, option := range options {
+		option(service)
+	}
+	return service
+}
+
+func (s *Service) Config() Config {
+	return s.cfg
+}
+
+func (s *Service) IngestAlert(ctx context.Context, alert store.AlertInput) (store.AlertIngest, error) {
+	now := s.now().UTC()
+	if strings.TrimSpace(alert.Fingerprint) == "" {
+		return store.AlertIngest{}, errors.New("alert fingerprint is required")
+	}
+	if alert.Status == "resolved" {
+		result, err := s.repo.IngestAlert(ctx, alert)
+		if err == nil {
+			s.deleteFingerprintWindow(ctx, alert.Fingerprint)
+		}
+		return result, err
+	}
+
+	if alert.StartsAt.IsZero() {
+		alert.StartsAt = now
+	}
+	alert.Status = "firing"
+	alert.Severity = s.cfg.NormalizeSeverity(alert.Severity)
+	if strings.TrimSpace(alert.GroupKey) == "" {
+		alert.GroupKey = GroupKey(alert.Namespace, alert.Workload, alert.Node, alert.Name)
+	}
+
+	if result, ok, err := s.ingestFromWindow(ctx, alert, now); err != nil {
+		return store.AlertIngest{}, err
+	} else if ok {
+		return result, nil
+	}
+
+	signal, err := s.repo.FindRecentSignal(ctx, alert.Fingerprint, now.Add(-s.cfg.DedupWindow))
+	switch {
+	case err == nil:
+		if result, ok, err := s.recordSignalHit(ctx, alert, signal, now, signalWindowStart(signal, now)); err != nil {
+			return store.AlertIngest{}, err
+		} else if ok {
+			return result, nil
+		}
+	case errors.Is(err, store.ErrNotFound):
+	default:
+		return store.AlertIngest{}, fmt.Errorf("find recent signal: %w", err)
+	}
+
+	if _, err := s.SealIdle(ctx); err != nil {
+		return store.AlertIngest{}, err
+	}
+	incident, err := s.findGroupIncident(ctx, alert, now)
+	switch {
+	case err == nil:
+		result, attachErr := s.attachSignal(ctx, alert, incident, now)
+		if errors.Is(attachErr, store.ErrConflict) {
+			return s.createIncident(ctx, alert, now)
+		}
+		return result, attachErr
+	case errors.Is(err, store.ErrNotFound):
+		return s.createIncident(ctx, alert, now)
+	default:
+		return store.AlertIngest{}, fmt.Errorf("find group incident: %w", err)
+	}
+}
+
+func (s *Service) IngestEvent(ctx context.Context, event store.AlertInput) (store.AlertIngest, error) {
+	now := s.now().UTC()
+	if strings.TrimSpace(event.Fingerprint) == "" {
+		return store.AlertIngest{}, errors.New("event fingerprint is required")
+	}
+	event.Kind = "event"
+	event.Source = "kubernetes"
+	if event.Count < 1 {
+		event.Count = 1
+	}
+	if event.StartsAt.IsZero() {
+		event.StartsAt = now
+	}
+	if event.LastSeen.IsZero() {
+		event.LastSeen = now
+	}
+	if event.LastSeen.Before(event.StartsAt) {
+		event.LastSeen = event.StartsAt
+	}
+	event.Severity = s.cfg.NormalizeSeverity(event.Severity)
+	if strings.TrimSpace(event.GroupKey) == "" {
+		event.GroupKey = GroupKey(event.Namespace, event.Workload, event.Node, event.Name)
+	}
+
+	active, err := s.repo.FindActiveSignal(ctx, event.Fingerprint)
+	if err == nil {
+		detail, detailErr := s.repo.GetIncident(ctx, active.IncidentID)
+		switch {
+		case detailErr == nil && detail.Incident.SealedAt == nil && detail.Incident.ClosedAt == nil:
+			signalSeverity := s.cfg.MaxSeverity(active.Severity, event.Severity)
+			incidentSeverity := s.cfg.MaxSeverity(detail.Incident.Severity, event.Severity)
+			signal, incident, updateErr := s.repo.RecordEventOccurrence(
+				ctx,
+				active.ID,
+				event.Count,
+				event.LastSeen,
+				event.Message,
+				signalSeverity,
+				incidentSeverity,
+			)
+			if updateErr == nil {
+				s.cacheGroupWindow(ctx, incident)
+				return store.AlertIngest{Incident: &incident, Signal: signal}, nil
+			}
+			if !errors.Is(updateErr, store.ErrConflict) && !errors.Is(updateErr, store.ErrNotFound) {
+				return store.AlertIngest{}, fmt.Errorf("update event signal: %w", updateErr)
+			}
+		case detailErr != nil && !errors.Is(detailErr, store.ErrNotFound):
+			return store.AlertIngest{}, fmt.Errorf("get event incident: %w", detailErr)
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return store.AlertIngest{}, fmt.Errorf("find active event signal: %w", err)
+	}
+
+	if _, err := s.SealIdle(ctx); err != nil {
+		return store.AlertIngest{}, err
+	}
+	incident, err := s.findGroupIncident(ctx, event, now)
+	switch {
+	case err == nil:
+		result, attachErr := s.attachSignal(ctx, event, incident, now)
+		if errors.Is(attachErr, store.ErrConflict) {
+			return s.createIncident(ctx, event, now)
+		}
+		return result, attachErr
+	case errors.Is(err, store.ErrNotFound):
+		return s.createIncident(ctx, event, now)
+	default:
+		return store.AlertIngest{}, fmt.Errorf("find event group incident: %w", err)
+	}
+}
+
+func (s *Service) SealIdle(ctx context.Context) (int, error) {
+	now := s.now().UTC()
+	count, err := s.repo.SealIdleIncidents(ctx, now.Add(-s.cfg.SealWindow), s.cfg.SealWindow)
+	if err != nil {
+		return 0, fmt.Errorf("seal idle incidents: %w", err)
+	}
+	return count, nil
+}
+
+func (s *Service) RunSealer(ctx context.Context) {
+	interval := s.cfg.SealWindow / 2
+	switch {
+	case interval > time.Minute:
+		interval = time.Minute
+	case interval < time.Second:
+		interval = time.Second
+	}
+
+	seal := func() {
+		count, err := s.SealIdle(ctx)
+		if err != nil {
+			s.logger.Warn("seal idle incidents failed", "error", err)
+			return
+		}
+		if count > 0 {
+			s.logger.Info("sealed idle incidents", "count", count)
+		}
+	}
+	seal()
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			seal()
+		}
+	}
+}
+
+func (s *Service) ingestFromWindow(ctx context.Context, alert store.AlertInput, now time.Time) (store.AlertIngest, bool, error) {
+	window, ok := s.getFingerprintWindow(ctx, alert.Fingerprint)
+	if !ok {
+		return store.AlertIngest{}, false, nil
+	}
+	if !s.cfg.DedupActive(window.WindowStart, now) || window.SignalID == "" {
+		s.deleteFingerprintWindow(ctx, alert.Fingerprint)
+		return store.AlertIngest{}, false, nil
+	}
+	signal, err := s.repo.GetSignal(ctx, window.SignalID)
+	if errors.Is(err, store.ErrNotFound) {
+		s.deleteFingerprintWindow(ctx, alert.Fingerprint)
+		return store.AlertIngest{}, false, nil
+	}
+	if err != nil {
+		return store.AlertIngest{}, false, fmt.Errorf("get signal from window: %w", err)
+	}
+	if signal.Fingerprint != alert.Fingerprint || signal.Status != "active" {
+		s.deleteFingerprintWindow(ctx, alert.Fingerprint)
+		return store.AlertIngest{}, false, nil
+	}
+	return s.recordSignalHit(ctx, alert, signal, now, window.WindowStart)
+}
+
+func (s *Service) recordSignalHit(
+	ctx context.Context,
+	alert store.AlertInput,
+	signal store.Signal,
+	now time.Time,
+	windowStart time.Time,
+) (store.AlertIngest, bool, error) {
+	if signal.IncidentID == "" || signal.Status != "active" {
+		s.deleteFingerprintWindow(ctx, alert.Fingerprint)
+		return store.AlertIngest{}, false, nil
+	}
+	if windowStart.IsZero() {
+		windowStart = now
+	}
+	if !s.cfg.DedupActive(windowStart, now) {
+		s.deleteFingerprintWindow(ctx, alert.Fingerprint)
+		return store.AlertIngest{}, false, nil
+	}
+
+	incidentDetail, err := s.repo.GetIncident(ctx, signal.IncidentID)
+	if errors.Is(err, store.ErrNotFound) {
+		s.deleteFingerprintWindow(ctx, alert.Fingerprint)
+		return store.AlertIngest{}, false, nil
+	}
+	if err != nil {
+		return store.AlertIngest{}, false, fmt.Errorf("get incident for signal hit: %w", err)
+	}
+	if incidentDetail.Incident.SealedAt != nil || incidentDetail.Incident.ClosedAt != nil {
+		s.deleteFingerprintWindow(ctx, alert.Fingerprint)
+		return store.AlertIngest{}, false, nil
+	}
+
+	signalSeverity := s.cfg.MaxSeverity(signal.Severity, alert.Severity)
+	incidentSeverity := s.cfg.MaxSeverity(incidentDetail.Incident.Severity, alert.Severity)
+	updatedSignal, updatedIncident, err := s.repo.RecordSignalHit(
+		ctx,
+		signal.ID,
+		now,
+		windowStart,
+		signalSeverity,
+		incidentSeverity,
+	)
+	if err != nil {
+		return store.AlertIngest{}, false, fmt.Errorf("record signal hit: %w", err)
+	}
+
+	s.cacheFingerprintWindow(ctx, alert.Fingerprint, FingerprintWindow{
+		SignalID:    updatedSignal.ID,
+		IncidentID:  updatedIncident.ID,
+		WindowStart: windowStart,
+		Count:       updatedSignal.Count,
+	}, now)
+	s.cacheGroupWindow(ctx, updatedIncident)
+	return store.AlertIngest{Incident: &updatedIncident, Signal: updatedSignal}, true, nil
+}
+
+func (s *Service) findGroupIncident(ctx context.Context, alert store.AlertInput, now time.Time) (store.Incident, error) {
+	if window, ok := s.getGroupWindow(ctx, alert.GroupKey); ok && s.cfg.GroupActive(window.LastSignalAt, now) {
+		detail, err := s.repo.GetIncident(ctx, window.IncidentID)
+		if err == nil &&
+			detail.Incident.SealedAt == nil &&
+			detail.Incident.ClosedAt == nil &&
+			s.cfg.GroupActive(detail.Incident.LastSignalAt, now) {
+			return detail.Incident, nil
+		}
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return store.Incident{}, fmt.Errorf("get incident from group window: %w", err)
+		}
+		s.deleteGroupWindow(ctx, alert.GroupKey)
+	}
+
+	incident, err := s.repo.FindGroupIncident(ctx, alert, alert.GroupKey, now.Add(-s.cfg.GroupWindow))
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Incident{}, store.ErrNotFound
+	}
+	if err != nil {
+		return store.Incident{}, err
+	}
+	return incident, nil
+}
+
+func (s *Service) attachSignal(ctx context.Context, alert store.AlertInput, incident store.Incident, now time.Time) (store.AlertIngest, error) {
+	incidentSeverity := s.cfg.MaxSeverity(incident.Severity, alert.Severity)
+	updatedIncident, signal, err := s.repo.AttachSignalToIncident(ctx, alert, incident.ID, now, incidentSeverity)
+	if err != nil {
+		return store.AlertIngest{}, err
+	}
+	s.cacheFingerprintWindow(ctx, alert.Fingerprint, FingerprintWindow{
+		SignalID:    signal.ID,
+		IncidentID:  updatedIncident.ID,
+		WindowStart: now,
+		Count:       1,
+	}, now)
+	s.cacheGroupWindow(ctx, updatedIncident)
+	return store.AlertIngest{Incident: &updatedIncident, Signal: signal}, nil
+}
+
+func (s *Service) createIncident(ctx context.Context, alert store.AlertInput, now time.Time) (store.AlertIngest, error) {
+	links := []string{}
+	previous, err := s.repo.FindPreviousIncident(ctx, alert, alert.GroupKey)
+	switch {
+	case err == nil:
+		links = append(links, previous.ID)
+	case errors.Is(err, store.ErrNotFound):
+	default:
+		return store.AlertIngest{}, fmt.Errorf("find previous incident: %w", err)
+	}
+
+	incident, signal, err := s.repo.CreateIncidentWithSignal(ctx, alert, alert.GroupKey, links, now)
+	if err != nil {
+		return store.AlertIngest{}, fmt.Errorf("create incident with signal: %w", err)
+	}
+	s.cacheFingerprintWindow(ctx, alert.Fingerprint, FingerprintWindow{
+		SignalID:    signal.ID,
+		IncidentID:  incident.ID,
+		WindowStart: now,
+		Count:       1,
+	}, now)
+	s.cacheGroupWindow(ctx, incident)
+	return store.AlertIngest{Incident: &incident, Signal: signal}, nil
+}
+
+func (s *Service) getFingerprintWindow(ctx context.Context, fingerprint string) (FingerprintWindow, bool) {
+	if s.windows == nil {
+		return FingerprintWindow{}, false
+	}
+	window, ok, err := s.windows.GetFingerprint(ctx, fingerprint)
+	if err != nil {
+		s.logger.Warn("read fingerprint window failed", "error", err)
+		return FingerprintWindow{}, false
+	}
+	return window, ok
+}
+
+func (s *Service) cacheFingerprintWindow(ctx context.Context, fingerprint string, window FingerprintWindow, now time.Time) {
+	if s.windows == nil {
+		return
+	}
+	ttl := window.WindowStart.Add(s.cfg.DedupWindow).Sub(now)
+	if err := s.windows.PutFingerprint(ctx, fingerprint, window, ttl); err != nil {
+		s.logger.Warn("cache fingerprint window failed", "error", err)
+	}
+}
+
+func (s *Service) deleteFingerprintWindow(ctx context.Context, fingerprint string) {
+	if s.windows == nil {
+		return
+	}
+	if err := s.windows.DeleteFingerprint(ctx, fingerprint); err != nil {
+		s.logger.Warn("delete fingerprint window failed", "error", err)
+	}
+}
+
+func (s *Service) getGroupWindow(ctx context.Context, groupKey string) (GroupWindow, bool) {
+	if s.windows == nil {
+		return GroupWindow{}, false
+	}
+	window, ok, err := s.windows.GetGroup(ctx, groupKey)
+	if err != nil {
+		s.logger.Warn("read group window failed", "error", err)
+		return GroupWindow{}, false
+	}
+	return window, ok
+}
+
+func (s *Service) cacheGroupWindow(ctx context.Context, incident store.Incident) {
+	if s.windows == nil || incident.GroupKey == "" {
+		return
+	}
+	if err := s.windows.PutGroup(ctx, incident.GroupKey, GroupWindow{
+		IncidentID:   incident.ID,
+		LastSignalAt: incident.LastSignalAt,
+	}, s.cfg.SealWindow); err != nil {
+		s.logger.Warn("cache group window failed", "error", err)
+	}
+}
+
+func (s *Service) deleteGroupWindow(ctx context.Context, groupKey string) {
+	if s.windows == nil {
+		return
+	}
+	if err := s.windows.DeleteGroup(ctx, groupKey); err != nil {
+		s.logger.Warn("delete group window failed", "error", err)
+	}
+}
+
+func signalWindowStart(signal store.Signal, fallback time.Time) time.Time {
+	if signal.FingerprintWindowFrom != nil {
+		return signal.FingerprintWindowFrom.UTC()
+	}
+	if !signal.LastSeen.IsZero() {
+		return signal.LastSeen.UTC()
+	}
+	return fallback
+}

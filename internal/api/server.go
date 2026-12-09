@@ -11,25 +11,32 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/store"
+	"k8s-platform/internal/targets"
 )
 
 type Options struct {
-	Version     string
-	CORSOrigins []string
+	Version       string
+	CORSOrigins   []string
+	InternalToken string
+	SessionSigner *auth.SessionSigner
+	Converger     *convergence.Service
+	Targets       *targets.Service
 }
 
 type server struct {
-	repo   store.Repository
-	signer *auth.Signer
-	opts   Options
+	repo      store.Repository
+	signer    *auth.Signer
+	converger *convergence.Service
+	opts      Options
 }
 
 func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.Engine {
 	if opts.Version == "" {
 		opts.Version = "dev"
 	}
-	s := &server{repo: repo, signer: signer, opts: opts}
+	s := &server{repo: repo, signer: signer, converger: opts.Converger, opts: opts}
 
 	router := gin.New()
 	router.Use(gin.Recovery())
@@ -40,6 +47,11 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 
 	api := router.Group("/api/v1")
 	api.POST("/auth/login", s.login)
+	api.POST("/webhooks/alertmanager", s.alertmanagerWebhook)
+
+	internal := api.Group("/internal")
+	internal.Use(auth.RequireInternalToken(opts.InternalToken))
+	internal.POST("/session-tokens", s.issueSessionToken)
 
 	authenticated := api.Group("")
 	authenticated.Use(auth.RequireBearer(signer))
@@ -47,6 +59,13 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 	authenticated.POST("/auth/logout", s.logout)
 	authenticated.GET("/incidents", s.listIncidents)
 	authenticated.GET("/incidents/:id", s.getIncident)
+	authenticated.GET("/targets", s.listTargets)
+	authenticated.GET("/targets/:targetId", s.getTarget)
+	authenticated.GET("/targets/:targetId/status", s.getTargetStatus)
+	authenticated.POST("/targets/:targetId/test-connection", s.testTargetConnection)
+	authenticated.POST("/targets", auth.RequireRoles(auth.RoleAdmin), s.createTarget)
+	authenticated.PATCH("/targets/:targetId", auth.RequireRoles(auth.RoleAdmin), s.updateTarget)
+	authenticated.DELETE("/targets/:targetId", auth.RequireRoles(auth.RoleAdmin), s.deleteTarget)
 	authenticated.GET("/operations", s.listOperations)
 	authenticated.GET("/approvals", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.listApprovals)
 	authenticated.POST("/operations/:id/approve", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.approveOperation)
@@ -111,33 +130,16 @@ func (s *server) login(c *gin.Context) {
 
 func (s *server) me(c *gin.Context) {
 	identity, _ := auth.IdentityFrom(c)
-	c.JSON(http.StatusOK, gin.H{
-		"user": gin.H{
-			"id":           identity.UserID,
-			"email":        identity.Email,
-			"display_name": identity.Name,
-			"role":         identity.Role,
-		},
-	})
+	user, err := s.repo.FindUserByID(c.Request.Context(), identity.UserID)
+	if err != nil {
+		writeError(c, http.StatusUnauthorized, "unauthorized", "用户不存在或已停用")
+		return
+	}
+	c.JSON(http.StatusOK, userResponse(user))
 }
 
 func (s *server) logout(c *gin.Context) {
 	c.Status(http.StatusNoContent)
-}
-
-func (s *server) listIncidents(c *gin.Context) {
-	page, pageSize := pagination(c)
-	c.JSON(http.StatusOK, gin.H{
-		"items":      []any{},
-		"total":      0,
-		"page":       page,
-		"page_size":  pageSize,
-		"server_now": time.Now().UTC().Format(time.RFC3339),
-	})
-}
-
-func (s *server) getIncident(c *gin.Context) {
-	writeError(c, http.StatusNotFound, "not_found", "故障不存在")
 }
 
 func (s *server) listOperations(c *gin.Context) {
@@ -245,6 +247,7 @@ func userResponse(user store.User) gin.H {
 		"email":        user.Email,
 		"display_name": user.DisplayName,
 		"role":         user.Role,
+		"created_at":   user.CreatedAt,
 	}
 }
 

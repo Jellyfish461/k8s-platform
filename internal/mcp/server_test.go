@@ -1,0 +1,483 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s-platform/internal/auth"
+	"k8s-platform/internal/store"
+)
+
+const testInternalToken = "mcp-internal-test-token"
+
+func TestMCPRequiresToken(t *testing.T) {
+	handler, _, _, _ := newTestMCP(t)
+	request := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`
+
+	missing := performMCP(t, handler, "", request)
+	if missing.Code != http.StatusUnauthorized {
+		t.Fatalf("missing token status = %d, want 401", missing.Code)
+	}
+	wrong := performMCP(t, handler, "wrong-token", request)
+	if wrong.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong token status = %d, want 401", wrong.Code)
+	}
+}
+
+func TestMCPInitializeAndToolsList(t *testing.T) {
+	handler, _, _, _ := newTestMCP(t)
+
+	initialize := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`)
+	if initialize.Code != http.StatusOK {
+		t.Fatalf("initialize status = %d, body = %s", initialize.Code, initialize.Body.String())
+	}
+	if initialize.Header().Get("Mcp-Session-Id") == "" {
+		t.Fatal("initialize response missing Mcp-Session-Id")
+	}
+	response := decodeRPC(t, initialize)
+	var initResult struct {
+		ProtocolVersion string `json:"protocolVersion"`
+		ServerInfo      struct {
+			Name string `json:"name"`
+		} `json:"serverInfo"`
+	}
+	if err := json.Unmarshal(response.Result, &initResult); err != nil {
+		t.Fatalf("decode initialize result: %v", err)
+	}
+	if initResult.ProtocolVersion != "2025-06-18" || initResult.ServerInfo.Name == "" {
+		t.Fatalf("unexpected initialize result: %s", response.Result)
+	}
+
+	list := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	if list.Code != http.StatusOK {
+		t.Fatalf("tools/list status = %d", list.Code)
+	}
+	listResponse := decodeRPC(t, list)
+	var toolsResult struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(listResponse.Result, &toolsResult); err != nil {
+		t.Fatalf("decode tools/list: %v", err)
+	}
+	names := make(map[string]bool)
+	for _, tool := range toolsResult.Tools {
+		names[tool.Name] = true
+	}
+	if !names["list_incidents"] || !names["get_incident"] || !names["get_events"] {
+		t.Fatalf("tools/list missing required tools: %+v", toolsResult.Tools)
+	}
+}
+
+func TestMCPToolCallRecordsOperations(t *testing.T) {
+	handler, repo, sessionSigner, _ := newTestMCP(t)
+
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_incidents","arguments":{"status":["open"]}}}`)
+	if call.Code != http.StatusOK {
+		t.Fatalf("tools/call status = %d, body = %s", call.Code, call.Body.String())
+	}
+	callResponse := decodeRPC(t, call)
+	var result toolResult
+	if err := json.Unmarshal(callResponse.Result, &result); err != nil {
+		t.Fatalf("decode tool result: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected tool error: %+v", result.Content)
+	}
+	if len(result.Content) == 0 || !strings.Contains(result.Content[0]["text"].(string), "inc-test-1") {
+		t.Fatalf("unexpected tool content: %+v", result.Content)
+	}
+	operation := latestOperation(t, repo)
+	if operation.Tool != "list_incidents" || operation.Initiator != "system" || operation.Status != "succeeded" {
+		t.Fatalf("unexpected operation: %+v", operation)
+	}
+	if operation.Result == nil || !strings.Contains(*operation.Result, "返回 1 个故障") {
+		t.Fatalf("unexpected operation result: %+v", operation.Result)
+	}
+
+	token, _, err := sessionSigner.Sign(auth.SessionIdentity{
+		ConversationID: "conv-42",
+		UserID:         "viewer-1",
+		Mode:           auth.SessionModeChat,
+	})
+	if err != nil {
+		t.Fatalf("sign session token: %v", err)
+	}
+	get := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_incident","arguments":{"incident_id":"inc-test-1"}}}`)
+	if get.Code != http.StatusOK {
+		t.Fatalf("get_incident status = %d, body = %s", get.Code, get.Body.String())
+	}
+	getResponse := decodeRPC(t, get)
+	var getResult toolResult
+	if err := json.Unmarshal(getResponse.Result, &getResult); err != nil {
+		t.Fatalf("decode get_incident result: %v", err)
+	}
+	if getResult.IsError {
+		t.Fatalf("unexpected get_incident error: %+v", getResult.Content)
+	}
+	operation = latestOperation(t, repo)
+	if operation.Tool != "get_incident" || operation.Initiator != "agent:conv-42" || operation.Status != "succeeded" {
+		t.Fatalf("unexpected agent operation: %+v", operation)
+	}
+	if operation.IncidentID == nil || *operation.IncidentID != "inc-test-1" {
+		t.Fatalf("operation incident_id = %+v", operation.IncidentID)
+	}
+
+	missing := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_incident","arguments":{"incident_id":"missing"}}}`)
+	if missing.Code != http.StatusOK {
+		t.Fatalf("missing incident status = %d", missing.Code)
+	}
+	missingResponse := decodeRPC(t, missing)
+	var missingResult toolResult
+	if err := json.Unmarshal(missingResponse.Result, &missingResult); err != nil {
+		t.Fatalf("decode missing result: %v", err)
+	}
+	if !missingResult.IsError {
+		t.Fatal("expected tool error for missing incident")
+	}
+	operation = latestOperation(t, repo)
+	if operation.Status != "failed" {
+		t.Fatalf("missing incident operation status = %q, want failed", operation.Status)
+	}
+
+	events := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_events","arguments":{"namespace":"business","pod":"checkout-api-1"}}}`)
+	if events.Code != http.StatusOK {
+		t.Fatalf("get_events status = %d, body = %s", events.Code, events.Body.String())
+	}
+	eventsResponse := decodeRPC(t, events)
+	var eventsResult toolResult
+	if err := json.Unmarshal(eventsResponse.Result, &eventsResult); err != nil {
+		t.Fatalf("decode get_events result: %v", err)
+	}
+	if eventsResult.IsError || len(eventsResult.Content) == 0 ||
+		!strings.Contains(eventsResult.Content[0]["text"].(string), "BackOff") {
+		t.Fatalf("unexpected get_events result: %+v", eventsResult)
+	}
+	operation = latestOperation(t, repo)
+	if operation.Tool != "get_events" || operation.Status != "succeeded" {
+		t.Fatalf("unexpected get_events operation: %+v", operation)
+	}
+}
+
+func TestMCPToolCallReportsAuditCompletionFailure(t *testing.T) {
+	handler, repo, _, _ := newTestMCP(t)
+	repo.failCompletion = true
+
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_incidents","arguments":{}}}`)
+	if call.Code != http.StatusOK {
+		t.Fatalf("tools/call status = %d, body = %s", call.Code, call.Body.String())
+	}
+	var response rpcEnvelope
+	if err := json.Unmarshal(call.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode JSON-RPC response: %v; body = %s", err, call.Body.String())
+	}
+	if response.Error == nil || !strings.Contains(response.Error.Message, "审计结果写入失败") {
+		t.Fatalf("expected audit completion error, got %+v", response)
+	}
+	operation := latestOperation(t, repo)
+	if operation.Status != "executing" {
+		t.Fatalf("operation status = %q, want executing after failed completion", operation.Status)
+	}
+}
+
+func TestMCPRejectsExpiredAndTamperedSessionTokens(t *testing.T) {
+	handler, _, _, _ := newTestMCP(t)
+
+	expiredSigner, err := auth.NewSessionSigner(strings.Repeat("t", 32), "k8s-platform-test", -time.Minute)
+	if err != nil {
+		t.Fatalf("new expired signer: %v", err)
+	}
+	expired, _, err := expiredSigner.Sign(auth.SessionIdentity{
+		ConversationID: "conv-expired",
+		UserID:         "viewer-1",
+		Mode:           auth.SessionModeChat,
+	})
+	if err != nil {
+		t.Fatalf("sign expired token: %v", err)
+	}
+	expiredResponse := performMCP(t, handler, expired, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if expiredResponse.Code != http.StatusUnauthorized {
+		t.Fatalf("expired token status = %d, want 401", expiredResponse.Code)
+	}
+
+	validSigner, err := auth.NewSessionSigner(strings.Repeat("t", 32), "k8s-platform-test", time.Hour)
+	if err != nil {
+		t.Fatalf("new valid signer: %v", err)
+	}
+	valid, _, err := validSigner.Sign(auth.SessionIdentity{
+		ConversationID: "conv-valid",
+		UserID:         "viewer-1",
+		Mode:           auth.SessionModeChat,
+	})
+	if err != nil {
+		t.Fatalf("sign valid token: %v", err)
+	}
+	tamperedResponse := performMCP(t, handler, valid+"x", `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	if tamperedResponse.Code != http.StatusUnauthorized {
+		t.Fatalf("tampered token status = %d, want 401", tamperedResponse.Code)
+	}
+
+	otherSigner, err := auth.NewSessionSigner(strings.Repeat("u", 32), "k8s-platform-test", time.Hour)
+	if err != nil {
+		t.Fatalf("new other signer: %v", err)
+	}
+	foreign, _, err := otherSigner.Sign(auth.SessionIdentity{
+		ConversationID: "conv-foreign",
+		UserID:         "viewer-1",
+		Mode:           auth.SessionModeChat,
+	})
+	if err != nil {
+		t.Fatalf("sign foreign token: %v", err)
+	}
+	foreignResponse := performMCP(t, handler, foreign, `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`)
+	if foreignResponse.Code != http.StatusUnauthorized {
+		t.Fatalf("foreign token status = %d, want 401", foreignResponse.Code)
+	}
+}
+
+func newTestMCP(t *testing.T) (http.Handler, *fakeMCPRepository, *auth.SessionSigner, string) {
+	t.Helper()
+	repo := &fakeMCPRepository{
+		incidents: []store.Incident{{
+			ID:              "inc-test-1",
+			Title:           "checkout-api 持续 CrashLoopBackOff",
+			Status:          "open",
+			Severity:        "critical",
+			GroupKey:        "business/checkout-api",
+			Namespace:       "business",
+			Workload:        "checkout-api",
+			SignalCount:     1,
+			RootCauseTags:   []string{},
+			LinksToPrevious: []string{},
+			OpenedAt:        time.Now().UTC().Add(-time.Minute),
+			LastSignalAt:    time.Now().UTC(),
+		}},
+		signals: map[string][]store.Signal{"inc-test-1": {{
+			ID:          "sig-test-1",
+			IncidentID:  "inc-test-1",
+			Kind:        "alert",
+			Source:      "alertmanager",
+			Fingerprint: "fp-test",
+			Name:        "KubePodCrashLooping",
+			Message:     "Pod 在 10 分钟内重启 12 次",
+			Severity:    "critical",
+			Status:      "active",
+			Count:       1,
+			Labels:      map[string]string{"alertname": "KubePodCrashLooping"},
+			FirstSeen:   time.Now().UTC().Add(-time.Minute),
+			LastSeen:    time.Now().UTC(),
+			CreatedAt:   time.Now().UTC().Add(-time.Minute),
+		}}},
+		events: []store.Signal{{
+			ID:          "sig-event-1",
+			IncidentID:  "inc-test-1",
+			Kind:        "event",
+			Source:      "kubernetes",
+			Fingerprint: "event-fp-test",
+			Name:        "BackOff",
+			Message:     "Back-off restarting failed container",
+			Severity:    "warning",
+			Status:      "active",
+			Count:       2,
+			Namespace:   "business",
+			Pod:         "checkout-api-1",
+			FirstSeen:   time.Now().UTC().Add(-time.Minute),
+			LastSeen:    time.Now().UTC(),
+			CreatedAt:   time.Now().UTC().Add(-time.Minute),
+		}},
+		operations: map[string]store.Operation{},
+	}
+	sessionSigner, err := auth.NewSessionSigner(strings.Repeat("t", 32), "k8s-platform-test", time.Hour)
+	if err != nil {
+		t.Fatalf("new session signer: %v", err)
+	}
+	handler := NewServer(repo, Options{
+		Version:       "test",
+		InternalToken: testInternalToken,
+		SessionSigner: sessionSigner,
+	})
+	return handler, repo, sessionSigner, testInternalToken
+}
+
+type fakeMCPRepository struct {
+	incidents      []store.Incident
+	signals        map[string][]store.Signal
+	events         []store.Signal
+	operations     map[string]store.Operation
+	operationSeq   int
+	failCompletion bool
+}
+
+func (f *fakeMCPRepository) ListIncidents(_ context.Context, filter store.IncidentFilter) (store.IncidentPage, error) {
+	items := make([]store.Incident, 0, len(f.incidents))
+	for _, incident := range f.incidents {
+		if len(filter.Statuses) > 0 && !containsString(filter.Statuses, incident.Status) {
+			continue
+		}
+		if len(filter.Severities) > 0 && !containsString(filter.Severities, incident.Severity) {
+			continue
+		}
+		if len(filter.Namespaces) > 0 && !containsString(filter.Namespaces, incident.Namespace) {
+			continue
+		}
+		items = append(items, incident)
+	}
+	page := filter.Page
+	if page < 1 {
+		page = 1
+	}
+	pageSize := filter.PageSize
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	return store.IncidentPage{
+		Items:     items,
+		Total:     len(items),
+		Page:      page,
+		PageSize:  pageSize,
+		ServerNow: time.Now().UTC(),
+	}, nil
+}
+
+func (f *fakeMCPRepository) GetIncident(_ context.Context, id string) (store.IncidentDetail, error) {
+	for _, incident := range f.incidents {
+		if incident.ID == id {
+			return store.IncidentDetail{
+				Incident:   incident,
+				Signals:    f.signals[id],
+				Diagnoses:  []json.RawMessage{},
+				Timeline:   []store.IncidentTimelineEntry{},
+				Operations: []store.Operation{},
+			}, nil
+		}
+	}
+	return store.IncidentDetail{}, store.ErrNotFound
+}
+
+func (f *fakeMCPRepository) ListEvents(_ context.Context, filter store.EventFilter) (store.EventPage, error) {
+	items := make([]store.Signal, 0)
+	for _, event := range f.events {
+		if filter.Namespace != "" && event.Namespace != filter.Namespace {
+			continue
+		}
+		if filter.Pod != "" && event.Pod != filter.Pod {
+			continue
+		}
+		if filter.From != nil && event.LastSeen.Before(*filter.From) {
+			continue
+		}
+		if filter.To != nil && event.LastSeen.After(*filter.To) {
+			continue
+		}
+		items = append(items, event)
+	}
+	limit := filter.Limit
+	if limit < 1 || limit > 500 {
+		limit = 100
+	}
+	total := len(items)
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	return store.EventPage{Items: items, Total: total}, nil
+}
+
+func (f *fakeMCPRepository) CreateOperation(_ context.Context, input store.OperationInput) (store.Operation, error) {
+	f.operationSeq++
+	now := time.Now().UTC()
+	operation := store.Operation{
+		ID:         fmt.Sprintf("op-test-%d", f.operationSeq),
+		Tool:       input.Tool,
+		Params:     input.Params,
+		Target:     input.Target,
+		Initiator:  input.Initiator,
+		IncidentID: input.IncidentID,
+		Status:     "executing",
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	f.operations[operation.ID] = operation
+	return operation, nil
+}
+
+func (f *fakeMCPRepository) CompleteOperation(_ context.Context, id, status, result string) (store.Operation, error) {
+	if f.failCompletion {
+		return store.Operation{}, fmt.Errorf("audit store unavailable")
+	}
+	operation, ok := f.operations[id]
+	if !ok {
+		return store.Operation{}, store.ErrNotFound
+	}
+	operation.Status = status
+	operation.Result = &result
+	operation.UpdatedAt = time.Now().UTC()
+	f.operations[id] = operation
+	return operation, nil
+}
+
+func latestOperation(t *testing.T, repo *fakeMCPRepository) store.Operation {
+	t.Helper()
+	if repo.operationSeq == 0 {
+		t.Fatal("no operation recorded")
+	}
+	operation, ok := repo.operations[fmt.Sprintf("op-test-%d", repo.operationSeq)]
+	if !ok {
+		t.Fatalf("latest operation op-test-%d not found", repo.operationSeq)
+	}
+	return operation
+}
+
+func performMCP(t *testing.T, handler http.Handler, token, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(body))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+type rpcEnvelope struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  json.RawMessage `json:"result"`
+	Error   *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func decodeRPC(t *testing.T, response *httptest.ResponseRecorder) rpcEnvelope {
+	t.Helper()
+	var envelope rpcEnvelope
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode JSON-RPC response: %v; body = %s", err, response.Body.String())
+	}
+	if envelope.JSONRPC != "2.0" {
+		t.Fatalf("unexpected JSON-RPC version: %+v", envelope)
+	}
+	if envelope.Error != nil {
+		t.Fatalf("JSON-RPC error: %+v", envelope.Error)
+	}
+	return envelope
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}

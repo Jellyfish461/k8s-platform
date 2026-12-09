@@ -8,12 +8,14 @@ PROD_COMPOSE := $(COMPOSE) -f deploy/docker-compose.yml --env-file deploy/.env
 
 .PHONY: help env-init deps dev dev-infra fake-alert lint test build openapi deploy env
 
+SCENARIO ?= single
+
 help:
 	@printf '%s\n' \
 	  'make env-init   create deploy/.env with random local credentials' \
 	  'make deps       install agent and web dependencies' \
 	  'make dev        start PG/Redis and run platform, mcp-server, agent, web' \
-	  'make fake-alert send an Alertmanager-shaped sample payload' \
+          'make fake-alert [SCENARIO=single|repeat|related|recurrence] send scripted Alertmanager payloads' \
 	  'make lint       run Go, agent and web checks' \
 	  'make test       run Go and web tests plus agent typecheck' \
 	  'make build      build all deployable units' \
@@ -35,16 +37,15 @@ dev-infra: env-init
 dev: deps dev-infra
 	@set -eu; \
 	trap 'kill 0' EXIT INT TERM; \
-	(set -a; . deploy/.env; set +a; go run ./cmd/platform) & \
+	set -a; . deploy/.env; set +a; \
+	go run ./cmd/platform & \
 	go run ./cmd/mcp-server & \
 	(cd agent && pnpm dev) & \
 	(if [ -d web ]; then cd web && pnpm dev; else sleep infinity; fi) & \
 	wait
 
 fake-alert:
-	curl -fsS -X POST http://127.0.0.1:8080/api/v1/webhooks/alertmanager \
-	  -H 'Content-Type: application/json' \
-	  --data @deploy/fake-alert.json || echo 'webhook endpoint is introduced by ticket 10'
+	sh scripts/fake-alert.sh $(SCENARIO)
 
 lint:
 	@test -z "$$(gofmt -l cmd internal migrations)" || (gofmt -l cmd internal migrations; exit 1)

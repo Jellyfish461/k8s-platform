@@ -37,7 +37,13 @@ services:
       - .env
     environment:
       PLATFORM_DATABASE_URL: postgres://${PLATFORM_PG_USER}:${PLATFORM_PG_PASSWORD}@postgres:5432/${PLATFORM_PG_DATABASE}?sslmode=disable
+      PLATFORM_REDIS_URL: redis://:${PLATFORM_REDIS_PASSWORD}@redis:6379/0
       PLATFORM_HTTP_ADDR: :8080
+      PLATFORM_BUSINESS_KUBECONFIG: /run/secrets/kubeconfig
+      PLATFORM_PROMETHEUS_URL: ${PLATFORM_PROMETHEUS_URL:-}
+      PLATFORM_LOKI_URL: ${PLATFORM_LOKI_URL:-}
+    volumes:
+        - ${PLATFORM_KUBECONFIG_PATH:?set PLATFORM_KUBECONFIG_PATH in deploy/.env}:/run/secrets/kubeconfig:ro
     ports:
       - "8080:8080"
     depends_on:
@@ -61,6 +67,7 @@ services:
       - .env
     environment:
       MCP_HTTP_ADDR: :8081
+      MCP_DATABASE_URL: postgres://${PLATFORM_PG_USER}:${PLATFORM_PG_PASSWORD}@postgres:5432/${PLATFORM_PG_DATABASE}?sslmode=disable
     depends_on:
       platform:
         condition: service_healthy
