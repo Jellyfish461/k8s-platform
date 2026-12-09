@@ -30,7 +30,6 @@ var (
 	ErrNotFound        = store.ErrNotFound
 	ErrInvalidQuery    = errors.New("invalid query")
 	ErrUnavailable     = errors.New("observability service unavailable")
-	errNoObservability = errors.New("目标未配置可观测地址")
 )
 
 type QueryError struct {
