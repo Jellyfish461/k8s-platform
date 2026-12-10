@@ -294,7 +294,7 @@ func (e *KubernetesOperationExecutor) exec(
 }
 
 func revisionOf(replicaSet appsv1.ReplicaSet) int64 {
-	value, _ := replicaSet.Annotations["deployment.kubernetes.io/revision"]
+	value := replicaSet.Annotations["deployment.kubernetes.io/revision"]
 	var revision int64
 	_, _ = fmt.Sscanf(value, "%d", &revision)
 	return revision
