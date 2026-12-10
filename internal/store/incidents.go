@@ -970,11 +970,9 @@ func scanSignal(row rowScanner) (Signal, error) {
 }
 
 func (p *Postgres) listIncidentOperations(ctx context.Context, incidentID string) ([]Operation, error) {
-	rows, err := p.db.QueryContext(ctx, `
-		SELECT id, tool, params, target, initiator, incident_id, status, result, auto, created_at, updated_at
-		FROM operations
-		WHERE incident_id = $1
-		ORDER BY created_at ASC
+	rows, err := p.db.QueryContext(ctx, operationSelect+`
+		WHERE o.incident_id = $1
+		ORDER BY o.created_at ASC, o.id ASC
 	`, incidentID)
 	if err != nil {
 		return nil, fmt.Errorf("list incident operations: %w", err)

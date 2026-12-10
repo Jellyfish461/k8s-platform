@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 
 	"k8s-platform/internal/operations"
 )
@@ -74,5 +75,65 @@ func TestOperationLifecycleAgainstPostgres(t *testing.T) {
 	}
 	if filtered.Total != 1 || len(filtered.Items) != 1 || filtered.Items[0].ID != created.ID {
 		t.Fatalf("filtered operations = %+v", filtered)
+	}
+}
+
+func TestIncidentDetailScansExpandedOperations(t *testing.T) {
+	dsn := os.Getenv("K8S_PLATFORM_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("K8S_PLATFORM_TEST_DATABASE_URL is not configured")
+	}
+	ctx := context.Background()
+	repository, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open postgres: %v", err)
+	}
+	defer func() { _ = repository.Close() }()
+
+	fingerprint := "incident-operation-scan-smoke"
+	ingested, err := repository.IngestAlert(ctx, AlertInput{
+		Fingerprint: fingerprint,
+		Name:        "TestPodCrashLoop",
+		Summary:     "测试故障",
+		Severity:    "critical",
+		Status:      "firing",
+		Labels:      map[string]string{"namespace": "business", "workload": "api"},
+		StartsAt:    time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("ingest incident: %v", err)
+	}
+	if ingested.Incident == nil {
+		t.Fatal("incident missing")
+	}
+	incidentID := ingested.Incident.ID
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_, _ = repository.db.ExecContext(ctx, `DELETE FROM operations WHERE incident_id = $1`, incidentID)
+		_, _ = repository.db.ExecContext(ctx, `DELETE FROM signals WHERE fingerprint = $1`, fingerprint)
+		_, _ = repository.db.ExecContext(ctx, `DELETE FROM incidents WHERE id = $1`, incidentID)
+	})
+
+	created, err := repository.CreateOperation(ctx, OperationInput{
+		Tool:            "restart_workload",
+		Params:          []byte(`{"namespace":"business","workload":"api"}`),
+		Initiator:       "incident-operation-scan-smoke",
+		IncidentID:      &incidentID,
+		Status:          operations.StatusPendingApproval,
+		Risk:            operations.RiskHigh,
+		GuardrailStatus: operations.GuardrailPassed,
+		TargetID:        "tgt-smoke",
+		TargetName:      "smoke",
+	})
+	if err != nil {
+		t.Fatalf("create incident operation: %v", err)
+	}
+
+	detail, err := repository.GetIncident(ctx, incidentID)
+	if err != nil {
+		t.Fatalf("get incident with operation: %v", err)
+	}
+	if detail.Incident.OperationCount != 1 || len(detail.Operations) != 1 || detail.Operations[0].ID != created.ID {
+		t.Fatalf("incident operations = count:%d %+v", detail.Incident.OperationCount, detail.Operations)
 	}
 }
