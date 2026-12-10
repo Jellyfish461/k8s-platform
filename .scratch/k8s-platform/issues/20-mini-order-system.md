@@ -4,7 +4,7 @@
 
 **Blocked by:** 04, 05
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 - [ ] `make env` 后 `business` 命名空间内 web-api、order-worker、load-gen Running；经 Nginx 创建的订单最终出现在 MySQL，缓存命中与延迟指标可在 Prometheus 查到
 - [ ] load-gen 持续产生流量；Grafana 能看到 QPS、延迟、消费延迟、缓存命中率
@@ -14,3 +14,6 @@
 ## Comments
 
 - 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。
+- 2026-12-09 22:29 +08:00: claimed by /root/ticket20_impl at 2026-12-09 22:29 +08:00
+- 2026-12-09 22:29 +08:00: 实现独立 Go module 的 web-api、order-worker、load-gen 和幂等初始化程序；补齐业务 Helm 资源、Nginx、Secret 引用、PrometheusRule、README 与现场验收步骤。模块 fake-backed 测试、gofmt/vet/build 与 Helm lint/template 已通过；真实集群 `make env`、镜像发布/导入、缩容告警与平台 webhook 验收未执行，保持 ready-for-human。
+- 2026-12-10 09:20 +08:00: 复核通过模块 `gofmt` / `go vet` / `go test -race` / `go build`、`helm lint --strict`、`helm template`、仓库 `make lint` / `make test` 和 Go/Agent/Web 编译构建；CI `images` 补齐等待 `order-system`。当前 WSL Docker daemon 未连接，本地镜像构建未能复验；真实集群部署、流量/告警与平台 webhook 验收仍待用户授权执行 `make env` 后现场确认。

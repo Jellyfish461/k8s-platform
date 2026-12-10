@@ -1,0 +1,51 @@
+{{- if and .Values.orderSystem.enabled .Values.orderSystem.alerts }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: order-system
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: order-system
+    app.kubernetes.io/part-of: k8s-platform
+    release: monitoring
+spec:
+  groups:
+    - name: order-system
+      rules:
+        - alert: OrderConsumerLagHigh
+          expr: >-
+            order_worker_consumer_lag_seconds > {{ .Values.orderSystem.alerts.lagSeconds }}
+            or absent(order_worker_consumer_lag_seconds{namespace="business"})
+          for: 1m
+          labels:
+            severity: warning
+            namespace: business
+            component: order-worker
+          annotations:
+            summary: Order consumer delay is high or worker metrics are absent
+            description: order-worker is behind by more than the configured threshold or is not reporting.
+        - alert: OrderCacheHitRatioLow
+          expr: >-
+            sum(rate(order_api_cache_hits_total[5m]))
+            / clamp_min(sum(rate(order_api_cache_lookups_total[5m])), 0.000001)
+            < {{ .Values.orderSystem.alerts.cacheHitRatioMinimum }}
+          for: 5m
+          labels:
+            severity: warning
+            namespace: business
+            component: order-web-api
+          annotations:
+            summary: Order product cache hit ratio is below threshold
+            description: Redis caching is less effective than expected over the last five minutes.
+        - alert: OrderDatabaseErrorRateHigh
+          expr: >-
+            sum(rate(order_db_errors_total[5m])) > {{ .Values.orderSystem.alerts.dbErrorsPerSecond }}
+          for: 2m
+          labels:
+            severity: critical
+            namespace: business
+            component: order-system
+          annotations:
+            summary: Order MySQL error rate is above threshold
+            description: web-api or order-worker is reporting repeated MySQL failures.
+{{- end }}

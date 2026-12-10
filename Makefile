@@ -58,24 +58,32 @@ fake-alert:
 lint:
 	@test -z "$$(gofmt -l cmd internal migrations)" || (gofmt -l cmd internal migrations; exit 1)
 	go vet ./...
+	cd demo/order-system && gofmt -l cmd internal && go vet ./...
 	cd agent && pnpm typecheck
 	@if [ -d web ]; then cd web && pnpm lint; fi
 
 test:
 	go test ./...
+	cd demo/order-system && go test ./...
 	cd agent && pnpm typecheck
 	cd agent && pnpm test:runtime
 	@if [ -d web ]; then cd web && pnpm test; fi
 
 build:
 	mkdir -p bin
+	mkdir -p bin/demo
 	go build -trimpath -o bin/platform ./cmd/platform
 	go build -trimpath -o bin/mcp-server ./cmd/mcp-server
+	cd demo/order-system && go build -o ../../bin/demo/order-web-api ./cmd/web-api
+	cd demo/order-system && go build -o ../../bin/demo/order-worker ./cmd/order-worker
+	cd demo/order-system && go build -o ../../bin/demo/order-loadgen ./cmd/loadgen
+	cd demo/order-system && go build -o ../../bin/demo/order-init ./cmd/init
 	cd agent && pnpm build
 	@if [ -d web ]; then cd web && pnpm build; fi
 	docker build --build-arg GOPROXY=$(GO_DOCKER_PROXY) -f deploy/Dockerfile.platform -t k8s-platform/platform:dev .
 	docker build --build-arg GOPROXY=$(GO_DOCKER_PROXY) -f deploy/Dockerfile.mcp-server -t k8s-platform/mcp-server:dev .
 	docker build -f deploy/Dockerfile.agent -t k8s-platform/agent:dev .
+	docker build -f demo/order-system/Dockerfile -t k8s-platform/order-system:dev demo/order-system
 
 openapi:
 	cd web && pnpm openapi
@@ -89,4 +97,7 @@ deploy:
 	ssh "$(OPS_HOST)" "cd '$(OPS_DIR)' && $(PROD_COMPOSE) pull && $(PROD_COMPOSE) up -d --remove-orphans"
 
 env:
-	@if [ -d env ]; then kubectl apply -k env; else echo 'env/ is not present yet; nothing to apply'; fi
+	helm upgrade --install business env/business \
+		--namespace business \
+		--create-namespace \
+		--wait --timeout 15m

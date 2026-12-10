@@ -101,3 +101,21 @@ wsl.exe -d k8s-dev --exec bash -lc 'cd ~/k8s-platform/web && pnpm dev --host 0.0
 4. 确认 Agent 诊断的处置只显示提议；ticket 24 未上线前「发起处置」按 UI 策略禁用或不可见。
 5. 用假 LLM 环境分别注入一次非法 JSON 和两次非法 JSON：第一次应自动重试并写回；第二次应显示明确“诊断失败”提示，且故障不产生空白 Agent 诊断。
 6. 检查 `tools/list` 在 diagnose 会话中不含写入工具；直接调用写入工具返回失败，并且 MCP 操作审计中留下一条 `failed` 记录。
+
+## Ticket 20 现场验收（待用户授权部署）
+
+迷你订单系统代码已在 `k8s-dev` 通过模块单元测试、编译和 Helm 模板渲染检查；未执行 `make env`，
+未修改业务集群。用户授权部署后按以下步骤验收：
+
+1. 发布 `ghcr.io/jellyfish461/k8s-platform-order-system:dev`，或在 `k8s-worker1` 导入同名本地镜像。
+2. 执行 `make env` 并等待 Helm 完成；确认 `business` 中 web-api、order-worker、load-gen、Nginx
+   Running，初始化 Job Completed，`order-system` PrometheusRule 已创建。
+3. 经 Nginx NodePort `30081` 调用 `POST /api/orders`，再调用 `GET /api/orders/<id>`；用临时容器查询
+   `platform.orders`，确认事件最终变为 `COMPLETED`。检查密码只引用 Secret，不在输出中展开。
+4. 在 Prometheus 验证 `rate(loadgen_requests_total[5m])`、`histogram_quantile(0.95, sum by (le) (rate(order_api_request_duration_seconds_bucket[5m])))`、
+   `order_worker_consumer_lag_seconds` 和缓存命中率曲线；在 Grafana 创建或打开对应面板。
+5. 执行 `kubectl scale deployment/order-worker -n business --replicas=0`；等待
+   `OrderConsumerLagHigh` 在 Alertmanager firing，并确认 Alertmanager webhook 已推送。ticket 10
+   已部署时，确认平台故障列表出现对应信号/故障。
+6. 恢复 `order-worker --replicas=1`，确认告警 resolved、订单继续入库；再执行一次 `make env` 验证
+   Helm 可重复部署且中间件 Secret 未被业务 chart 改写。

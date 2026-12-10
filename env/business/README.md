@@ -19,6 +19,29 @@ kubectl port-forward -n business svc/podinfo 9898:9898
 curl -fsS http://127.0.0.1:9898/healthz
 ```
 
+## 迷你订单系统
+
+`business` chart 还包含 `demo/order-system` 的 web-api、order-worker、load-gen、初始化
+Job、Nginx 与 PrometheusRule。默认镜像为
+`ghcr.io/jellyfish461/k8s-platform-order-system:dev`。构建并发布镜像：
+
+```sh
+docker build -t ghcr.io/jellyfish461/k8s-platform-order-system:dev demo/order-system
+docker push ghcr.io/jellyfish461/k8s-platform-order-system:dev
+```
+
+如果只能本地导入镜像，保持 tag 为 `dev` 并把镜像导入 `k8s-worker1` 后再用 Helm 部署。
+中间件连接只使用集群内服务名；MySQL/Redis 密码只引用 `middleware` 命名空间的
+`middleware-credentials` Secret 及 README 中已记录的键名，清单中不含凭据。
+
+重复部署：
+
+```sh
+helm upgrade --install business env/business -n business --wait --timeout 15m
+```
+
+接口和验收步骤见 `demo/order-system/README.md` 与 `docs/DEMO.md`。
+
 ## 制造 CrashLoop 故障
 
 ```sh

@@ -1,0 +1,418 @@
+{{- if .Values.orderSystem.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: order-system-init
+  labels:
+    app.kubernetes.io/name: order-system-init
+    app.kubernetes.io/component: init
+    app.kubernetes.io/part-of: k8s-platform
+spec:
+  backoffLimit: {{ .Values.orderSystem.initJob.backoffLimit }}
+  ttlSecondsAfterFinished: {{ .Values.orderSystem.initJob.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: order-system-init
+        app.kubernetes.io/component: init
+        app.kubernetes.io/part-of: k8s-platform
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: init
+          image: {{ .Values.orderSystem.image.repository }}:{{ .Values.orderSystem.image.tag }}
+          imagePullPolicy: {{ .Values.orderSystem.image.pullPolicy }}
+          command: ["/usr/local/bin/order-init"]
+          env:
+            - name: ORDER_MYSQL_USER
+              value: {{ .Values.orderSystem.middleware.mysqlUser | quote }}
+            - name: ORDER_MYSQL_DATABASE
+              value: {{ .Values.orderSystem.middleware.mysqlDatabase | quote }}
+            - name: ORDER_MYSQL_ADDR
+              value: mysql.{{ .Values.orderSystem.middleware.namespace }}.svc.cluster.local:3306
+            - name: ORDER_MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.orderSystem.middleware.credentialSecret }}
+                  key: mysql-password
+            - name: ORDER_KAFKA_BROKER
+              value: kafka.{{ .Values.orderSystem.middleware.namespace }}.svc.cluster.local:9092
+            - name: ORDER_KAFKA_TOPIC
+              value: {{ .Values.orderSystem.topic | quote }}
+          resources:
+            {{- toYaml .Values.orderSystem.initJob.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-web-api
+  labels:
+    app.kubernetes.io/name: order-web-api
+    app.kubernetes.io/component: web-api
+    app.kubernetes.io/part-of: k8s-platform
+spec:
+  selector:
+    app.kubernetes.io/name: order-web-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-web-api
+  labels:
+    app.kubernetes.io/name: order-web-api
+    app.kubernetes.io/component: web-api
+    app.kubernetes.io/part-of: k8s-platform
+spec:
+  replicas: {{ .Values.orderSystem.webAPI.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: order-web-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: order-web-api
+        app.kubernetes.io/component: web-api
+        app.kubernetes.io/part-of: k8s-platform
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: "9090"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        {{- toYaml .Values.orderSystem.nodeSelector | nindent 8 }}
+      containers:
+        - name: web-api
+          image: {{ .Values.orderSystem.image.repository }}:{{ .Values.orderSystem.image.tag }}
+          imagePullPolicy: {{ .Values.orderSystem.image.pullPolicy }}
+          command: ["/usr/local/bin/order-web-api"]
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: metrics
+              containerPort: 9090
+          env:
+            - name: ORDER_MYSQL_USER
+              value: {{ .Values.orderSystem.middleware.mysqlUser | quote }}
+            - name: ORDER_MYSQL_DATABASE
+              value: {{ .Values.orderSystem.middleware.mysqlDatabase | quote }}
+            - name: ORDER_MYSQL_ADDR
+              value: mysql.{{ .Values.orderSystem.middleware.namespace }}.svc.cluster.local:3306
+            - name: ORDER_MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.orderSystem.middleware.credentialSecret }}
+                  key: mysql-password
+            - name: ORDER_REDIS_ADDR
+              value: redis.{{ .Values.orderSystem.middleware.namespace }}.svc.cluster.local:6379
+            - name: ORDER_REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.orderSystem.middleware.credentialSecret }}
+                  key: redis-password
+            - name: ORDER_KAFKA_BROKER
+              value: kafka.{{ .Values.orderSystem.middleware.namespace }}.svc.cluster.local:9092
+            - name: ORDER_KAFKA_TOPIC
+              value: {{ .Values.orderSystem.topic | quote }}
+            - name: ORDER_CACHE_TTL
+              value: {{ .Values.orderSystem.cacheTTL | quote }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.orderSystem.webAPI.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-worker
+  labels:
+    app.kubernetes.io/name: order-worker
+    app.kubernetes.io/component: worker
+    app.kubernetes.io/part-of: k8s-platform
+spec:
+  replicas: {{ .Values.orderSystem.worker.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: order-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: order-worker
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/part-of: k8s-platform
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: "9090"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        {{- toYaml .Values.orderSystem.nodeSelector | nindent 8 }}
+      containers:
+        - name: worker
+          image: {{ .Values.orderSystem.image.repository }}:{{ .Values.orderSystem.image.tag }}
+          imagePullPolicy: {{ .Values.orderSystem.image.pullPolicy }}
+          command: ["/usr/local/bin/order-worker"]
+          ports:
+            - name: metrics
+              containerPort: 9090
+          env:
+            - name: ORDER_MYSQL_USER
+              value: {{ .Values.orderSystem.middleware.mysqlUser | quote }}
+            - name: ORDER_MYSQL_DATABASE
+              value: {{ .Values.orderSystem.middleware.mysqlDatabase | quote }}
+            - name: ORDER_MYSQL_ADDR
+              value: mysql.{{ .Values.orderSystem.middleware.namespace }}.svc.cluster.local:3306
+            - name: ORDER_MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.orderSystem.middleware.credentialSecret }}
+                  key: mysql-password
+            - name: ORDER_KAFKA_BROKER
+              value: kafka.{{ .Values.orderSystem.middleware.namespace }}.svc.cluster.local:9092
+            - name: ORDER_KAFKA_TOPIC
+              value: {{ .Values.orderSystem.topic | quote }}
+            - name: ORDER_KAFKA_GROUP
+              value: {{ .Values.orderSystem.consumerGroup | quote }}
+          readinessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.orderSystem.worker.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-loadgen
+  labels:
+    app.kubernetes.io/name: order-loadgen
+    app.kubernetes.io/component: loadgen
+    app.kubernetes.io/part-of: k8s-platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: order-loadgen
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: order-loadgen
+        app.kubernetes.io/component: loadgen
+        app.kubernetes.io/part-of: k8s-platform
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: "9090"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        {{- toYaml .Values.orderSystem.nodeSelector | nindent 8 }}
+      containers:
+        - name: loadgen
+          image: {{ .Values.orderSystem.image.repository }}:{{ .Values.orderSystem.image.tag }}
+          imagePullPolicy: {{ .Values.orderSystem.image.pullPolicy }}
+          command: ["/usr/local/bin/order-loadgen"]
+          env:
+            - name: LOADGEN_API_URL
+              value: http://order-nginx.{{ .Release.Namespace }}.svc.cluster.local/
+            - name: LOADGEN_QPS
+              value: {{ .Values.orderSystem.loadGenQPS | quote }}
+          ports:
+            - name: metrics
+              containerPort: 9090
+          readinessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.orderSystem.loadGen.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-nginx
+  labels:
+    app.kubernetes.io/name: order-nginx
+    app.kubernetes.io/component: ingress
+    app.kubernetes.io/part-of: k8s-platform
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: order-nginx
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      nodePort: {{ .Values.orderSystem.nginx.nodePort }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-nginx
+  labels:
+    app.kubernetes.io/name: order-nginx
+    app.kubernetes.io/component: ingress
+    app.kubernetes.io/part-of: k8s-platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: order-nginx
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: order-nginx
+        app.kubernetes.io/component: ingress
+        app.kubernetes.io/part-of: k8s-platform
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        {{- toYaml .Values.orderSystem.nodeSelector | nindent 8 }}
+      containers:
+        - name: nginx
+          image: {{ .Values.orderSystem.nginx.image }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80
+          volumeMounts:
+            - name: config
+              mountPath: /etc/nginx/conf.d/default.conf
+              subPath: default.conf
+            - name: cache
+              mountPath: /var/cache/nginx
+            - name: run
+              mountPath: /run
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 50m
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: config
+          configMap:
+            name: order-nginx-config
+        - name: cache
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: order-nginx-config
+  labels:
+    app.kubernetes.io/name: order-nginx
+    app.kubernetes.io/component: ingress
+    app.kubernetes.io/part-of: k8s-platform
+data:
+  default.conf: |
+    server {
+      listen 80;
+      server_name _;
+
+      location = /healthz {
+        access_log off;
+        return 200 "ok\n";
+      }
+
+      location / {
+        proxy_pass http://order-web-api.{{ .Release.Namespace }}.svc.cluster.local;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 10s;
+      }
+    }
+{{- end }}

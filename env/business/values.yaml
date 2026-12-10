@@ -11,3 +11,64 @@ resources:
   limits:
     cpu: 100m
     memory: 128Mi
+
+orderSystem:
+  enabled: true
+  image:
+    repository: ghcr.io/jellyfish461/k8s-platform-order-system
+    tag: dev
+    pullPolicy: IfNotPresent
+  nodeSelector:
+    kubernetes.io/hostname: k8s-worker1
+  nginx:
+    image: nginx:1.27-alpine
+    nodePort: 30081
+  topic: order-created
+  consumerGroup: order-worker
+  cacheTTL: 5m
+  loadGenQPS: "5"
+  webAPI:
+    replicas: 2
+    resources:
+      requests:
+        cpu: 20m
+        memory: 48Mi
+      limits:
+        cpu: 150m
+        memory: 128Mi
+  worker:
+    replicas: 1
+    resources:
+      requests:
+        cpu: 20m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 160Mi
+  loadGen:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        cpu: 50m
+        memory: 64Mi
+  initJob:
+    backoffLimit: 6
+    ttlSecondsAfterFinished: 600
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        cpu: 100m
+        memory: 96Mi
+  middleware:
+    namespace: middleware
+    credentialSecret: middleware-credentials
+    mysqlUser: platform
+    mysqlDatabase: platform
+  alerts:
+    lagSeconds: "30"
+    cacheHitRatioMinimum: "0.70"
+    dbErrorsPerSecond: "0.10"
