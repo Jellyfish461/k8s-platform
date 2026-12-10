@@ -22,7 +22,7 @@ func (f *fakeKnowledgeSearcher) Search(_ context.Context, filter store.Knowledge
 }
 
 func TestMCPSearchKnowledgeAuditsReadOnlyCall(t *testing.T) {
-	handler, repo, _, _ := newTestMCP(t)
+	_, repo, _, _ := newTestMCP(t)
 	searcher := &fakeKnowledgeSearcher{page: store.KnowledgePage{
 		Items: []store.KnowledgeEntry{{
 			ID: "SOP-CrashLoop", Type: "sop", Title: "Pod CrashLoopBackOff 排查 SOP",
@@ -30,7 +30,7 @@ func TestMCPSearchKnowledgeAuditsReadOnlyCall(t *testing.T) {
 		}},
 		Total: 1, Page: 1, PageSize: 20,
 	}}
-	handler = NewServer(repo, Options{
+	handler := NewServer(repo, Options{
 		Version:       "test",
 		InternalToken: testInternalToken,
 		Knowledge:     searcher,

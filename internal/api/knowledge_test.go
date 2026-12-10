@@ -127,7 +127,7 @@ func (f *fakeRepository) ListKnowledgeEntriesByIDs(_ context.Context, ids []stri
 
 func newKnowledgeServer(t *testing.T, embedder knowledge.Embedder) (*gin.Engine, *fakeRepository, *fakeEmbedder) {
 	t.Helper()
-	router, repo, signer, _, _ := newTestServer(t, time.Hour)
+	_, repo, signer, _, _ := newTestServer(t, time.Hour)
 	repo.knowledge = map[string]store.KnowledgeEntry{
 		"SOP-CrashLoop": {
 			ID: "SOP-CrashLoop", Type: "sop", Title: "Pod CrashLoopBackOff 排查 SOP",
@@ -137,7 +137,7 @@ func newKnowledgeServer(t *testing.T, embedder knowledge.Embedder) (*gin.Engine,
 		},
 	}
 	service := knowledge.NewService(repo, embedder, time.Second)
-	router = NewServer(repo, signer, Options{Knowledge: service})
+	router := NewServer(repo, signer, Options{Knowledge: service})
 	return router, repo, embedder.(*fakeEmbedder)
 }
 
