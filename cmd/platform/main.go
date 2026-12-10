@@ -20,6 +20,7 @@ import (
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/eventmanager"
+	"k8s-platform/internal/inspection"
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/middleware"
 	"k8s-platform/internal/obs"
@@ -131,6 +132,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	inspectionConfig, err := inspection.LoadConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
 	redisURL, err := requiredEnv("PLATFORM_REDIS_URL")
 	if err != nil {
 		return err
@@ -217,6 +222,21 @@ func run() error {
 	)
 	go converger.RunSealer(ctx)
 
+	inspectionRegistry := inspection.NewRegistry(middlewareManager)
+	inspectionScheduler, err := inspection.NewScheduler(
+		repository,
+		inspectionRegistry,
+		converger,
+		inspectionConfig,
+		redisClient,
+		slog.Default(),
+	)
+	if err != nil {
+		return fmt.Errorf("create inspection scheduler: %w", err)
+	}
+	inspectionScheduler.Start(ctx)
+	defer inspectionScheduler.Stop()
+
 	eventLookback, err := time.ParseDuration(env("PLATFORM_EVENT_LOOKBACK", "15m"))
 	if err != nil {
 		return fmt.Errorf("parse PLATFORM_EVENT_LOOKBACK: %w", err)
@@ -244,6 +264,8 @@ func run() error {
 		Converger:     converger,
 		Targets:       targetService,
 		Observability: observability,
+		Inspections:   repository,
+		InspectionRun: inspectionScheduler,
 	})
 	server := &http.Server{
 		Addr:              env("PLATFORM_HTTP_ADDR", ":8080"),

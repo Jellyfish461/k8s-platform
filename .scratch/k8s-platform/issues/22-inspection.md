@@ -4,7 +4,7 @@
 
 **Blocked by:** 11, 21
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 - [ ] 四类巡检按排期自动执行，报告持久化；巡检报告页可查每次结果
 - [ ] 演示 #3 跑通：worker 缩到 0 后下一次巡检产生 finding 信号，成组为故障，故障详情显示来源为巡检发现
@@ -16,3 +16,5 @@
 ## Comments
 
 - 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。
+- claim: /root/ticket22_impl claimed ticket 22 at 2026-12-10T00:00:00Z
+- 2026-12-10 11:35 +08:00 /root/ticket22_impl: implemented inspection schema, Redis-locked scheduler, four collector check adapters, threshold configuration/retention, convergence finding ingestion, platform APIs, MCP tool, scheduler/API/MCP seam tests, and switched inspection operations to real-data defaults. Live middleware/demo acceptance remains for human validation.

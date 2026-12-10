@@ -43,6 +43,8 @@ export const REAL_SLICE_OPERATIONS: OperationId[] = [
   "getTargetStatus",
   "getIncidentLogs",
   "getIncidentMetrics",
+  "listInspectionReports",
+  "getInspectionReport",
 ];
 const defaultSettings: MockSettings = {
   disabled: REAL_SLICE_OPERATIONS,

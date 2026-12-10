@@ -25,6 +25,14 @@ PLATFORM_CONVERGENCE_SEVERITY_ORDER=critical,warning,info
 PLATFORM_CONVERGENCE_DEFAULT_SEVERITY=warning
 ```
 
+巡检调度、保留期与阈值使用 5 字段 cron 与 Go duration：
+
+```sh
+PLATFORM_INSPECTION_SCHEDULE=*/5 * * * *
+PLATFORM_INSPECTION_RETENTION=720h
+PLATFORM_INSPECTION_THRESHOLDS={"redis.memory_used_ratio":{"Warn":80,"Crit":90},"redis.connected_clients":{"Warn":200,"Crit":500},"kafka.consumer_group_lag":{"Warn":1000,"Crit":10000},"mysql.slow_query_count":{"Warn":10,"Crit":50}}
+```
+
 Redis 只保存可重建的去重 / 成组窗口；信号与故障事实始终以 PostgreSQL 为准。
 
 ## 业务集群接入

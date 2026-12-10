@@ -15,6 +15,7 @@ import (
 	"k8s-platform/internal/agentclient"
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/convergence"
+	"k8s-platform/internal/inspection"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/targets"
@@ -34,12 +35,16 @@ type Options struct {
 	Converger     *convergence.Service
 	Targets       *targets.Service
 	Observability IncidentObservability
+	Inspections   store.InspectionRepository
+	InspectionRun inspection.Runner
 }
 
 type server struct {
 	repo           store.Repository
 	signer         *auth.Signer
 	converger      *convergence.Service
+	inspections    store.InspectionRepository
+	inspectionRun  inspection.Runner
 	opts           Options
 	runMu          sync.Mutex
 	runSubscribers map[string]map[chan store.StoredRunEvent]struct{}
@@ -49,7 +54,14 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 	if opts.Version == "" {
 		opts.Version = "dev"
 	}
-	s := &server{repo: repo, signer: signer, converger: opts.Converger, opts: opts}
+	s := &server{
+		repo:          repo,
+		signer:        signer,
+		converger:     opts.Converger,
+		inspections:   opts.Inspections,
+		inspectionRun: opts.InspectionRun,
+		opts:          opts,
+	}
 
 	router := gin.New()
 	router.Use(gin.Recovery())
@@ -65,6 +77,7 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 	internal := api.Group("/internal")
 	internal.Use(auth.RequireInternalToken(opts.InternalToken))
 	internal.POST("/session-tokens", s.issueSessionToken)
+	internal.POST("/inspections/run", s.runInspections)
 
 	authenticated := api.Group("")
 	authenticated.Use(auth.RequireBearer(signer))
@@ -78,6 +91,8 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 	authenticated.GET("/targets", s.listTargets)
 	authenticated.GET("/targets/:targetId", s.getTarget)
 	authenticated.GET("/targets/:targetId/status", s.getTargetStatus)
+	authenticated.GET("/inspection-reports", s.listInspectionReports)
+	authenticated.GET("/inspection-reports/:reportId", s.getInspectionReport)
 	authenticated.POST("/targets/:targetId/test-connection", s.testTargetConnection)
 	authenticated.POST("/targets", auth.RequireRoles(auth.RoleAdmin), s.createTarget)
 	authenticated.PATCH("/targets/:targetId", auth.RequireRoles(auth.RoleAdmin), s.updateTarget)

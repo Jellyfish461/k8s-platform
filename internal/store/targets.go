@@ -29,6 +29,16 @@ type TargetRepository interface {
 	EnsureBusinessTarget(ctx context.Context, kubeconfigPath, prometheusURL, lokiURL string) error
 }
 
+type InspectionRepository interface {
+	CreateInspectionReport(ctx context.Context, report InspectionReport, checks []InspectionCheck) (InspectionReport, error)
+	FinishInspectionReport(ctx context.Context, id, status, summary string, finishedAt time.Time, findingsCount int) error
+	RecordInspectionFinding(ctx context.Context, reportID, checkID, signalID, severity string) error
+	ResolveInspectionFinding(ctx context.Context, checkID string) error
+	ListInspectionReports(ctx context.Context, filter InspectionReportFilter) (InspectionReportPage, error)
+	GetInspectionReport(ctx context.Context, id string) (InspectionReportDetail, error)
+	DeleteInspectionReportsBefore(ctx context.Context, before time.Time) (int, error)
+}
+
 func (p *Postgres) ListTargets(ctx context.Context, filter TargetFilter) (TargetPage, error) {
 	if filter.Page < 1 {
 		filter.Page = 1

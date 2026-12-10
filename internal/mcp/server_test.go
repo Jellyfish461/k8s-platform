@@ -237,6 +237,91 @@ func TestMCPListIncidentsFiltersClosed(t *testing.T) {
 	}
 }
 
+func TestMCPListInspectionReportsAuthAndAudit(t *testing.T) {
+	handler, repo, sessionSigner, _ := newTestMCP(t)
+	startedAt := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	repo.reports = []store.InspectionReport{{
+		ID:                 "insp-mcp-1",
+		TargetID:           "tgt-mysql",
+		TargetName:         "order-mysql",
+		TargetType:         "mysql",
+		Status:             "warn",
+		StartedAt:          startedAt,
+		FinishedAt:         startedAt.Add(time.Second),
+		CheckCount:         1,
+		FindingsCount:      1,
+		DurationMS:         1000,
+		RetentionExpiresAt: startedAt.Add(90 * 24 * time.Hour),
+		Checks:             []store.InspectionCheck{{ID: "chk-mcp-1", Key: "mysql.slow_query_count", Name: "MySQL 慢查询", Status: "warn"}},
+	}}
+	repo.reportFindings = []store.Signal{{ID: "sig-mcp-1", Kind: "finding", Source: "inspection"}}
+
+	unauthorized := performMCP(t, handler, "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_inspection_reports","arguments":{}}}`)
+	if unauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated MCP status = %d, want 401", unauthorized.Code)
+	}
+
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_inspection_reports","arguments":{"target_id":"tgt-mysql","status":["warn"]}}}`)
+	if call.Code != http.StatusOK {
+		t.Fatalf("tools/call status = %d, body = %s", call.Code, call.Body.String())
+	}
+	response := decodeRPC(t, call)
+	var result toolResult
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		t.Fatalf("decode tool result: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected MCP error: %+v", result.Content)
+	}
+	if len(result.Content) == 0 {
+		t.Fatalf("missing MCP content: %+v", result)
+	}
+	text, _ := result.Content[0]["text"].(string)
+	var page store.InspectionReportPage
+	if err := json.Unmarshal([]byte(text), &page); err != nil {
+		t.Fatalf("decode report content %q: %v", text, err)
+	}
+	if page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != "insp-mcp-1" {
+		t.Fatalf("unexpected report page: %+v", page)
+	}
+	operation := latestOperation(t, repo)
+	if operation.Tool != "list_inspection_reports" || operation.Initiator != "system" || operation.Status != "succeeded" {
+		t.Fatalf("operation = %+v", operation)
+	}
+	if operation.Result == nil || !strings.Contains(*operation.Result, "返回 1 份巡检报告") {
+		t.Fatalf("operation result = %+v", operation.Result)
+	}
+
+	token, _, err := sessionSigner.Sign(auth.SessionIdentity{
+		ConversationID: "conv-inspection",
+		UserID:         "viewer-1",
+		Mode:           auth.SessionModeDiagnose,
+	})
+	if err != nil {
+		t.Fatalf("sign session token: %v", err)
+	}
+	diagnose := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`)
+	if diagnose.Code != http.StatusOK {
+		t.Fatalf("tools/list status = %d", diagnose.Code)
+	}
+	toolsResponse := decodeRPC(t, diagnose)
+	var tools struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(toolsResponse.Result, &tools); err != nil {
+		t.Fatalf("decode tools/list: %v", err)
+	}
+	found := false
+	for _, tool := range tools.Tools {
+		found = found || tool.Name == "list_inspection_reports"
+	}
+	if !found {
+		t.Fatalf("diagnose tools missing list_inspection_reports: %+v", tools.Tools)
+	}
+}
+
 func TestMCPGetIncidentReturnsRuleDiagnosis(t *testing.T) {
 	handler, _, _, _ := newTestMCP(t)
 
@@ -572,6 +657,8 @@ type fakeMCPRepository struct {
 	signals        map[string][]store.Signal
 	diagnoses      map[string][]store.Diagnosis
 	events         []store.Signal
+	reports        []store.InspectionReport
+	reportFindings []store.Signal
 	operations     map[string]store.Operation
 	operationSeq   int
 	failCompletion bool
@@ -700,6 +787,66 @@ func (f *fakeMCPRepository) ListEvents(_ context.Context, filter store.EventFilt
 		items = items[:limit]
 	}
 	return store.EventPage{Items: items, Total: total}, nil
+}
+
+func (f *fakeMCPRepository) ListInspectionReports(
+	_ context.Context,
+	filter store.InspectionReportFilter,
+) (store.InspectionReportPage, error) {
+	items := append([]store.InspectionReport{}, f.reports...)
+	if filter.TargetID != "" {
+		filtered := make([]store.InspectionReport, 0)
+		for _, report := range items {
+			if report.TargetID == filter.TargetID {
+				filtered = append(filtered, report)
+			}
+		}
+		items = filtered
+	}
+	if len(filter.Statuses) > 0 {
+		wanted := make(map[string]bool, len(filter.Statuses))
+		for _, status := range filter.Statuses {
+			wanted[status] = true
+		}
+		filtered := make([]store.InspectionReport, 0)
+		for _, report := range items {
+			if wanted[report.Status] {
+				filtered = append(filtered, report)
+			}
+		}
+		items = filtered
+	}
+	page, pageSize := filter.Page, filter.PageSize
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	total := len(items)
+	start := (page - 1) * pageSize
+	if start > total {
+		start = total
+	}
+	end := start + pageSize
+	if end > total {
+		end = total
+	}
+	return store.InspectionReportPage{
+		Items:    items[start:end],
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+	}, nil
+}
+
+func (f *fakeMCPRepository) GetInspectionReport(_ context.Context, id string) (store.InspectionReportDetail, error) {
+	for _, report := range f.reports {
+		if report.ID == id {
+			return store.InspectionReportDetail{InspectionReport: report, Findings: f.reportFindings}, nil
+		}
+	}
+	return store.InspectionReportDetail{}, store.ErrNotFound
 }
 
 func (f *fakeMCPRepository) CreateOperation(_ context.Context, input store.OperationInput) (store.Operation, error) {

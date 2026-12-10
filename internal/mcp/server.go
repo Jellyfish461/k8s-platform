@@ -31,6 +31,8 @@ type Repository interface {
 	ListIncidents(ctx context.Context, filter store.IncidentFilter) (store.IncidentPage, error)
 	GetIncident(ctx context.Context, id string) (store.IncidentDetail, error)
 	ListEvents(ctx context.Context, filter store.EventFilter) (store.EventPage, error)
+	ListInspectionReports(ctx context.Context, filter store.InspectionReportFilter) (store.InspectionReportPage, error)
+	GetInspectionReport(ctx context.Context, id string) (store.InspectionReportDetail, error)
 	CreateOperation(ctx context.Context, input store.OperationInput) (store.Operation, error)
 	CompleteOperation(ctx context.Context, id, status, result string) (store.Operation, error)
 }
@@ -358,6 +360,12 @@ func (s *Server) executeTool(ctx context.Context, current principal, name string
 			return toolError(err.Error()), err.Error()
 		}
 		return toolSuccess(page), fmt.Sprintf("返回 %d 条 Kubernetes 事件（共 %d 条）", len(page.Items), page.Total)
+	case "list_inspection_reports":
+		page, summary, err := s.listInspectionReports(ctx, arguments)
+		if err != nil {
+			return toolError(err.Error()), summary
+		}
+		return toolSuccess(page), summary
 	case "query_metrics":
 		result, summary, err := s.queryMetrics(ctx, arguments)
 		if err != nil {
@@ -482,6 +490,40 @@ func (s *Server) getEvents(ctx context.Context, arguments json.RawMessage) (stor
 		To:        to,
 		Limit:     args.Limit,
 	})
+}
+
+func (s *Server) listInspectionReports(ctx context.Context, arguments json.RawMessage) (store.InspectionReportPage, string, error) {
+	var args struct {
+		Page     int      `json:"page"`
+		PageSize int      `json:"page_size"`
+		TargetID string   `json:"target_id"`
+		Status   []string `json:"status"`
+		From     string   `json:"from"`
+		To       string   `json:"to"`
+	}
+	if err := json.Unmarshal(arguments, &args); err != nil {
+		return store.InspectionReportPage{}, "参数格式不正确", fmt.Errorf("参数格式不正确")
+	}
+	from, err := parseTime(args.From)
+	if err != nil {
+		return store.InspectionReportPage{}, "from 必须是 RFC3339 时间", fmt.Errorf("from 必须是 RFC3339 时间")
+	}
+	to, err := parseTime(args.To)
+	if err != nil {
+		return store.InspectionReportPage{}, "to 必须是 RFC3339 时间", fmt.Errorf("to 必须是 RFC3339 时间")
+	}
+	page, err := s.repo.ListInspectionReports(ctx, store.InspectionReportFilter{
+		Page:     args.Page,
+		PageSize: args.PageSize,
+		TargetID: strings.TrimSpace(args.TargetID),
+		Statuses: args.Status,
+		From:     from,
+		To:       to,
+	})
+	if err != nil {
+		return store.InspectionReportPage{}, "读取巡检报告失败", fmt.Errorf("读取巡检报告失败")
+	}
+	return page, fmt.Sprintf("返回 %d 份巡检报告（共 %d 份）", len(page.Items), page.Total), nil
 }
 
 func (s *Server) queryMetrics(ctx context.Context, arguments json.RawMessage) (obs.MetricsResult, string, error) {
@@ -654,6 +696,7 @@ func toolsForMode(mode auth.SessionMode) []map[string]any {
 		queryMetricsTool(),
 		queryLogsTool(),
 		getTargetStatusTool(),
+		listInspectionReportsTool(),
 		getResourceTool(),
 		describeResourceTool(),
 	}
@@ -667,6 +710,34 @@ func toolsForMode(mode auth.SessionMode) []map[string]any {
 		return filtered
 	}
 	return tools
+}
+
+func listInspectionReportsTool() map[string]any {
+	return map[string]any{
+		"name":        "list_inspection_reports",
+		"description": "按目标、状态和时间范围分页查询中间件巡检报告。",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"page":      map[string]any{"type": "integer", "minimum": 1, "default": 1},
+				"page_size": map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+				"target_id": map[string]any{"type": "string"},
+				"status": map[string]any{
+					"type":  "array",
+					"items": map[string]any{"type": "string", "enum": []string{"ok", "warn", "crit"}},
+				},
+				"from": map[string]any{"type": "string", "format": "date-time"},
+				"to":   map[string]any{"type": "string", "format": "date-time"},
+			},
+			"additionalProperties": false,
+		},
+		"annotations": map[string]any{
+			"readOnlyHint":    true,
+			"destructiveHint": false,
+			"idempotentHint":  true,
+			"openWorldHint":   false,
+		},
+	}
 }
 
 func getTargetStatusTool() map[string]any {
