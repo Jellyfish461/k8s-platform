@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -26,6 +27,10 @@ type IncidentObservability interface {
 	QueryIncidentMetrics(ctx context.Context, incidentID string, request obs.IncidentMetricsRequest) (obs.MetricsResult, error)
 }
 
+type OperationExecutor interface {
+	ExecuteOperation(ctx context.Context, operationID string) (store.Operation, error)
+}
+
 type Options struct {
 	Version       string
 	CORSOrigins   []string
@@ -37,6 +42,7 @@ type Options struct {
 	Observability IncidentObservability
 	Inspections   store.InspectionRepository
 	InspectionRun inspection.Runner
+	Executor      OperationExecutor
 }
 
 type server struct {
@@ -98,6 +104,8 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 	authenticated.PATCH("/targets/:targetId", auth.RequireRoles(auth.RoleAdmin), s.updateTarget)
 	authenticated.DELETE("/targets/:targetId", auth.RequireRoles(auth.RoleAdmin), s.deleteTarget)
 	authenticated.GET("/operations", s.listOperations)
+	authenticated.POST("/operations/remediation", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.createRemediationOperation)
+	authenticated.GET("/operations/:id", s.getOperation)
 	authenticated.GET("/approvals", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.listApprovals)
 	authenticated.POST("/operations/:id/approve", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.approveOperation)
 	authenticated.POST("/operations/:id/reject", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.rejectOperation)
@@ -182,27 +190,58 @@ func (s *server) logout(c *gin.Context) {
 }
 
 func (s *server) listOperations(c *gin.Context) {
-	operations, err := s.repo.ListOperations(c.Request.Context(), store.OperationFilter{
-		Status: strings.TrimSpace(c.Query("status")),
-		Limit:  queryInt(c, "limit", 100),
+	page, pageSize := pagination(c)
+	from, err := queryTime(c, "from")
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", "from 必须是 RFC3339 时间")
+		return
+	}
+	to, err := queryTime(c, "to")
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", "to 必须是 RFC3339 时间")
+		return
+	}
+	statuses := queryList(c, "status")
+	if !validValues(statuses, "pending_approval", "approved", "rejected", "executing", "succeeded", "failed") {
+		writeError(c, http.StatusBadRequest, "invalid_request", "status 取值不合法")
+		return
+	}
+	tools := queryList(c, "tool")
+	if !validValues(tools, "scale_workload", "restart_workload", "delete_pod", "rollback_workload", "exec_in_pod") {
+		writeError(c, http.StatusBadRequest, "invalid_request", "tool 取值不合法")
+		return
+	}
+	result, err := s.repo.ListOperations(c.Request.Context(), store.OperationFilter{
+		Tools:      tools,
+		Statuses:   statuses,
+		Initiators: queryList(c, "initiator"),
+		IncidentID: strings.TrimSpace(c.Query("incident_id")),
+		TargetID:   strings.TrimSpace(c.Query("target_id")),
+		Namespace:  strings.TrimSpace(c.Query("namespace")),
+		From:       from,
+		To:         to,
+		Page:       page,
+		PageSize:   pageSize,
 	})
 	if err != nil {
 		writeError(c, http.StatusInternalServerError, "list_failed", "读取操作列表失败")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"items": operations})
+	c.JSON(http.StatusOK, result)
 }
 
 func (s *server) listApprovals(c *gin.Context) {
+	page, pageSize := pagination(c)
 	operations, err := s.repo.ListOperations(c.Request.Context(), store.OperationFilter{
-		Status: "pending_approval",
-		Limit:  100,
+		Statuses: []string{"pending_approval"},
+		Page:     page,
+		PageSize: pageSize,
 	})
 	if err != nil {
 		writeError(c, http.StatusInternalServerError, "list_failed", "读取审批队列失败")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"items": operations})
+	c.JSON(http.StatusOK, operations)
 }
 
 type decisionRequest struct {
@@ -250,6 +289,15 @@ func (s *server) decideOperation(c *gin.Context, approve bool) {
 			writeError(c, http.StatusInternalServerError, "decision_failed", "审批操作失败")
 		}
 		return
+	}
+	if approve && s.opts.Executor != nil {
+		executed, execErr := s.opts.Executor.ExecuteOperation(c.Request.Context(), operation.ID)
+		if execErr != nil {
+			slog.Error("trigger approved operation", "operation", operation.ID, "error", execErr)
+			writeError(c, http.StatusBadGateway, "execution_failed", "操作已批准，但触发执行失败")
+			return
+		}
+		operation = executed
 	}
 	c.JSON(http.StatusOK, operation)
 }

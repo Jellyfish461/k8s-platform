@@ -36,10 +36,12 @@ type Repository interface {
 	GetIncident(ctx context.Context, id string) (IncidentDetail, error)
 	UpsertDiagnosis(ctx context.Context, diagnosis Diagnosis) (Diagnosis, error)
 
-	ListOperations(ctx context.Context, filter OperationFilter) ([]Operation, error)
+	ListOperations(ctx context.Context, filter OperationFilter) (OperationPage, error)
 	GetOperation(ctx context.Context, id string) (Operation, error)
 	CreateOperation(ctx context.Context, input OperationInput) (Operation, error)
 	CompleteOperation(ctx context.Context, id, status, result string) (Operation, error)
+	TransitionOperation(ctx context.Context, id, from, to string, result *string, structuredResult *OperationResult) (Operation, error)
+	SetOperationResult(ctx context.Context, id, status string, result OperationResult) (Operation, error)
 	DecideOperation(ctx context.Context, decision Decision) (Operation, error)
 
 	GetAutoExecution(ctx context.Context) (AutoExecution, error)

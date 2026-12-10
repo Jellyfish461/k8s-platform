@@ -4,7 +4,7 @@
 
 **Blocked by:** 10, 12
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 - [ ] 五个写入工具在 tools/list 中可见并带 destructiveHint；调用后立即返回 operation_id，操作状态 pending_approval，故障时间线出现“待审批”条目
 - [ ] 对 `kube-system` / `monitoring` 的写入调用被立即拒绝，不创建操作，返回可读原因；审批接口对这类操作 id 不存在
@@ -15,3 +15,4 @@
 ## Comments
 
 - 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。
+- 2026-12-10 22:09 +08:00: claimed by /root/ticket23_impl

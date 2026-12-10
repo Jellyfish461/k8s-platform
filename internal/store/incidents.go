@@ -995,54 +995,6 @@ func (p *Postgres) listIncidentOperations(ctx context.Context, incidentID string
 	return operations, nil
 }
 
-func (p *Postgres) CreateOperation(ctx context.Context, input OperationInput) (Operation, error) {
-	if strings.TrimSpace(input.Tool) == "" {
-		return Operation{}, errors.New("operation tool is required")
-	}
-	if strings.TrimSpace(input.Initiator) == "" {
-		return Operation{}, errors.New("operation initiator is required")
-	}
-	if len(input.Params) == 0 {
-		input.Params = json.RawMessage(`{}`)
-	}
-	if len(input.Target) == 0 {
-		input.Target = json.RawMessage(`{}`)
-	}
-
-	row := p.db.QueryRowContext(ctx, `
-		INSERT INTO operations (id, tool, params, target, initiator, incident_id, status, auto)
-		VALUES ($1, $2, $3, $4, $5, $6, 'executing', $7)
-		RETURNING id, tool, params, target, initiator, incident_id, status, result, auto, created_at, updated_at
-	`, newID("op"), input.Tool, []byte(input.Params), []byte(input.Target), input.Initiator, input.IncidentID, input.Auto)
-	operation, err := scanOperation(row)
-	if err != nil {
-		return Operation{}, fmt.Errorf("create operation: %w", err)
-	}
-	return operation, nil
-}
-
-func (p *Postgres) CompleteOperation(ctx context.Context, id, status, result string) (Operation, error) {
-	switch status {
-	case "succeeded", "failed":
-	default:
-		return Operation{}, fmt.Errorf("invalid operation completion status %q", status)
-	}
-	row := p.db.QueryRowContext(ctx, `
-		UPDATE operations
-		SET status = $2, result = $3, updated_at = now()
-		WHERE id = $1
-		RETURNING id, tool, params, target, initiator, incident_id, status, result, auto, created_at, updated_at
-	`, id, status, result)
-	operation, err := scanOperation(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Operation{}, ErrNotFound
-	}
-	if err != nil {
-		return Operation{}, fmt.Errorf("complete operation: %w", err)
-	}
-	return operation, nil
-}
-
 func decodeStringArray(raw []byte) []string {
 	result := make([]string, 0)
 	if len(raw) == 0 {

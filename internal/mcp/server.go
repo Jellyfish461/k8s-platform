@@ -16,6 +16,7 @@ import (
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/obs"
+	"k8s-platform/internal/operations"
 	"k8s-platform/internal/store"
 )
 
@@ -35,6 +36,9 @@ type Repository interface {
 	GetInspectionReport(ctx context.Context, id string) (store.InspectionReportDetail, error)
 	CreateOperation(ctx context.Context, input store.OperationInput) (store.Operation, error)
 	CompleteOperation(ctx context.Context, id, status, result string) (store.Operation, error)
+	GetOperation(ctx context.Context, id string) (store.Operation, error)
+	TransitionOperation(ctx context.Context, id, from, to string, result *string, structuredResult *store.OperationResult) (store.Operation, error)
+	SetOperationResult(ctx context.Context, id, status string, result store.OperationResult) (store.Operation, error)
 }
 
 type Options struct {
@@ -45,6 +49,7 @@ type Options struct {
 	Targets       TargetProvider
 	TargetStatus  TargetStatusProvider
 	Resources     ResourceProvider
+	Executor      kube.OperationExecutor
 	Logger        *slog.Logger
 }
 
@@ -80,6 +85,7 @@ func NewServer(repo Repository, opts Options) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.health)
 	mux.Handle("/mcp", s.cors(s.authenticate(http.HandlerFunc(s.handleMCP))))
+	mux.Handle("/internal/operations/", s.authenticate(http.HandlerFunc(s.handleInternalExecute)))
 	return mux
 }
 
@@ -285,6 +291,10 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request 
 	}
 
 	current, _ := r.Context().Value(principalContextKey{}).(principal)
+	if operations.IsWriteTool(params.Name) {
+		s.handleWriteToolCall(w, r, request.ID, current, params.Name, arguments)
+		return
+	}
 	incidentID := incidentIDFromArguments(params.Name, arguments)
 	operation, err := s.repo.CreateOperation(r.Context(), store.OperationInput{
 		Tool:       params.Name,
@@ -315,15 +325,22 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request 
 }
 
 func (s *Server) executeTool(ctx context.Context, current principal, name string, arguments json.RawMessage, operationID string) (toolResult, string) {
-	if isWriteTool(name) {
-		message := "写入工具尚未在本切片开放"
-		if current.Mode == auth.SessionModeDiagnose {
-			message = "diagnose 模式禁止调用写入工具"
-		}
-		return toolError(message), message
-	}
-
 	switch name {
+	case "get_operation":
+		var args struct {
+			OperationID string `json:"operation_id"`
+		}
+		if err := json.Unmarshal(arguments, &args); err != nil || strings.TrimSpace(args.OperationID) == "" {
+			return toolError("operation_id 必填"), "operation_id 必填"
+		}
+		operation, err := s.repo.GetOperation(ctx, strings.TrimSpace(args.OperationID))
+		if errors.Is(err, store.ErrNotFound) {
+			return toolError("操作不存在"), "操作不存在"
+		}
+		if err != nil {
+			return toolError("读取操作失败"), "读取操作失败"
+		}
+		return toolSuccess(operation), fmt.Sprintf("操作 %s 状态为 %s", operation.ID, operation.Status)
 	case "list_incidents":
 		page, err := s.listIncidents(ctx, arguments)
 		if err != nil {
@@ -699,6 +716,12 @@ func toolsForMode(mode auth.SessionMode) []map[string]any {
 		listInspectionReportsTool(),
 		getResourceTool(),
 		describeResourceTool(),
+		getOperationTool(),
+		scaleWorkloadTool(),
+		restartWorkloadTool(),
+		deletePodTool(),
+		rollbackWorkloadTool(),
+		execInPodTool(),
 	}
 	if mode == auth.SessionModeDiagnose {
 		filtered := tools[:0]
@@ -938,12 +961,7 @@ func getIncidentTool() map[string]any {
 }
 
 func isWriteTool(name string) bool {
-	switch name {
-	case "scale_workload", "restart_workload", "delete_pod", "rollback_workload", "exec_in_pod":
-		return true
-	default:
-		return false
-	}
+	return operations.IsWriteTool(name)
 }
 
 func toolSuccess(value any) toolResult {

@@ -29,12 +29,15 @@ const statusMeta: Record<
   { label: string; tone: string; icon: typeof CheckCircleOutlined }
 > = {
   running: { label: "运行中", tone: "running", icon: LoadingOutlined },
+  approved: { label: "已批准", tone: "approved", icon: CheckCircleOutlined },
   waiting_approval: {
     label: "等待审批",
     tone: "waiting",
     icon: ClockCircleOutlined,
   },
   executed: { label: "已执行", tone: "executed", icon: CheckCircleOutlined },
+  executing: { label: "执行中", tone: "running", icon: LoadingOutlined },
+  succeeded: { label: "已执行", tone: "executed", icon: CheckCircleOutlined },
   rejected: { label: "已拒绝", tone: "rejected", icon: StopOutlined },
   failed: { label: "失败", tone: "failed", icon: CloseCircleOutlined },
 };
@@ -72,7 +75,7 @@ export function ToolCallCard({
           </span>
         ) : null}
         <span className="tool-status" data-tone={meta.tone}>
-          <Icon spin={call.status === "running"} />
+          <Icon spin={call.status === "running" || call.status === "executing"} />
           {meta.label}
         </span>
       </div>

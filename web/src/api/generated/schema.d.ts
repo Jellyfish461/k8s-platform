@@ -705,7 +705,7 @@ export interface components {
         /** @enum {string} */
         ToolRisk: "read" | "write" | "high_risk";
         /** @enum {string} */
-        ToolCallStatus: "running" | "waiting_approval" | "executed" | "rejected" | "failed";
+        ToolCallStatus: "running" | "waiting_approval" | "approved" | "rejected" | "executing" | "executed" | "succeeded" | "failed";
         /** @enum {string} */
         RunMode: "chat" | "diagnose";
         /** @enum {string} */

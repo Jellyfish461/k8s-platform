@@ -24,6 +24,7 @@ import (
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/middleware"
 	"k8s-platform/internal/obs"
+	"k8s-platform/internal/operationexecutor"
 	"k8s-platform/internal/rules"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/suppression"
@@ -128,6 +129,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	mcpURL := env("PLATFORM_MCP_URL", "http://127.0.0.1:8081")
 	convergenceConfig, err := convergence.LoadConfig(os.Getenv)
 	if err != nil {
 		return err
@@ -266,6 +268,7 @@ func run() error {
 		Observability: observability,
 		Inspections:   repository,
 		InspectionRun: inspectionScheduler,
+		Executor:      operationexecutor.NewClient(mcpURL, internalToken),
 	})
 	server := &http.Server{
 		Addr:              env("PLATFORM_HTTP_ADDR", ":8080"),

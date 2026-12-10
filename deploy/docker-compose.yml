@@ -60,6 +60,7 @@ services:
       MCP_SESSION_TOKEN_TTL: ${MCP_SESSION_TOKEN_TTL:-30m}
       AGENT_INTERNAL_TOKEN: ${AGENT_INTERNAL_TOKEN:?set AGENT_INTERNAL_TOKEN in deploy/.env}
       PLATFORM_AGENT_URL: http://agent:8090
+      PLATFORM_MCP_URL: http://mcp-server:8081
     volumes:
         - ${PLATFORM_KUBECONFIG_PATH:?set PLATFORM_KUBECONFIG_PATH in deploy/.env}:/run/secrets/kubeconfig:ro
     ports:

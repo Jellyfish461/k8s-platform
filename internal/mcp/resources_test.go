@@ -129,7 +129,7 @@ func TestMCPDiagnoseModeRejectsWriteTool(t *testing.T) {
 		t.Fatalf("sign diagnose token: %v", err)
 	}
 
-	call := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"delete_pod","arguments":{"namespace":"business","name":"checkout-api-1"}}}`)
+	call := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"delete_pod","arguments":{"namespace":"business","pod":"checkout-api-1"}}}`)
 	if call.Code != http.StatusOK {
 		t.Fatalf("write call status = %d", call.Code)
 	}

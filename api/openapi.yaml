@@ -1389,7 +1389,7 @@ components:
 
     ToolCallStatus:
       type: string
-      enum: [running, waiting_approval, executed, rejected, failed]
+      enum: [running, waiting_approval, approved, rejected, executing, executed, succeeded, failed]
 
     RunMode:
       type: string

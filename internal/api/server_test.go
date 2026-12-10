@@ -1251,14 +1251,21 @@ func (f *fakeRepository) UpsertAdmin(_ context.Context, email, displayName, pass
 	return user, nil
 }
 
-func (f *fakeRepository) ListOperations(_ context.Context, filter store.OperationFilter) ([]store.Operation, error) {
+func (f *fakeRepository) ListOperations(_ context.Context, filter store.OperationFilter) (store.OperationPage, error) {
 	result := make([]store.Operation, 0)
 	for _, operation := range f.operations {
-		if filter.Status == "" || operation.Status == filter.Status {
+		if len(filter.Statuses) == 0 || contains(filter.Statuses, operation.Status) {
 			result = append(result, operation)
 		}
 	}
-	return result, nil
+	page, pageSize := filter.Page, filter.PageSize
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	return store.OperationPage{Items: result, Total: len(result), Page: page, PageSize: pageSize}, nil
 }
 
 func (f *fakeRepository) GetOperation(_ context.Context, id string) (store.Operation, error) {
@@ -1287,6 +1294,12 @@ func (f *fakeRepository) DecideOperation(_ context.Context, decision store.Decis
 		operation.Status = "approved"
 	} else {
 		operation.Status = "rejected"
+	}
+	approver := f.usersByID[decision.ApproverID]
+	operation.Approval = &store.OperationApproval{
+		Decision: operation.Status,
+		Approver: &store.UserSummary{ID: approver.ID, Email: approver.Email, DisplayName: approver.DisplayName, Role: approver.Role, CreatedAt: approver.CreatedAt},
+		Reason:   decision.Reason,
 	}
 	f.operations[decision.OperationID] = operation
 	return operation, nil
@@ -1931,16 +1944,32 @@ func (f *fakeRepository) CreateOperation(_ context.Context, input store.Operatio
 	f.operationSeq++
 	now := time.Now().UTC()
 	operation := store.Operation{
-		ID:         fmt.Sprintf("op-test-%d", f.operationSeq),
-		Tool:       input.Tool,
-		Params:     input.Params,
-		Target:     input.Target,
-		Initiator:  input.Initiator,
-		IncidentID: input.IncidentID,
-		Status:     "executing",
-		Auto:       input.Auto,
-		CreatedAt:  now,
-		UpdatedAt:  now,
+		ID:               fmt.Sprintf("op-test-%d", f.operationSeq),
+		Tool:             input.Tool,
+		Params:           input.Params,
+		Target:           input.Target,
+		Initiator:        input.Initiator,
+		IncidentID:       input.IncidentID,
+		Status:           input.Status,
+		Auto:             input.Auto,
+		Risk:             input.Risk,
+		HighRisk:         input.Risk == "high_risk",
+		TargetID:         input.TargetID,
+		TargetName:       input.TargetName,
+		GuardrailStatus:  input.GuardrailStatus,
+		DiagnosisID:      input.DiagnosisID,
+		RemediationIndex: input.RemediationIndex,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	if operation.Status == "" {
+		operation.Status = "executing"
+	}
+	if operation.Risk == "" {
+		operation.Risk = "read"
+	}
+	if operation.GuardrailStatus == "" {
+		operation.GuardrailStatus = "not_checked"
 	}
 	f.operations[operation.ID] = operation
 	return operation, nil
@@ -1952,8 +1981,52 @@ func (f *fakeRepository) CompleteOperation(_ context.Context, id, status, result
 		return store.Operation{}, store.ErrNotFound
 	}
 	operation.Status = status
-	operation.Result = &result
+	operation.ResultSummary = &result
 	operation.UpdatedAt = time.Now().UTC()
+	f.operations[id] = operation
+	return operation, nil
+}
+
+func (f *fakeRepository) TransitionOperation(
+	_ context.Context,
+	id string,
+	from string,
+	to string,
+	_ *string,
+	_ *store.OperationResult,
+) (store.Operation, error) {
+	operation, ok := f.operations[id]
+	if !ok {
+		return store.Operation{}, store.ErrNotFound
+	}
+	if operation.Status != from {
+		return store.Operation{}, store.ErrConflict
+	}
+	operation.Status = to
+	now := time.Now().UTC()
+	if to == "executing" {
+		operation.StartedAt = &now
+	}
+	operation.UpdatedAt = now
+	f.operations[id] = operation
+	return operation, nil
+}
+
+func (f *fakeRepository) SetOperationResult(_ context.Context, id, status string, result store.OperationResult) (store.Operation, error) {
+	operation, ok := f.operations[id]
+	if !ok {
+		return store.Operation{}, store.ErrNotFound
+	}
+	operation.Status = status
+	operation.Result = &result
+	summary := result.Summary
+	if result.Error != "" {
+		summary = result.Error
+	}
+	operation.ResultSummary = &summary
+	now := time.Now().UTC()
+	operation.FinishedAt = &now
+	operation.UpdatedAt = now
 	f.operations[id] = operation
 	return operation, nil
 }

@@ -1,0 +1,144 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	"k8s-platform/internal/auth"
+	"k8s-platform/internal/operations"
+	"k8s-platform/internal/store"
+)
+
+type createOperationRequest struct {
+	IncidentID       string         `json:"incident_id" binding:"required"`
+	DiagnosisID      string         `json:"diagnosis_id" binding:"required"`
+	RemediationIndex *int           `json:"remediation_index" binding:"required"`
+	Tool             string         `json:"tool" binding:"required"`
+	TargetID         string         `json:"target_id"`
+	Params           map[string]any `json:"params" binding:"required"`
+	ExpectedEffect   string         `json:"expected_effect"`
+}
+
+func (s *server) getOperation(c *gin.Context) {
+	operation, err := s.repo.GetOperation(c.Request.Context(), c.Param("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(c, http.StatusNotFound, "not_found", "操作不存在")
+		return
+	}
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, "read_failed", "读取操作详情失败")
+		return
+	}
+	c.JSON(http.StatusOK, operation)
+}
+
+func (s *server) createRemediationOperation(c *gin.Context) {
+	identity, _ := auth.IdentityFrom(c)
+	var request createOperationRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", "处置请求格式不正确")
+		return
+	}
+	params, err := jsonMarshalMap(request.Params)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", "处置参数必须是 JSON 对象")
+		return
+	}
+	plan, err := operations.ParseWriteArguments(request.Tool, params)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if request.RemediationIndex == nil || *request.RemediationIndex < 0 {
+		writeError(c, http.StatusBadRequest, "invalid_request", "remediation_index 必须是非负整数")
+		return
+	}
+
+	detail, err := s.repo.GetIncident(c.Request.Context(), request.IncidentID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(c, http.StatusNotFound, "not_found", "故障不存在")
+		return
+	}
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, "read_failed", "读取故障失败")
+		return
+	}
+	var diagnosis *store.Diagnosis
+	for index := range detail.Diagnoses {
+		if detail.Diagnoses[index].ID == request.DiagnosisID {
+			diagnosis = &detail.Diagnoses[index]
+			break
+		}
+	}
+	if diagnosis == nil || *request.RemediationIndex >= len(diagnosis.Remediation) {
+		writeError(c, http.StatusBadRequest, "invalid_request", "诊断处置建议不存在")
+		return
+	}
+	remediation := diagnosis.Remediation[*request.RemediationIndex]
+	if remediation.Tool != request.Tool {
+		writeError(c, http.StatusBadRequest, "invalid_request", "处置建议工具与请求不一致")
+		return
+	}
+
+	targetID := firstNonEmpty(request.TargetID, detail.Incident.TargetID)
+	target, err := s.resolveOperationTarget(c.Request.Context(), targetID)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	operation, err := s.repo.CreateOperation(c.Request.Context(), store.OperationInput{
+		Tool:             request.Tool,
+		Params:           plan.Params,
+		Target:           jsonRawTarget(target),
+		Initiator:        "user:" + identity.UserID,
+		IncidentID:       &detail.Incident.ID,
+		Status:           operations.StatusPendingApproval,
+		TargetID:         target.ID,
+		TargetName:       target.Name,
+		GuardrailStatus:  operations.GuardrailPassed,
+		DiagnosisID:      diagnosis.ID,
+		RemediationIndex: request.RemediationIndex,
+		Risk:             operations.RiskHigh,
+		HighRisk:         boolPointer(true),
+	})
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, "create_failed", "创建操作失败")
+		return
+	}
+	c.JSON(http.StatusCreated, operation)
+}
+
+func (s *server) resolveOperationTarget(ctx context.Context, targetID string) (store.Target, error) {
+	if s.opts.Targets == nil {
+		return store.Target{}, fmt.Errorf("目标服务未配置")
+	}
+	target, err := s.opts.Targets.Get(ctx, targetID)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Target{}, fmt.Errorf("目标不存在")
+	}
+	if err != nil {
+		return store.Target{}, fmt.Errorf("读取目标失败")
+	}
+	if target.Kind != "cluster" {
+		return store.Target{}, fmt.Errorf("目标不是 Kubernetes 集群")
+	}
+	return target, nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func boolPointer(value bool) *bool {
+	return &value
+}

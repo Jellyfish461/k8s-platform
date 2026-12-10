@@ -131,8 +131,8 @@ func TestMCPToolCallRecordsOperations(t *testing.T) {
 	if operation.Tool != "list_incidents" || operation.Initiator != "system" || operation.Status != "succeeded" {
 		t.Fatalf("unexpected operation: %+v", operation)
 	}
-	if operation.Result == nil || !strings.Contains(*operation.Result, "返回 1 个故障") {
-		t.Fatalf("unexpected operation result: %+v", operation.Result)
+	if operation.ResultSummary == nil || !strings.Contains(*operation.ResultSummary, "返回 1 个故障") {
+		t.Fatalf("unexpected operation result summary: %+v", operation.ResultSummary)
 	}
 
 	token, _, err := sessionSigner.Sign(auth.SessionIdentity{
@@ -288,8 +288,8 @@ func TestMCPListInspectionReportsAuthAndAudit(t *testing.T) {
 	if operation.Tool != "list_inspection_reports" || operation.Initiator != "system" || operation.Status != "succeeded" {
 		t.Fatalf("operation = %+v", operation)
 	}
-	if operation.Result == nil || !strings.Contains(*operation.Result, "返回 1 份巡检报告") {
-		t.Fatalf("operation result = %+v", operation.Result)
+	if operation.ResultSummary == nil || !strings.Contains(*operation.ResultSummary, "返回 1 份巡检报告") {
+		t.Fatalf("operation result summary = %+v", operation.ResultSummary)
 	}
 
 	token, _, err := sessionSigner.Sign(auth.SessionIdentity{
@@ -853,15 +853,46 @@ func (f *fakeMCPRepository) CreateOperation(_ context.Context, input store.Opera
 	f.operationSeq++
 	now := time.Now().UTC()
 	operation := store.Operation{
-		ID:         fmt.Sprintf("op-test-%d", f.operationSeq),
-		Tool:       input.Tool,
-		Params:     input.Params,
-		Target:     input.Target,
-		Initiator:  input.Initiator,
-		IncidentID: input.IncidentID,
-		Status:     "executing",
-		CreatedAt:  now,
-		UpdatedAt:  now,
+		ID:               fmt.Sprintf("op-test-%d", f.operationSeq),
+		Tool:             input.Tool,
+		Params:           input.Params,
+		Target:           input.Target,
+		Initiator:        input.Initiator,
+		IncidentID:       input.IncidentID,
+		Status:           input.Status,
+		Risk:             input.Risk,
+		HighRisk:         input.Risk == "high_risk",
+		TargetID:         input.TargetID,
+		TargetName:       input.TargetName,
+		GuardrailStatus:  input.GuardrailStatus,
+		DiagnosisID:      input.DiagnosisID,
+		RemediationIndex: input.RemediationIndex,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	if input.Status == "" {
+		operation.Status = "executing"
+	}
+	if input.Status == "executing" {
+		startedAt := now
+		operation.StartedAt = &startedAt
+	}
+	if input.Result != nil {
+		encoded, _ := json.Marshal(input.Result)
+		var result store.OperationResult
+		_ = json.Unmarshal(encoded, &result)
+		operation.Result = &result
+		finishedAt := now
+		operation.FinishedAt = &finishedAt
+	}
+	if operation.Status == "" {
+		operation.Status = "executing"
+	}
+	if operation.Risk == "" {
+		operation.Risk = "read"
+	}
+	if operation.GuardrailStatus == "" {
+		operation.GuardrailStatus = "not_checked"
 	}
 	f.operations[operation.ID] = operation
 	return operation, nil
@@ -876,8 +907,60 @@ func (f *fakeMCPRepository) CompleteOperation(_ context.Context, id, status, res
 		return store.Operation{}, store.ErrNotFound
 	}
 	operation.Status = status
-	operation.Result = &result
+	operation.Result = &store.OperationResult{Summary: result}
+	operation.ResultSummary = &result
 	operation.UpdatedAt = time.Now().UTC()
+	f.operations[id] = operation
+	return operation, nil
+}
+
+func (f *fakeMCPRepository) GetOperation(_ context.Context, id string) (store.Operation, error) {
+	operation, ok := f.operations[id]
+	if !ok {
+		return store.Operation{}, store.ErrNotFound
+	}
+	return operation, nil
+}
+
+func (f *fakeMCPRepository) TransitionOperation(
+	_ context.Context,
+	id string,
+	from string,
+	to string,
+	_ *string,
+	_ *store.OperationResult,
+) (store.Operation, error) {
+	operation, ok := f.operations[id]
+	if !ok {
+		return store.Operation{}, store.ErrNotFound
+	}
+	if operation.Status != from {
+		return store.Operation{}, store.ErrConflict
+	}
+	operation.Status = to
+	now := time.Now().UTC()
+	if to == "executing" {
+		operation.StartedAt = &now
+	}
+	f.operations[id] = operation
+	return operation, nil
+}
+
+func (f *fakeMCPRepository) SetOperationResult(_ context.Context, id, status string, result store.OperationResult) (store.Operation, error) {
+	operation, ok := f.operations[id]
+	if !ok {
+		return store.Operation{}, store.ErrNotFound
+	}
+	operation.Status = status
+	operation.Result = &result
+	summary := result.Summary
+	if result.Error != "" {
+		summary = result.Error
+	}
+	operation.ResultSummary = &summary
+	now := time.Now().UTC()
+	operation.FinishedAt = &now
+	operation.UpdatedAt = now
 	f.operations[id] = operation
 	return operation, nil
 }

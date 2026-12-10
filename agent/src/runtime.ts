@@ -57,7 +57,7 @@ interface ToolExecution {
   id: string;
   tool: string;
   params: unknown;
-  status: "executed" | "failed";
+  status: "running" | "waiting_approval" | "approved" | "rejected" | "executing" | "executed" | "succeeded" | "failed";
   operationId?: string | undefined;
   result?: string | undefined;
   error?: string | undefined;
@@ -333,6 +333,28 @@ function operationIDFromResult(result: unknown): string | undefined {
   return undefined;
 }
 
+function toolExecutionStatus(result: unknown, isError: boolean): ToolExecution["status"] {
+  let current = result;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (!current || typeof current !== "object") break;
+    const record = current as Record<string, unknown>;
+    const status = record.status;
+    if (status === "pending_approval") return "waiting_approval";
+    if (status === "approved" || status === "rejected" || status === "executing" ||
+        status === "succeeded" || status === "failed") {
+      return status;
+    }
+    if (!record.structuredContent) break;
+    current = record.structuredContent;
+  }
+  return isError ? "failed" : "executed";
+}
+
+function isWriteTool(tool: string): boolean {
+  return ["scale_workload", "restart_workload", "delete_pod", "rollback_workload", "exec_in_pod"]
+    .includes(tool);
+}
+
 function resultText(content: unknown): string | undefined {
   if (!Array.isArray(content)) return undefined;
   for (const part of content) {
@@ -444,7 +466,7 @@ export async function startRun(request: RunRequest): Promise<void> {
           id: String(typed.toolCallId),
           tool: toolName(String(typed.toolName)),
           params: typed.args ?? {},
-          status: "executed",
+          status: "running",
         });
         addEvent(run, {
           type: "tool.started",
@@ -453,8 +475,8 @@ export async function startRun(request: RunRequest): Promise<void> {
             tool: toolName(String(typed.toolName)),
             params: typed.args ?? {},
             status: "running",
-            risk: "read",
-            requires_approval: false,
+            risk: isWriteTool(toolName(String(typed.toolName))) ? "high_risk" : "read",
+            requires_approval: isWriteTool(toolName(String(typed.toolName))),
           },
         });
         if (toolCalls >= MAX_TOOL_CALLS) {
@@ -467,7 +489,7 @@ export async function startRun(request: RunRequest): Promise<void> {
       if (typed.type === "tool_execution_end") {
         const execution = toolExecutions.get(String(typed.toolCallId));
         if (execution) {
-          execution.status = typed.isError ? "failed" : "executed";
+          execution.status = toolExecutionStatus(typed.result, Boolean(typed.isError));
           execution.result = resultSummary(typed.result);
           execution.error = typed.isError ? resultSummary(typed.result) : undefined;
           execution.operationId = operationIDFromResult(typed.result);
@@ -478,11 +500,11 @@ export async function startRun(request: RunRequest): Promise<void> {
             tool_call_id: typed.toolCallId,
             tool: toolName(String(typed.toolName)),
             params: typed.args ?? {},
-            status: typed.isError ? "failed" : "executed",
+            status: execution?.status ?? (typed.isError ? "failed" : "executed"),
             summary: resultSummary(typed.result),
             error: typed.isError ? resultSummary(typed.result) : undefined,
             operation_id: execution?.operationId,
-            requires_approval: false,
+            requires_approval: isWriteTool(toolName(String(typed.toolName))),
           },
         });
         return;

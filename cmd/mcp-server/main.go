@@ -96,6 +96,7 @@ func run() error {
 		Targets:       repository,
 		TargetStatus:  targetService,
 		Resources:     kube.NewResourceService(kubeClients),
+		Executor:      kube.NewKubernetesOperationExecutor(kubeClients),
 		Logger:        slog.Default(),
 	})
 

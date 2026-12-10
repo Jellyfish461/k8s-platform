@@ -16,32 +16,88 @@ type User struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
+type UserSummary struct {
+	ID          string    `json:"id"`
+	Email       string    `json:"email"`
+	DisplayName string    `json:"display_name"`
+	Role        auth.Role `json:"role"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+type OperationResult struct {
+	Summary    string         `json:"summary"`
+	Detail     map[string]any `json:"detail,omitempty"`
+	Error      string         `json:"error,omitempty"`
+	StartedAt  *time.Time     `json:"started_at,omitempty"`
+	FinishedAt *time.Time     `json:"finished_at,omitempty"`
+}
+
+type OperationApproval struct {
+	Decision  string       `json:"decision"`
+	Approver  *UserSummary `json:"approver,omitempty"`
+	Reason    string       `json:"reason"`
+	CreatedAt *time.Time   `json:"created_at,omitempty"`
+	DecidedAt *time.Time   `json:"decided_at,omitempty"`
+}
+
 type Operation struct {
-	ID         string          `json:"id"`
-	Tool       string          `json:"tool"`
-	Params     json.RawMessage `json:"params"`
-	Target     json.RawMessage `json:"target"`
-	Initiator  string          `json:"initiator"`
-	IncidentID *string         `json:"incident_id,omitempty"`
-	Status     string          `json:"status"`
-	Result     *string         `json:"result,omitempty"`
-	Auto       bool            `json:"auto"`
-	CreatedAt  time.Time       `json:"created_at"`
-	UpdatedAt  time.Time       `json:"updated_at"`
+	ID               string             `json:"id"`
+	Tool             string             `json:"tool"`
+	Params           json.RawMessage    `json:"params"`
+	Target           json.RawMessage    `json:"target"`
+	Initiator        string             `json:"initiator"`
+	InitiatorKind    string             `json:"initiator_kind"`
+	IncidentID       *string            `json:"incident_id,omitempty"`
+	Status           string             `json:"status"`
+	Result           *OperationResult   `json:"result,omitempty"`
+	ResultSummary    *string            `json:"result_summary,omitempty"`
+	Risk             string             `json:"risk"`
+	HighRisk         bool               `json:"high_risk"`
+	TargetID         string             `json:"target_id,omitempty"`
+	TargetName       string             `json:"target_name,omitempty"`
+	GuardrailStatus  string             `json:"guardrail_status"`
+	GuardrailReason  string             `json:"guardrail_reason,omitempty"`
+	DiagnosisID      string             `json:"diagnosis_id,omitempty"`
+	RemediationIndex *int               `json:"remediation_index,omitempty"`
+	Approval         *OperationApproval `json:"approval,omitempty"`
+	Auto             bool               `json:"auto"`
+	CreatedAt        time.Time          `json:"created_at"`
+	UpdatedAt        time.Time          `json:"updated_at"`
+	StartedAt        *time.Time         `json:"started_at,omitempty"`
+	FinishedAt       *time.Time         `json:"finished_at,omitempty"`
 }
 
 type OperationInput struct {
-	Tool       string
-	Params     json.RawMessage
-	Target     json.RawMessage
-	Initiator  string
-	IncidentID *string
-	Auto       bool
+	Tool             string
+	Params           json.RawMessage
+	Target           json.RawMessage
+	Initiator        string
+	IncidentID       *string
+	Auto             bool
+	Status           string
+	TargetID         string
+	TargetName       string
+	GuardrailStatus  string
+	GuardrailReason  string
+	DiagnosisID      string
+	RemediationIndex *int
+	HighRisk         *bool
+	Risk             string
+	Result           *OperationResult
+	ResultString     string
 }
 
 type OperationFilter struct {
-	Status string
-	Limit  int
+	Tools      []string
+	Statuses   []string
+	Initiators []string
+	IncidentID string
+	TargetID   string
+	Namespace  string
+	From       *time.Time
+	To         *time.Time
+	Page       int
+	PageSize   int
 }
 
 type Decision struct {
@@ -50,6 +106,13 @@ type Decision struct {
 	ApproverName string
 	Approve      bool
 	Reason       string
+}
+
+type OperationPage struct {
+	Items    []Operation `json:"items"`
+	Total    int         `json:"total"`
+	Page     int         `json:"page"`
+	PageSize int         `json:"page_size"`
 }
 
 type WhitelistRule struct {
