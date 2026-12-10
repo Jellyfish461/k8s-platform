@@ -7,6 +7,8 @@ CREATE TABLE inspection_reports (
     status text NOT NULL CHECK (status IN ('ok', 'warn', 'crit')),
     started_at timestamptz NOT NULL,
     finished_at timestamptz NOT NULL,
+    check_count integer NOT NULL DEFAULT 0 CHECK (check_count >= 0),
+    findings_count integer NOT NULL DEFAULT 0 CHECK (findings_count >= 0),
     duration_ms integer NOT NULL CHECK (duration_ms >= 0),
     summary text NOT NULL DEFAULT '',
     notes text NOT NULL DEFAULT '',
