@@ -29,7 +29,7 @@ Redis 只保存可重建的去重 / 成组窗口；信号与故障事实始终�
 
 ## 业务集群接入
 
-`platform` 需要一个指向业务集群的 kubeconfig，且 context 固定为
+`platform` 和 `mcp-server` 需要一个指向业务集群的 kubeconfig，且 context 固定为
 `k8s-business`。Compose 将该文件只读挂载到
 `/run/secrets/kubeconfig`；宿主路径由 `deploy/.env` 的
 `PLATFORM_KUBECONFIG_PATH` 指定，未设置时 compose 会直接报错，避免静默挂载

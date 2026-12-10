@@ -17,7 +17,7 @@ orderSystem:
   image:
     repository: ghcr.io/jellyfish461/k8s-platform-order-system
     tag: dev
-    pullPolicy: IfNotPresent
+    pullPolicy: Always
   nodeSelector:
     kubernetes.io/hostname: k8s-worker1
   nginx:

@@ -73,6 +73,100 @@ alertmanager:
 grafana:
   enabled: true
   adminPassword: __GRAFANA_ADMIN_PASSWORD__
+  env:
+    GF_PLUGINS_DISABLE_PLUGINS: "cloudwatch,elasticsearch,grafana-azure-monitor-datasource,grafana-postgresql-datasource,grafana-pyroscope-datasource"
+  dashboardProviders:
+    platform.yaml:
+      apiVersion: 1
+      providers:
+        - name: platform
+          orgId: 1
+          folder: K8s Platform
+          type: file
+          disableDeletion: false
+          editable: true
+          options:
+            path: /var/lib/grafana/dashboards/platform
+  dashboards:
+    platform:
+      order-system:
+        json: |
+          {
+            "annotations": {"list": []},
+            "editable": true,
+            "fiscalYearStartMonth": 0,
+            "graphTooltip": 0,
+            "id": null,
+            "links": [],
+            "panels": [
+              {
+                "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+                "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
+                "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+                "id": 1,
+                "options": {"legend": {"calcs": ["mean", "max"], "displayMode": "table", "placement": "bottom"}, "tooltip": {"mode": "single", "sort": "none"}},
+                "targets": [{"expr": "sum(rate(order_api_request_duration_seconds_count{namespace=\"business\", path=\"/api/orders\"}[5m]))", "legendFormat": "orders"}, {"expr": "sum(rate(order_api_request_duration_seconds_count{namespace=\"business\"}[5m]))", "legendFormat": "all"}],
+                "title": "Order API QPS",
+                "type": "timeseries"
+              },
+              {
+                "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+                "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+                "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+                "id": 2,
+                "options": {"legend": {"calcs": ["mean", "max"], "displayMode": "table", "placement": "bottom"}, "tooltip": {"mode": "single", "sort": "none"}},
+                "targets": [{"expr": "histogram_quantile(0.95, sum(rate(order_api_request_duration_seconds_bucket{namespace=\"business\"}[5m])) by (le))", "legendFormat": "p95"}],
+                "title": "Order API Latency p95",
+                "type": "timeseries"
+              },
+              {
+                "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+                "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+                "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+                "id": 3,
+                "options": {"legend": {"calcs": ["last", "max"], "displayMode": "table", "placement": "bottom"}, "tooltip": {"mode": "single", "sort": "none"}},
+                "targets": [{"expr": "order_worker_consumer_lag_seconds{namespace=\"business\"}", "legendFormat": "consumer lag"}],
+                "title": "Order Consumer Lag",
+                "type": "timeseries"
+              },
+              {
+                "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+                "fieldConfig": {"defaults": {"unit": "percentunit", "max": 1, "min": 0}, "overrides": []},
+                "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+                "id": 4,
+                "options": {"legend": {"calcs": ["last", "mean"], "displayMode": "table", "placement": "bottom"}, "tooltip": {"mode": "single", "sort": "none"}},
+                "targets": [{"expr": "sum(rate(order_api_cache_hits_total{namespace=\"business\"}[5m])) / clamp_min(sum(rate(order_api_cache_lookups_total{namespace=\"business\"}[5m])), 0.000001)", "legendFormat": "hit ratio"}],
+                "title": "Order Cache Hit Ratio",
+                "type": "timeseries"
+              }
+            ],
+            "refresh": "30s",
+            "schemaVersion": 41,
+            "tags": ["k8s-platform", "orders"],
+            "templating": {
+              "list": [
+                {
+                  "current": {"selected": false, "text": "Prometheus", "value": "prometheus"},
+                  "hide": 2,
+                  "includeAll": false,
+                  "label": "Prometheus",
+                  "name": "prometheus",
+                  "options": [],
+                  "query": "prometheus",
+                  "refresh": 1,
+                  "regex": "",
+                  "type": "datasource"
+                }
+              ]
+            },
+            "time": {"from": "now-3h", "to": "now"},
+            "timepicker": {},
+            "timezone": "browser",
+            "title": "Mini Order System",
+            "uid": "k8s-platform-orders",
+            "version": 1,
+            "weekStart": ""
+          }
   livenessProbe:
     initialDelaySeconds: 300
     timeoutSeconds: 10
@@ -124,6 +218,10 @@ prometheusOperator:
       memory: 384Mi
 
 kube-state-metrics:
+  image:
+    registry: m.daocloud.io
+    repository: registry.k8s.io/kube-state-metrics/kube-state-metrics
+    tag: v2.20.0
   nodeSelector:
     kubernetes.io/hostname: k8s-worker2
   resources:
