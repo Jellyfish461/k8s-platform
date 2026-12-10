@@ -17,6 +17,7 @@ import (
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/inspection"
+	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/targets"
@@ -41,6 +42,7 @@ type Options struct {
 	Targets       *targets.Service
 	Observability IncidentObservability
 	Inspections   store.InspectionRepository
+	Knowledge     *knowledge.Service
 	InspectionRun inspection.Runner
 	Executor      OperationExecutor
 }
@@ -50,6 +52,7 @@ type server struct {
 	signer         *auth.Signer
 	converger      *convergence.Service
 	inspections    store.InspectionRepository
+	knowledge      *knowledge.Service
 	inspectionRun  inspection.Runner
 	opts           Options
 	runMu          sync.Mutex
@@ -65,6 +68,7 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 		signer:        signer,
 		converger:     opts.Converger,
 		inspections:   opts.Inspections,
+		knowledge:     opts.Knowledge,
 		inspectionRun: opts.InspectionRun,
 		opts:          opts,
 	}
@@ -99,6 +103,13 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 	authenticated.GET("/targets/:targetId/status", s.getTargetStatus)
 	authenticated.GET("/inspection-reports", s.listInspectionReports)
 	authenticated.GET("/inspection-reports/:reportId", s.getInspectionReport)
+	authenticated.GET("/knowledge", s.listKnowledge)
+	authenticated.POST("/knowledge", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.createKnowledge)
+	authenticated.POST("/knowledge/search", s.searchKnowledge)
+	authenticated.GET("/knowledge/:entryId", s.getKnowledge)
+	authenticated.PUT("/knowledge/:entryId", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.updateKnowledge)
+	authenticated.DELETE("/knowledge/:entryId", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.deleteKnowledge)
+	authenticated.POST("/incidents/:id/case-draft", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.createIncidentCaseDraft)
 	authenticated.POST("/targets/:targetId/test-connection", s.testTargetConnection)
 	authenticated.POST("/targets", auth.RequireRoles(auth.RoleAdmin), s.createTarget)
 	authenticated.PATCH("/targets/:targetId", auth.RequireRoles(auth.RoleAdmin), s.updateTarget)

@@ -119,3 +119,15 @@ wsl.exe -d k8s-dev --exec bash -lc 'cd ~/k8s-platform/web && pnpm dev --host 0.0
    已部署时，确认平台故障列表出现对应信号/故障。
 6. 恢复 `order-worker --replicas=1`，确认告警 resolved、订单继续入库；再执行一次 `make env` 验证
    Helm 可重复部署且中间件 Secret 未被业务 chart 改写。
+
+## Ticket 25 现场验收（待用户授权部署）
+
+知识库 API、pgvector 迁移、混合检索、MCP 工具、SOP 注入、案例草稿和真实 UI 已在 `k8s-dev` 完成自动化验证；
+未执行 `make deploy`，未改动 `k8s-ops` 或任何既有 VM。用户授权部署后按以下步骤验收：
+
+1. 确认平台 PG 运行 `pgvector/pgvector:pg16`，迁移版本为 15，五篇内置 SOP 只在首次迁移插入；编辑一篇 SOP 后重启或迁移，确认用户修改不被覆盖。
+2. 在知识库页分别用中文关键词、类型 / 标签 / 中间件过滤检索；配置 `EMBEDDING_*` 后确认条目变为 embedding ready，检索结果合并关键词与语义命中。
+3. 停用或填错 embedding endpoint 后新建 / 更新条目，确认条目仍保存但 embedding failed；检索返回明确的“仅关键词”降级提示。
+4. 在 diagnose 会话调用 `tools/list` 确认 `search_knowledge` 只读；调用后检查操作审计的发起者、参数、状态和结果摘要。
+5. 关闭一个 CrashLoop 故障，点「沉淀为案例」，确认预填信号、诊断、处置和关联故障；编辑发布后重新触发同类故障。
+6. 触发一键诊断，用假 LLM 捕获请求体或检查 Agent 运行上下文，确认 `kb_refs` 对应 SOP 正文已注入且超过 6000 字符时截断；最终 Agent 回答引用知识条目。

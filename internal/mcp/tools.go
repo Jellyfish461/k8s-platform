@@ -128,3 +128,30 @@ func getOperationTool() map[string]any {
 		},
 	}
 }
+
+func searchKnowledgeTool() map[string]any {
+	return map[string]any{
+		"name":        "search_knowledge",
+		"description": "按关键词与语义混合检索已发布的 SOP 和案例。",
+		"inputSchema": map[string]any{
+			"type":     "object",
+			"required": []string{"q"},
+			"properties": map[string]any{
+				"q":               map[string]any{"type": "string", "minLength": 1},
+				"type":            map[string]any{"type": "string", "enum": []string{"sop", "case"}},
+				"tag":             map[string]any{"type": "string"},
+				"middleware_type": map[string]any{"type": "string", "enum": []string{"redis", "kafka", "mysql", "nginx"}},
+				"incident_ref":    map[string]any{"type": "string"},
+				"page":            map[string]any{"type": "integer", "minimum": 1, "default": 1},
+				"page_size":       map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+			},
+			"additionalProperties": false,
+		},
+		"annotations": map[string]any{
+			"readOnlyHint":    true,
+			"destructiveHint": false,
+			"idempotentHint":  true,
+			"openWorldHint":   false,
+		},
+	}
+}

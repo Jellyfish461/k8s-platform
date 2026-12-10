@@ -1,0 +1,231 @@
+package knowledge
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"k8s-platform/internal/store"
+)
+
+const (
+	TypeSOP  = "sop"
+	TypeCase = "case"
+
+	StatusDraft     = "draft"
+	StatusPublished = "published"
+
+	promptBodyRunes = 6000
+)
+
+type Embedder interface {
+	Embed(ctx context.Context, text string) ([]float32, error)
+}
+
+type Service struct {
+	repo           store.Repository
+	embedder       Embedder
+	embeddingAwait time.Duration
+}
+
+func NewService(repo store.Repository, embedder Embedder, embeddingAwait time.Duration) *Service {
+	if embeddingAwait <= 0 {
+		embeddingAwait = 5 * time.Second
+	}
+	return &Service{repo: repo, embedder: embedder, embeddingAwait: embeddingAwait}
+}
+
+func (s *Service) List(ctx context.Context, filter store.KnowledgeFilter) (store.KnowledgePage, error) {
+	result, err := s.repo.ListKnowledgeEntries(ctx, filter)
+	if err != nil {
+		return store.KnowledgePage{}, err
+	}
+	return result, nil
+}
+
+func (s *Service) Get(ctx context.Context, id string) (store.KnowledgeEntry, error) {
+	return s.repo.GetKnowledgeEntry(ctx, id)
+}
+
+func (s *Service) Create(ctx context.Context, input store.KnowledgeInput) (store.KnowledgeEntry, error) {
+	if err := validateInput(input); err != nil {
+		return store.KnowledgeEntry{}, err
+	}
+	entry, err := s.repo.CreateKnowledgeEntry(ctx, input)
+	if err != nil {
+		return store.KnowledgeEntry{}, err
+	}
+	return s.generateEmbedding(ctx, entry)
+}
+
+func (s *Service) Update(ctx context.Context, id string, input store.KnowledgeInput) (store.KnowledgeEntry, error) {
+	if err := validateInput(input); err != nil {
+		return store.KnowledgeEntry{}, err
+	}
+	entry, err := s.repo.UpdateKnowledgeEntry(ctx, id, input)
+	if err != nil {
+		return store.KnowledgeEntry{}, err
+	}
+	return s.generateEmbedding(ctx, entry)
+}
+
+func (s *Service) Delete(ctx context.Context, id string) error {
+	return s.repo.DeleteKnowledgeEntry(ctx, id)
+}
+
+func (s *Service) Search(ctx context.Context, filter store.KnowledgeFilter) (store.KnowledgePage, error) {
+	warning := ""
+	if strings.TrimSpace(filter.Query) != "" && s.embedder != nil {
+		embedCtx, cancel := context.WithTimeout(ctx, s.embeddingAwait)
+		embedding, err := s.embedder.Embed(embedCtx, searchInput(filter.Query))
+		cancel()
+		if err != nil {
+			warning = "语义检索暂不可用，已降级为仅关键词检索"
+		} else {
+			filter.Embedding = embedding
+		}
+	}
+	result, err := s.repo.SearchKnowledge(ctx, filter)
+	if err != nil {
+		return store.KnowledgePage{}, err
+	}
+	if warning != "" {
+		result.Warning = warning
+	}
+	return result, nil
+}
+
+func (s *Service) PromptRefs(ctx context.Context, refs []string) ([]store.KnowledgeEntry, error) {
+	return s.repo.ListKnowledgeEntriesByIDs(ctx, refs)
+}
+
+func (s *Service) CreateCaseDraft(
+	ctx context.Context,
+	detail store.IncidentDetail,
+	request store.KnowledgeInput,
+) (store.KnowledgeEntry, error) {
+	if detail.Incident.Status != "closed" {
+		return store.KnowledgeEntry{}, store.ErrConflict
+	}
+	if request.Title == "" {
+		request.Title = detail.Incident.Title + " 案例复盘"
+	}
+	request.Summary = strings.TrimSpace(request.Summary)
+	if request.Summary == "" {
+		request.Summary = fmt.Sprintf(
+			"故障 %s 于 %s 关闭，严重级别 %s。",
+			detail.Incident.ID,
+			closedAt(detail.Incident.ClosedAt),
+			detail.Incident.Severity,
+		)
+	}
+	request.Body = incidentCaseBody(detail, request.Body)
+	request.Type = TypeCase
+	request.Status = StatusDraft
+	request.IncidentRef = detail.Incident.ID
+	return s.Create(ctx, request)
+}
+
+func (s *Service) generateEmbedding(ctx context.Context, entry store.KnowledgeEntry) (store.KnowledgeEntry, error) {
+	if s.embedder == nil {
+		return s.repo.SetKnowledgeEmbedding(ctx, entry.ID, nil, "embedding endpoint is not configured")
+	}
+	embedCtx, cancel := context.WithTimeout(ctx, s.embeddingAwait)
+	embedding, err := s.embedder.Embed(embedCtx, searchInput(entry.Title+"\n"+entry.Summary+"\n"+entry.Body+"\n"+strings.Join(entry.Tags, " ")))
+	cancel()
+	if err != nil {
+		return s.repo.SetKnowledgeEmbedding(ctx, entry.ID, nil, "embedding endpoint unavailable")
+	}
+	return s.repo.SetKnowledgeEmbedding(ctx, entry.ID, embedding, "")
+}
+
+func searchInput(text string) string {
+	return strings.TrimSpace(text)
+}
+
+func validateInput(input store.KnowledgeInput) error {
+	if input.Type != TypeSOP && input.Type != TypeCase {
+		return errors.New("type must be sop or case")
+	}
+	if input.Title == "" || strings.TrimSpace(input.Body) == "" {
+		return errors.New("title and body are required")
+	}
+	if input.Status != StatusDraft && input.Status != StatusPublished {
+		return errors.New("status must be draft or published")
+	}
+	switch input.MiddlewareType {
+	case "", "redis", "kafka", "mysql", "nginx":
+	default:
+		return errors.New("middleware_type is invalid")
+	}
+	return nil
+}
+
+func incidentCaseBody(detail store.IncidentDetail, extra string) string {
+	var body strings.Builder
+	body.WriteString("# 故障复盘案例\n\n## 概要\n\n")
+	fmt.Fprintf(
+		&body,
+		"- 故障：%s\n- 状态：%s\n- 严重级别：%s\n- 开启：%s\n- 关闭：%s\n- 处置说明：%s\n",
+		detail.Incident.ID,
+		detail.Incident.Status,
+		detail.Incident.Severity,
+		detail.Incident.OpenedAt.Format(time.RFC3339),
+		closedAt(detail.Incident.ClosedAt),
+		detail.Incident.Resolution,
+	)
+
+	body.WriteString("\n## 信号\n\n")
+	for _, signal := range detail.Signals {
+		fmt.Fprintf(
+			&body,
+			"- %s / %s：%s（%s，%s，count=%d）\n",
+			signal.Kind,
+			signal.Name,
+			signal.Message,
+			signal.Severity,
+			signal.Status,
+			signal.Count,
+		)
+	}
+
+	body.WriteString("\n## 诊断\n\n")
+	for _, diagnosis := range detail.Diagnoses {
+		fmt.Fprintf(&body, "### %s\n\n%s\n\n", diagnosis.Source, diagnosis.Summary)
+		for _, cause := range diagnosis.RootCauses {
+			fmt.Fprintf(&body, "- 根因候选：%s（置信度 %.2f）\n", cause.Cause, cause.Confidence)
+		}
+	}
+
+	body.WriteString("\n## 处置\n\n")
+	for _, operation := range detail.Operations {
+		summary := ""
+		if operation.ResultSummary != nil {
+			summary = *operation.ResultSummary
+		}
+		fmt.Fprintf(&body, "- %s：%s（%s，发起者 %s）\n", operation.Tool, summary, operation.Status, operation.Initiator)
+	}
+	if strings.TrimSpace(extra) != "" {
+		body.WriteString("\n## 补充说明\n\n")
+		body.WriteString(strings.TrimSpace(extra))
+		body.WriteString("\n")
+	}
+	return body.String()
+}
+
+func closedAt(value *time.Time) string {
+	if value == nil {
+		return ""
+	}
+	return value.Format(time.RFC3339)
+}
+
+func TruncatePromptBody(body string) string {
+	runes := []rune(strings.TrimSpace(body))
+	if len(runes) <= promptBodyRunes {
+		return strings.TrimSpace(body)
+	}
+	return strings.TrimSpace(string(runes[:promptBodyRunes])) + "\n\n[已截断]"
+}

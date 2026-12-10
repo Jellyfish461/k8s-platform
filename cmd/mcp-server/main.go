@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/mcp"
 	"k8s-platform/internal/middleware"
@@ -84,6 +85,11 @@ func run() error {
 		middleware.NewNginxCollector(kube.NewNginxConfigTestService(kubeClients), businessKubeconfig),
 	)
 	targetService := targets.NewService(repository, kubeClients, slog.Default(), targets.WithMiddleware(middlewareManager))
+	var embedder knowledge.Embedder
+	if embeddingBaseURL := env("EMBEDDING_BASE_URL", ""); embeddingBaseURL != "" && env("EMBEDDING_MODEL", "") != "" {
+		embedder = knowledge.NewOpenAIEmbedder(embeddingBaseURL, env("EMBEDDING_API_KEY", ""), env("EMBEDDING_MODEL", ""))
+	}
+	knowledgeService := knowledge.NewService(repository, embedder, 5*time.Second)
 
 	addr := env("MCP_HTTP_ADDR", ":8081")
 	version := env("MCP_VERSION", "dev")
@@ -96,6 +102,7 @@ func run() error {
 		Targets:       repository,
 		TargetStatus:  targetService,
 		Resources:     kube.NewResourceService(kubeClients),
+		Knowledge:     knowledgeService,
 		Executor:      kube.NewKubernetesOperationExecutor(kubeClients),
 		Logger:        slog.Default(),
 	})

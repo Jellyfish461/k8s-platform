@@ -4,7 +4,7 @@
 
 **Blocked by:** 19
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 - [ ] 知识库页可新建 / 编辑 / 搜索 SOP 与案例；全文搜索对中文可用
 - [ ] 混合检索：关键词与语义各命中一次的测试；embedding endpoint 不可达时降级为仅全文并有提示
@@ -17,3 +17,4 @@
 ## Comments
 
 - 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。
+- 2026-12-10 22:17 +08:00: claimed by /root/ticket25_impl at 2026-12-10 22:17 +08:00

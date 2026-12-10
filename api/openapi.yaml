@@ -2684,6 +2684,8 @@ components:
         page_size:
           type: integer
           minimum: 1
+        warning:
+          type: string
 
     KnowledgeSearchRequest:
       type: object

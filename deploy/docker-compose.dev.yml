@@ -2,7 +2,7 @@ name: k8s-platform
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: ${PLATFORM_PG_USER:?set PLATFORM_PG_USER in deploy/.env}
       POSTGRES_PASSWORD: ${PLATFORM_PG_PASSWORD:?set PLATFORM_PG_PASSWORD in deploy/.env}

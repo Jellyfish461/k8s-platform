@@ -21,6 +21,7 @@ import (
 	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/eventmanager"
 	"k8s-platform/internal/inspection"
+	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/middleware"
 	"k8s-platform/internal/obs"
@@ -160,6 +161,13 @@ func run() error {
 	}
 	defer func() { _ = repository.Close() }()
 
+	var embedder knowledge.Embedder
+	if embeddingBaseURL := env("EMBEDDING_BASE_URL", ""); embeddingBaseURL != "" &&
+		env("EMBEDDING_MODEL", "") != "" {
+		embedder = knowledge.NewOpenAIEmbedder(embeddingBaseURL, env("EMBEDDING_API_KEY", ""), env("EMBEDDING_MODEL", ""))
+	}
+	knowledgeService := knowledge.NewService(repository, embedder, 5*time.Second)
+
 	passwordHash, err := auth.HashPassword(adminPassword)
 	if err != nil {
 		return fmt.Errorf("hash admin password: %w", err)
@@ -267,6 +275,7 @@ func run() error {
 		Targets:       targetService,
 		Observability: observability,
 		Inspections:   repository,
+		Knowledge:     knowledgeService,
 		InspectionRun: inspectionScheduler,
 		Executor:      operationexecutor.NewClient(mcpURL, internalToken),
 	})

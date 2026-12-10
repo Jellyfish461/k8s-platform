@@ -34,6 +34,7 @@ type Repository interface {
 	ListEvents(ctx context.Context, filter store.EventFilter) (store.EventPage, error)
 	ListInspectionReports(ctx context.Context, filter store.InspectionReportFilter) (store.InspectionReportPage, error)
 	GetInspectionReport(ctx context.Context, id string) (store.InspectionReportDetail, error)
+	SearchKnowledge(ctx context.Context, filter store.KnowledgeFilter) (store.KnowledgePage, error)
 	CreateOperation(ctx context.Context, input store.OperationInput) (store.Operation, error)
 	CompleteOperation(ctx context.Context, id, status, result string) (store.Operation, error)
 	GetOperation(ctx context.Context, id string) (store.Operation, error)
@@ -49,6 +50,7 @@ type Options struct {
 	Targets       TargetProvider
 	TargetStatus  TargetStatusProvider
 	Resources     ResourceProvider
+	Knowledge     KnowledgeSearcher
 	Executor      kube.OperationExecutor
 	Logger        *slog.Logger
 }
@@ -65,6 +67,10 @@ type TargetStatusProvider interface {
 type ResourceProvider interface {
 	GetResource(ctx context.Context, kubeconfigPath, namespace, kind, name string) (kube.ResourceResult, error)
 	DescribeResource(ctx context.Context, kubeconfigPath, namespace, kind, name string) (kube.ResourceDescription, error)
+}
+
+type KnowledgeSearcher interface {
+	Search(ctx context.Context, filter store.KnowledgeFilter) (store.KnowledgePage, error)
 }
 
 type Server struct {
@@ -377,6 +383,50 @@ func (s *Server) executeTool(ctx context.Context, current principal, name string
 			return toolError(err.Error()), err.Error()
 		}
 		return toolSuccess(page), fmt.Sprintf("返回 %d 条 Kubernetes 事件（共 %d 条）", len(page.Items), page.Total)
+	case "search_knowledge":
+		var args struct {
+			Query          string `json:"q"`
+			Type           string `json:"type"`
+			Tag            string `json:"tag"`
+			MiddlewareType string `json:"middleware_type"`
+			IncidentRef    string `json:"incident_ref"`
+			Page           int    `json:"page"`
+			PageSize       int    `json:"page_size"`
+		}
+		if err := json.Unmarshal(arguments, &args); err != nil {
+			return toolError("参数格式不正确"), "参数格式不正确"
+		}
+		args.Query = strings.TrimSpace(args.Query)
+		if args.Query == "" {
+			return toolError("q 必填"), "q 必填"
+		}
+		if args.Page < 1 {
+			args.Page = 1
+		}
+		if args.PageSize < 1 {
+			args.PageSize = 20
+		}
+		if args.PageSize > 100 {
+			args.PageSize = 100
+		}
+		if s.opts.Knowledge == nil {
+			return toolError("知识检索服务未配置"), "知识检索服务未配置"
+		}
+		page, err := s.opts.Knowledge.Search(ctx, store.KnowledgeFilter{
+			Query:          args.Query,
+			Type:           args.Type,
+			Tag:            args.Tag,
+			MiddlewareType: args.MiddlewareType,
+			IncidentRef:    args.IncidentRef,
+			Status:         "published",
+			Role:           "system",
+			Page:           args.Page,
+			PageSize:       args.PageSize,
+		})
+		if err != nil {
+			return toolError("知识检索失败"), "知识检索失败"
+		}
+		return toolSuccess(page), fmt.Sprintf("返回 %d 个知识条目", len(page.Items))
 	case "list_inspection_reports":
 		page, summary, err := s.listInspectionReports(ctx, arguments)
 		if err != nil {
@@ -714,6 +764,7 @@ func toolsForMode(mode auth.SessionMode) []map[string]any {
 		queryLogsTool(),
 		getTargetStatusTool(),
 		listInspectionReportsTool(),
+		searchKnowledgeTool(),
 		getResourceTool(),
 		describeResourceTool(),
 		getOperationTool(),

@@ -1365,6 +1365,7 @@ export interface components {
             total: number;
             page: number;
             page_size: number;
+            warning?: string;
         };
         KnowledgeSearchRequest: {
             q?: string;

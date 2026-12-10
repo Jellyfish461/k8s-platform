@@ -36,6 +36,15 @@ type Repository interface {
 	GetIncident(ctx context.Context, id string) (IncidentDetail, error)
 	UpsertDiagnosis(ctx context.Context, diagnosis Diagnosis) (Diagnosis, error)
 
+	ListKnowledgeEntries(ctx context.Context, filter KnowledgeFilter) (KnowledgePage, error)
+	GetKnowledgeEntry(ctx context.Context, id string) (KnowledgeEntry, error)
+	CreateKnowledgeEntry(ctx context.Context, input KnowledgeInput) (KnowledgeEntry, error)
+	UpdateKnowledgeEntry(ctx context.Context, id string, input KnowledgeInput) (KnowledgeEntry, error)
+	DeleteKnowledgeEntry(ctx context.Context, id string) error
+	SearchKnowledge(ctx context.Context, filter KnowledgeFilter) (KnowledgePage, error)
+	SetKnowledgeEmbedding(ctx context.Context, id string, embedding []float32, errorMessage string) (KnowledgeEntry, error)
+	ListKnowledgeEntriesByIDs(ctx context.Context, ids []string) ([]KnowledgeEntry, error)
+
 	ListOperations(ctx context.Context, filter OperationFilter) (OperationPage, error)
 	GetOperation(ctx context.Context, id string) (Operation, error)
 	CreateOperation(ctx context.Context, input OperationInput) (Operation, error)

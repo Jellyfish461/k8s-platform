@@ -1,0 +1,32 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { api } from "@/api/endpoints";
+
+describe("knowledge endpoints", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.localStorage.clear();
+  });
+
+  it("uses POST for hybrid knowledge search", async () => {
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+      new Response(JSON.stringify({ items: [], total: 0, page: 1, page_size: 20 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+
+    await api.searchKnowledge({ q: "退出码", type: "sop", page_size: 20 });
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [input, init] = fetcher.mock.calls[0];
+    expect(input).toBe("/api/v1/knowledge/search");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      q: "退出码",
+      type: "sop",
+      page_size: 20,
+    });
+  });
+});

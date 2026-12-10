@@ -320,6 +320,22 @@ export const api = {
     );
   },
 
+  searchKnowledge(body: {
+    q?: string;
+    type?: KnowledgeEntry["type"];
+    tag?: string;
+    middleware_type?: KnowledgeEntry["middleware_type"];
+    incident_ref?: string;
+    page?: number;
+    page_size?: number;
+  }) {
+    return request<KnowledgeEntryPage>(
+      "/knowledge/search",
+      { method: "POST", body: JSON.stringify(body) },
+      "searchKnowledge",
+    );
+  },
+
   listConversations(page = 1, pageSize = 30) {
     return request<ConversationPage>(
       `/conversations${qs({ page, page_size: pageSize })}`,

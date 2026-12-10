@@ -16,6 +16,7 @@ import (
 
 	"k8s-platform/internal/agentclient"
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/store"
 )
 
@@ -125,7 +126,7 @@ func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequ
 	if incidentID != "" {
 		detail, err := s.repo.GetIncident(ctx, incidentID)
 		if err == nil {
-			runContext.Incident = &agentclient.IncidentPrompt{
+			incidentPrompt := &agentclient.IncidentPrompt{
 				ID:            detail.Incident.ID,
 				Title:         detail.Incident.Title,
 				Status:        detail.Incident.Status,
@@ -139,6 +140,25 @@ func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequ
 				RuleDiagnosis: incidentRuleDiagnosisPrompt(detail.Diagnoses),
 				Timeline:      incidentTimelinePrompt(detail.Timeline),
 			}
+			if incidentPrompt.RuleDiagnosis != nil && len(incidentPrompt.RuleDiagnosis.KBRefs) > 0 {
+				sopBodies, refErr := s.repo.ListKnowledgeEntriesByIDs(ctx, incidentPrompt.RuleDiagnosis.KBRefs)
+				if refErr == nil {
+					sopByRef := make(map[string]store.KnowledgeEntry, len(sopBodies))
+					for _, sop := range sopBodies {
+						sopByRef[sop.ID] = sop
+					}
+					incidentPrompt.KnowledgeRefs = make([]agentclient.KnowledgePrompt, 0, len(sopBodies))
+					for _, ref := range incidentPrompt.RuleDiagnosis.KBRefs {
+						if sop, found := sopByRef[ref]; found {
+							incidentPrompt.KnowledgeRefs = append(incidentPrompt.KnowledgeRefs, agentclient.KnowledgePrompt{
+								Ref:  ref,
+								Body: knowledge.TruncatePromptBody(sop.Body),
+							})
+						}
+					}
+				}
+			}
+			runContext.Incident = incidentPrompt
 		}
 	}
 	return runContext

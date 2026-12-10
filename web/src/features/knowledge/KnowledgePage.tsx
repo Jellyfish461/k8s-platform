@@ -19,6 +19,7 @@ import {
   Segmented,
   Select,
   Tabs,
+  Alert,
   message,
 } from "antd";
 import { useEffect, useMemo, useState } from "react";
@@ -131,8 +132,8 @@ export function KnowledgePage() {
       tagFilter,
     ],
     queryFn: () =>
-      api.listKnowledgeEntries({
-        q: debouncedSearch || undefined,
+      api.searchKnowledge({
+        q: debouncedSearch,
         type: typeFilter === "all" ? undefined : typeFilter,
         middleware_type:
           middlewareFilter === "all"
@@ -313,6 +314,10 @@ export function KnowledgePage() {
           },
         ]}
       />
+
+      {listQuery.data?.warning ? (
+        <Alert type="warning" showIcon message={listQuery.data.warning} />
+      ) : null}
 
       <div className="knowledge-layout">
         <aside className="surface knowledge-list-pane">

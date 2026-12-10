@@ -1468,7 +1468,10 @@ export function IncidentDetailPage() {
               <Button onClick={() => setCloseOpen(true)}>关闭故障</Button>
             ) : null}
             {incident.status === "closed" && canWrite ? (
-              <Button disabled title="案例沉淀将在知识库工单中开放">
+              <Button onClick={() => setCaseOpen(true)}>沉淀为案例</Button>
+            ) : null}
+            {incident.status === "closed" && !canWrite ? (
+              <Button disabled title="只有管理员或审批者可以沉淀案例">
                 沉淀为案例
               </Button>
             ) : null}

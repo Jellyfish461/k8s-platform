@@ -1221,6 +1221,7 @@ type fakeRepository struct {
 	conversations map[string]store.Conversation
 	runEvents     map[string][]store.StoredRunEvent
 	runs          map[string]store.AgentRun
+	knowledge     map[string]store.KnowledgeEntry
 	eventSeq      map[string]int64
 	alertSeq      int
 	operationSeq  int
