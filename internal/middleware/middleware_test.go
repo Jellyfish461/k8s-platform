@@ -1,0 +1,116 @@
+package middleware
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kubernetes "k8s.io/client-go/kubernetes"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
+
+	"k8s-platform/internal/store"
+)
+
+type fixedClientProvider struct {
+	client kubernetes.Interface
+}
+
+func (p fixedClientProvider) Client(string) (kubernetes.Interface, error) {
+	return p.client, nil
+}
+
+type recordedCollector struct {
+	name string
+	err  error
+}
+
+func (c *recordedCollector) Name() string { return c.name }
+func (c *recordedCollector) Collect(context.Context, store.Target, Credentials) ([]store.TargetCheck, map[string]any, error) {
+	return []store.TargetCheck{{Key: c.name, Status: "ok"}}, map[string]any{"collected": true}, c.err
+}
+
+func TestManagerCollectsFourMiddlewareTypes(t *testing.T) {
+	manager := NewManager(
+		stubCredentials{value: strings.Repeat("s", 32)},
+		&recordedCollector{name: "redis"},
+		&recordedCollector{name: "kafka"},
+		&recordedCollector{name: "mysql"},
+		&recordedCollector{name: "nginx"},
+	)
+	for _, middlewareType := range []string{"redis", "kafka", "mysql", "nginx"} {
+		checks, details, err := manager.Collect(context.Background(), store.Target{Type: middlewareType})
+		if err != nil || len(checks) != 1 || checks[0].Key != middlewareType || details["collected"] != true {
+			t.Fatalf("%s collector result: checks=%+v details=%+v err=%v", middlewareType, checks, details, err)
+		}
+	}
+}
+
+func TestManagerRedactsCollectorError(t *testing.T) {
+	secret := strings.Repeat("s", 32)
+	manager := NewManager(
+		stubCredentials{value: secret},
+		&recordedCollector{name: "redis", err: errors.New("failed password=" + secret)},
+	)
+	_, _, err := manager.Collect(context.Background(), store.Target{Type: "redis"})
+	if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("secret was not redacted: %v", err)
+	}
+}
+
+type stubCredentials struct {
+	value string
+}
+
+func (p stubCredentials) Credentials(context.Context, store.Target) (Credentials, error) {
+	return Credentials{"value": p.value}, nil
+}
+
+func TestSecretCredentialProviderCachesAndReportsReadableErrors(t *testing.T) {
+	secret := strings.Repeat("s", 32)
+	client := k8sfake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "middleware", Name: "middleware-credentials"},
+		Data:       map[string][]byte{"redis-password": []byte(secret)},
+	})
+	current := time.Now()
+	provider := NewSecretCredentialProvider(fixedClientProvider{client: client}, "/tmp/kubeconfig", time.Minute)
+	provider.now = func() time.Time { return current }
+	target := store.Target{SecretRef: &store.TargetSecretRef{
+		Namespace: "middleware", Name: "middleware-credentials", Keys: []string{"redis-password"},
+	}}
+
+	first, err := provider.Credentials(context.Background(), target)
+	if err != nil || first["redis-password"] != secret {
+		t.Fatalf("first credentials: err=%v", err)
+	}
+	_, _ = client.CoreV1().Secrets("middleware").Update(context.Background(), &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "middleware", Name: "middleware-credentials"},
+		Data:       map[string][]byte{"redis-password": []byte(strings.Repeat("n", 32))},
+	}, metav1.UpdateOptions{})
+	cached, err := provider.Credentials(context.Background(), target)
+	if err != nil || cached["redis-password"] != secret {
+		t.Fatalf("short cache did not serve first credential: err=%v", err)
+	}
+	current = current.Add(2 * time.Minute)
+	refreshed, err := provider.Credentials(context.Background(), target)
+	if err != nil || refreshed["redis-password"] != strings.Repeat("n", 32) {
+		t.Fatalf("expired cache did not refresh: err=%v", err)
+	}
+
+	missingKey := target
+	missingKey.SecretRef.Keys = []string{"missing-password"}
+	_, err = provider.Credentials(context.Background(), missingKey)
+	if err == nil || !strings.Contains(err.Error(), "missing-password") || strings.Contains(err.Error(), strings.Repeat("n", 32)) {
+		t.Fatalf("missing key error not readable/safe: %v", err)
+	}
+
+	missingSecret := target
+	missingSecret.SecretRef.Name = "does-not-exist"
+	_, err = provider.Credentials(context.Background(), missingSecret)
+	if err == nil || !strings.Contains(err.Error(), "middleware/does-not-exist") {
+		t.Fatalf("missing secret error not readable: %v", err)
+	}
+}

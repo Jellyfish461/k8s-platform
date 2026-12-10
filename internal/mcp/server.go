@@ -41,6 +41,7 @@ type Options struct {
 	SessionSigner *auth.SessionSigner
 	Observability *obs.Service
 	Targets       TargetProvider
+	TargetStatus  TargetStatusProvider
 	Resources     ResourceProvider
 	Logger        *slog.Logger
 }
@@ -48,6 +49,10 @@ type Options struct {
 type TargetProvider interface {
 	GetTarget(ctx context.Context, id string) (store.Target, error)
 	ListTargets(ctx context.Context, filter store.TargetFilter) (store.TargetPage, error)
+}
+
+type TargetStatusProvider interface {
+	Status(ctx context.Context, id string) (store.TargetStatus, error)
 }
 
 type ResourceProvider interface {
@@ -365,6 +370,15 @@ func (s *Server) executeTool(ctx context.Context, current principal, name string
 			return observabilityToolError(err), summary
 		}
 		return toolSuccess(result), summary
+	case "get_target_status":
+		if s.opts.TargetStatus == nil {
+			return toolError("目标状态服务未配置"), "目标状态服务未配置"
+		}
+		status, summary, err := s.targetStatus(ctx, arguments)
+		if err != nil {
+			return toolError(err.Error()), summary
+		}
+		return toolSuccess(status), summary
 	case "get_resource", "describe_resource":
 		if s.opts.Targets == nil || s.opts.Resources == nil {
 			return toolError("集群资源查询服务未配置"), "集群资源查询服务未配置"
@@ -379,6 +393,28 @@ func (s *Server) executeTool(ctx context.Context, current principal, name string
 		message := "未知工具 " + name
 		return toolError(message), message
 	}
+}
+
+func (s *Server) targetStatus(ctx context.Context, arguments json.RawMessage) (store.TargetStatus, string, error) {
+	var args struct {
+		TargetID string `json:"target_id"`
+	}
+	if err := json.Unmarshal(arguments, &args); err != nil {
+		return store.TargetStatus{}, "参数格式不正确", fmt.Errorf("参数格式不正确")
+	}
+	args.TargetID = strings.TrimSpace(args.TargetID)
+	if args.TargetID == "" {
+		return store.TargetStatus{}, "target_id 必填", fmt.Errorf("target_id 必填")
+	}
+	status, err := s.opts.TargetStatus.Status(ctx, args.TargetID)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.TargetStatus{}, "目标不存在", fmt.Errorf("目标不存在")
+	}
+	if err != nil {
+		return store.TargetStatus{}, "读取目标状态失败", fmt.Errorf("读取目标状态失败")
+	}
+	summary := fmt.Sprintf("目标 %s 状态为 %s，包含 %d 项检查", status.TargetID, status.Status, len(status.Checks))
+	return status, summary, nil
 }
 
 func (s *Server) listIncidents(ctx context.Context, arguments json.RawMessage) (store.IncidentPage, error) {
@@ -617,6 +653,7 @@ func toolsForMode(mode auth.SessionMode) []map[string]any {
 		getEventsTool(),
 		queryMetricsTool(),
 		queryLogsTool(),
+		getTargetStatusTool(),
 		getResourceTool(),
 		describeResourceTool(),
 	}
@@ -630,6 +667,25 @@ func toolsForMode(mode auth.SessionMode) []map[string]any {
 		return filtered
 	}
 	return tools
+}
+
+func getTargetStatusTool() map[string]any {
+	return map[string]any{
+		"name":        "get_target_status",
+		"description": "读取 Redis、Kafka、MySQL 或 Nginx 目标的只读状态与采集摘要。",
+		"inputSchema": map[string]any{
+			"type":                 "object",
+			"required":             []string{"target_id"},
+			"properties":           map[string]any{"target_id": map[string]any{"type": "string"}},
+			"additionalProperties": false,
+		},
+		"annotations": map[string]any{
+			"readOnlyHint":    true,
+			"destructiveHint": false,
+			"idempotentHint":  true,
+			"openWorldHint":   true,
+		},
+	}
 }
 
 func resourceToolSchema(name string) map[string]any {

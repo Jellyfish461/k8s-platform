@@ -10,20 +10,34 @@ import (
 	"time"
 
 	"k8s-platform/internal/kube"
+	"k8s-platform/internal/middleware"
 	"k8s-platform/internal/store"
 )
 
 type Service struct {
-	repo    store.TargetRepository
-	clients kube.ClientProvider
-	logger  *slog.Logger
+	repo       store.TargetRepository
+	clients    kube.ClientProvider
+	logger     *slog.Logger
+	middleware *middleware.Manager
 }
 
-func NewService(repo store.TargetRepository, clients kube.ClientProvider, logger *slog.Logger) *Service {
+func NewService(repo store.TargetRepository, clients kube.ClientProvider, logger *slog.Logger, options ...Option) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{repo: repo, clients: clients, logger: logger}
+	service := &Service{repo: repo, clients: clients, logger: logger}
+	for _, option := range options {
+		option(service)
+	}
+	return service
+}
+
+type Option func(*Service)
+
+func WithMiddleware(manager *middleware.Manager) Option {
+	return func(service *Service) {
+		service.middleware = manager
+	}
 }
 
 func (s *Service) List(ctx context.Context, filter store.TargetFilter) (store.TargetPage, error) {
@@ -87,8 +101,8 @@ func (s *Service) check(ctx context.Context, target store.Target) (store.TargetC
 		CheckedAt: checkedAt,
 	}
 
-	if target.Kind != "cluster" {
-		message := "该目标类型的连接检查尚未开放"
+	if target.Kind != "cluster" && target.Kind != "middleware" {
+		message := "不支持的目标类型"
 		result.Message = message
 		status.Summary = message
 		status.Checks = append(status.Checks, store.TargetCheck{
@@ -99,6 +113,33 @@ func (s *Service) check(ctx context.Context, target store.Target) (store.TargetC
 		})
 		if err := s.repo.UpdateTargetStatus(ctx, target.ID, "unknown", message, 0, checkedAt); err != nil {
 			return result, status, err
+		}
+		return result, status, nil
+	}
+
+	if target.Kind == "middleware" {
+		if s.middleware == nil {
+			message := "中间件采集器未配置"
+			return connectionResult(result, status, "unknown", 0, message, []store.TargetCheck{{
+				Key: "connector", Label: "连接器", Status: "crit", Message: message,
+			}}, nil)
+		}
+		start := time.Now()
+		checks, details, err := s.middleware.Collect(ctx, target)
+		latencyMS := int(time.Since(start).Milliseconds())
+		connectionStatus := "connected"
+		message := "中间件采集成功"
+		if err != nil {
+			connectionStatus = "degraded"
+			message = err.Error()
+		}
+		result, status, _ = connectionResult(result, status, connectionStatus, latencyMS, message, checks, details)
+		lastError := ""
+		if err != nil {
+			lastError = message
+		}
+		if err := s.repo.UpdateTargetStatus(ctx, target.ID, connectionStatus, lastError, latencyMS, checkedAt); err != nil {
+			s.logger.Warn("update target status failed", "target", target.ID, "error", err)
 		}
 		return result, status, nil
 	}
@@ -129,6 +170,30 @@ func (s *Service) check(ctx context.Context, target store.Target) (store.TargetC
 	if err := s.repo.UpdateTargetStatus(ctx, target.ID, connectionStatus, lastError, latencyMS, checkedAt); err != nil {
 		s.logger.Warn("update target status failed", "target", target.ID, "error", err)
 	}
+	return result, status, nil
+}
+
+func connectionResult(
+	result store.TargetConnectionResult,
+	status store.TargetStatus,
+	connectionStatus string,
+	latencyMS int,
+	message string,
+	checks []store.TargetCheck,
+	details map[string]any,
+) (store.TargetConnectionResult, store.TargetStatus, error) {
+	if checks == nil {
+		checks = []store.TargetCheck{}
+	}
+	result.Status = connectionStatus
+	result.OK = connectionStatus == "connected"
+	result.LatencyMS = latencyMS
+	result.Message = message
+	status.Status = connectionStatus
+	status.LatencyMS = latencyMS
+	status.Summary = message
+	status.Checks = checks
+	status.Details = details
 	return result, status, nil
 }
 
@@ -169,10 +234,53 @@ func validateInput(input store.TargetInput) error {
 		if input.SecretRef != nil && strings.TrimSpace(input.SecretRef.Name) == "" {
 			return errors.New("secret_ref.name 不能为空")
 		}
+		if input.SecretRef == nil {
+			return errors.New("middleware 目标需要 secret_ref")
+		}
+		if strings.TrimSpace(input.SecretRef.Namespace) != "middleware" {
+			return errors.New("middleware secret_ref.namespace 必须是 middleware")
+		}
+		if len(input.SecretRef.Keys) == 0 {
+			return errors.New("middleware 目标需要至少一个 secret_ref.key")
+		}
+		if hasDuplicateKeys(input.SecretRef.Keys) {
+			return errors.New("secret_ref.keys 不能重复")
+		}
+		requiredKey := ""
+		switch strings.TrimSpace(input.Type) {
+		case "redis":
+			requiredKey = "redis-password"
+		case "mysql":
+			requiredKey = "mysql-password"
+		}
+		if requiredKey != "" && !containsString(input.SecretRef.Keys, requiredKey) {
+			return fmt.Errorf("%s 目标需要 secret_ref key %s", input.Type, requiredKey)
+		}
 	default:
 		return fmt.Errorf("不支持的目标类型 %q", input.Kind)
 	}
 	return nil
+}
+
+func hasDuplicateKeys(keys []string) bool {
+	seen := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		key = strings.TrimSpace(key)
+		if _, exists := seen[key]; exists {
+			return true
+		}
+		seen[key] = struct{}{}
+	}
+	return false
+}
+
+func containsString(values []string, expected string) bool {
+	for _, value := range values {
+		if strings.TrimSpace(value) == expected {
+			return true
+		}
+	}
+	return false
 }
 
 func validateEndpointURL(field, raw string) error {

@@ -4,14 +4,16 @@
 
 **Blocked by:** 05, 12
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
-- [ ] 目标管理页能新增四个中间件目标（只填地址与 secretRef），点“测试连接”成功；PG 与日志中无任何中间件密码
-- [ ] `get_target_status` 对 Redis 返回内存/连接信息，对 Kafka 返回消费组延迟，对 MySQL 返回慢查询 Top N，对 Nginx 返回 stub_status 与 `nginx -t` 结果
-- [ ] 把 Nginx 配置改坏后，`nginx -t` 结果为失败且信息可读
-- [ ] secretRef 指向不存在的 Secret 时错误可读，不崩溃
-- [ ] 测试（MCP 缝，采集器用接口替身 + 一个 testcontainers Redis 真连）：四类状态、错误路径、凭据不落盘断言
-- [ ] 若 09b 已完成：目标管理页（表单、测试连接、状态）从 mock 切到真实数据；否则做最小页面
+- [ ] 目标管理页能新增四个中间件目标（只填地址与 secretRef），点“测试连接”成功；PG 与日志中无任何中间件密码（代码已实现；待业务集群恢复后现场验收）
+- [ ] `get_target_status` 对 Redis 返回内存/连接信息，对 Kafka 返回消费组延迟，对 MySQL 返回慢查询 Top N，对 Nginx 返回 stub_status 与 `nginx -t` 结果（代码已实现；待业务集群恢复后现场验收）
+- [ ] 把 Nginx 配置改坏后，`nginx -t` 结果为失败且信息可读（待业务集群恢复后现场验收）
+- [ ] secretRef 指向不存在的 Secret 时错误可读，不崩溃（已用接口缝测试覆盖）
+- [x] 测试（MCP 缝，采集器用接口替身 + 一个 testcontainers Redis 真连）：四类状态、错误路径、凭据不落盘断言
+- [x] 若 09b 已完成：目标管理页（表单、测试连接、状态）从 mock 切到真实数据；否则做最小页面
 ## Comments
+
+- 2026-12-10 10:06 +08:00: 实现 middleware 目标凭据运行时读取与 30 秒缓存、Redis/Kafka/MySQL/Nginx 采集器、`nginx -t` client-go exec、目标状态 API、`get_target_status` MCP 工具和目标页真实数据。采集器四类状态、缺失 Secret、凭据脱敏、MCP 审计和 testcontainers Redis 真连测试通过；`make lint`、`make test`、`make build`（含五个镜像）通过。因 worker2 已恢复 clean install，四类真实目标、坏 Nginx 配置和浏览器现场验收等待基础环境恢复后执行。
 
 - 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。

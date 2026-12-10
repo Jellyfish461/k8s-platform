@@ -74,7 +74,7 @@ func TestValidateInput(t *testing.T) {
 				SecretRef: &store.TargetSecretRef{
 					Namespace: "middleware",
 					Name:      "redis-auth",
-					Keys:      []string{"password"},
+					Keys:      []string{"redis-password"},
 				},
 			},
 		},

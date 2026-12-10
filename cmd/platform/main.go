@@ -21,6 +21,7 @@ import (
 	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/eventmanager"
 	"k8s-platform/internal/kube"
+	"k8s-platform/internal/middleware"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/rules"
 	"k8s-platform/internal/store"
@@ -161,8 +162,22 @@ func run() error {
 	}
 
 	clientFactory := kube.NewClientFactory()
-	targetService := targets.NewService(repository, clientFactory, slog.Default())
 	businessKubeconfig := env("PLATFORM_BUSINESS_KUBECONFIG", "/run/secrets/kubeconfig")
+	middlewareSecretCacheTTL, err := time.ParseDuration(env("MIDDLEWARE_SECRET_CACHE_TTL", "30s"))
+	if err != nil {
+		return fmt.Errorf("parse MIDDLEWARE_SECRET_CACHE_TTL: %w", err)
+	}
+	if middlewareSecretCacheTTL <= 0 {
+		return fmt.Errorf("MIDDLEWARE_SECRET_CACHE_TTL must be positive")
+	}
+	middlewareManager := middleware.NewManager(
+		middleware.NewSecretCredentialProvider(clientFactory, businessKubeconfig, middlewareSecretCacheTTL),
+		middleware.NewRedisCollector(),
+		middleware.NewKafkaCollector(),
+		middleware.NewMySQLCollector(),
+		middleware.NewNginxCollector(kube.NewNginxConfigTestService(clientFactory), businessKubeconfig),
+	)
+	targetService := targets.NewService(repository, clientFactory, slog.Default(), targets.WithMiddleware(middlewareManager))
 	if err := targetService.EnsureBusinessTarget(
 		ctx,
 		businessKubeconfig,

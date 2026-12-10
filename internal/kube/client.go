@@ -19,6 +19,10 @@ type ClientProvider interface {
 	Client(kubeconfigPath string) (kubernetes.Interface, error)
 }
 
+type RESTConfigProvider interface {
+	RESTConfig(kubeconfigPath string) (*rest.Config, error)
+}
+
 type cachedClient struct {
 	client  kubernetes.Interface
 	modTime time.Time
@@ -78,6 +82,21 @@ func (f *ClientFactory) Client(kubeconfigPath string) (kubernetes.Interface, err
 		size:    info.Size(),
 	}
 	return client, nil
+}
+
+func (f *ClientFactory) RESTConfig(kubeconfigPath string) (*rest.Config, error) {
+	path := strings.TrimSpace(kubeconfigPath)
+	if path == "" {
+		return nil, fmt.Errorf("kubeconfig path is empty")
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("stat kubeconfig: %w", err)
+	}
+	config, err := loadRESTConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	return config, nil
 }
 
 func loadRESTConfig(kubeconfigPath string) (*rest.Config, error) {

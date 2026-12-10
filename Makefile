@@ -83,7 +83,7 @@ build:
 	docker build --build-arg GOPROXY=$(GO_DOCKER_PROXY) -f deploy/Dockerfile.platform -t k8s-platform/platform:dev .
 	docker build --build-arg GOPROXY=$(GO_DOCKER_PROXY) -f deploy/Dockerfile.mcp-server -t k8s-platform/mcp-server:dev .
 	docker build -f deploy/Dockerfile.agent -t k8s-platform/agent:dev .
-	docker build -f demo/order-system/Dockerfile -t k8s-platform/order-system:dev demo/order-system
+	docker build --build-arg GOPROXY=$(GO_DOCKER_PROXY) -f demo/order-system/Dockerfile -t k8s-platform/order-system:dev demo/order-system
 
 openapi:
 	cd web && pnpm openapi

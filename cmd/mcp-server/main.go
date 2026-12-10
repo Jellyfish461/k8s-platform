@@ -15,8 +15,10 @@ import (
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/mcp"
+	"k8s-platform/internal/middleware"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/store"
+	"k8s-platform/internal/targets"
 )
 
 func main() {
@@ -66,6 +68,22 @@ func run() error {
 
 	observability := obs.NewService(repository, repository)
 	kubeClients := kube.NewClientFactory()
+	businessKubeconfig := env("PLATFORM_BUSINESS_KUBECONFIG", "/run/secrets/kubeconfig")
+	secretCacheTTL, err := time.ParseDuration(env("MIDDLEWARE_SECRET_CACHE_TTL", "30s"))
+	if err != nil {
+		return fmt.Errorf("parse MIDDLEWARE_SECRET_CACHE_TTL: %w", err)
+	}
+	if secretCacheTTL <= 0 {
+		return fmt.Errorf("MIDDLEWARE_SECRET_CACHE_TTL must be positive")
+	}
+	middlewareManager := middleware.NewManager(
+		middleware.NewSecretCredentialProvider(kubeClients, businessKubeconfig, secretCacheTTL),
+		middleware.NewRedisCollector(),
+		middleware.NewKafkaCollector(),
+		middleware.NewMySQLCollector(),
+		middleware.NewNginxCollector(kube.NewNginxConfigTestService(kubeClients), businessKubeconfig),
+	)
+	targetService := targets.NewService(repository, kubeClients, slog.Default(), targets.WithMiddleware(middlewareManager))
 
 	addr := env("MCP_HTTP_ADDR", ":8081")
 	version := env("MCP_VERSION", "dev")
@@ -76,6 +94,7 @@ func run() error {
 		SessionSigner: sessionSigner,
 		Observability: observability,
 		Targets:       repository,
+		TargetStatus:  targetService,
 		Resources:     kube.NewResourceService(kubeClients),
 		Logger:        slog.Default(),
 	})
