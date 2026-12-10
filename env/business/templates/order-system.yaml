@@ -38,7 +38,7 @@ spec:
             - name: ORDER_MYSQL_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.orderSystem.middleware.credentialSecret }}
+                  name: order-middleware-credentials
                   key: mysql-password
             - name: ORDER_KAFKA_BROKER
               value: kafka.{{ .Values.orderSystem.middleware.namespace }}.svc.cluster.local:9092
@@ -98,6 +98,9 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
         seccompProfile:
           type: RuntimeDefault
       nodeSelector:
@@ -122,14 +125,14 @@ spec:
             - name: ORDER_MYSQL_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.orderSystem.middleware.credentialSecret }}
+                  name: order-middleware-credentials
                   key: mysql-password
             - name: ORDER_REDIS_ADDR
               value: redis.{{ .Values.orderSystem.middleware.namespace }}.svc.cluster.local:6379
             - name: ORDER_REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.orderSystem.middleware.credentialSecret }}
+                  name: order-middleware-credentials
                   key: redis-password
             - name: ORDER_KAFKA_BROKER
               value: kafka.{{ .Values.orderSystem.middleware.namespace }}.svc.cluster.local:9092
@@ -207,7 +210,7 @@ spec:
             - name: ORDER_MYSQL_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.orderSystem.middleware.credentialSecret }}
+                  name: order-middleware-credentials
                   key: mysql-password
             - name: ORDER_KAFKA_BROKER
               value: kafka.{{ .Values.orderSystem.middleware.namespace }}.svc.cluster.local:9092
@@ -346,13 +349,15 @@ spec:
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
-              containerPort: 80
+              containerPort: 8080
           volumeMounts:
             - name: config
               mountPath: /etc/nginx/conf.d/default.conf
               subPath: default.conf
             - name: cache
               mountPath: /var/cache/nginx
+            - name: tmp
+              mountPath: /tmp
             - name: run
               mountPath: /run
           readinessProbe:
@@ -387,6 +392,9 @@ spec:
           emptyDir: {}
         - name: run
           emptyDir: {}
+        - name: tmp
+          emptyDir:
+            medium: Memory
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -399,7 +407,7 @@ metadata:
 data:
   default.conf: |
     server {
-      listen 80;
+      listen 8080;
       server_name _;
 
       location = /healthz {

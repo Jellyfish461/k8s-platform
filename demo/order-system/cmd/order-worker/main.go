@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/segmentio/kafka-go"
 	"net/http"
@@ -64,7 +65,7 @@ func run(logger *slog.Logger) error {
 	worker := demo.NewOrderWorker(
 		reader,
 		demo.NewMySQLStore(database),
-		demo.NewWorkerMetrics(nil),
+		demo.NewWorkerMetrics(prometheus.DefaultRegisterer),
 		logger,
 	)
 	defer worker.Close()

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/jellyfish461/k8s-platform/demo/order-system/internal/demo"
@@ -69,7 +70,7 @@ func run(logger *slog.Logger) error {
 		demo.NewMySQLStore(database),
 		demo.NewMySQLStore(database),
 		producer,
-		demo.NewAPIMetrics(nil),
+		demo.NewAPIMetrics(prometheus.DefaultRegisterer),
 		cacheTTL,
 	)
 	server := &http.Server{

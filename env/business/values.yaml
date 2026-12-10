@@ -21,7 +21,7 @@ orderSystem:
   nodeSelector:
     kubernetes.io/hostname: k8s-worker1
   nginx:
-    image: nginx:1.27-alpine
+    image: nginxinc/nginx-unprivileged:1.27-alpine
     nodePort: 30081
   topic: order-created
   consumerGroup: order-worker
