@@ -81,7 +81,10 @@ func NewScheduler(
 }
 
 func (s *Scheduler) Start(ctx context.Context) {
-	s.cron.AddFunc(s.cfg.Schedule, func() { s.Run(ctx) })
+	if _, err := s.cron.AddFunc(s.cfg.Schedule, func() { s.Run(ctx) }); err != nil {
+		s.logger.Error("register inspection schedule failed", "error", err)
+		return
+	}
 	s.cron.Start()
 }
 
