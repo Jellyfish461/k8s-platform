@@ -31,14 +31,15 @@ jobs:
         image: redis:7-alpine
         ports:
           - 6379:6379
+        cmd: ["redis-server", "--requirepass", "redis"]
         options: >-
-          --health-cmd "redis-cli ping | grep PONG"
+          --health-cmd "redis-cli --no-auth-warning -a redis ping | grep PONG"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 30
     env:
       K8S_PLATFORM_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
-      K8S_PLATFORM_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      K8S_PLATFORM_TEST_REDIS_URL: redis://:redis@127.0.0.1:6379/0
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
