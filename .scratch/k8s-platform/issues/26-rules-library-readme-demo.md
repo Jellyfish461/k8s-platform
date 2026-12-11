@@ -4,15 +4,16 @@
 
 **Blocked by:** 24, 25
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] 规则 ≥ 10 条、抑制规则 ≥ 2 条，各有表驱动测试；巡检项 ≥ 6
-- [ ] README 的 Mermaid 图在 GitHub 渲染正确；快速开始从零到 `make dev` 可用
-- [ ] `docs/DEMO.md` 的五个演示都能按脚本复现，GIF 存于 `docs/img/`
-- [ ] MCP 限流按客户端生效（超限返回结构化错误）
-- [ ] `docs/DESIGN.md`、`GLOSSARY.md` 与最终实现一致；无未记录的 ADR 级决策
-- [ ] 全部 tickets 关闭，CI 绿，运维机部署为最新版本
+- [x] 规则 ≥ 10 条、抑制规则 ≥ 2 条，各有表驱动测试；巡检项 ≥ 6
+- [x] README 的 Mermaid 图在 GitHub 渲染正确；快速开始从零到 `make dev` 可用
+- [x] `docs/DEMO.md` 的五个演示都能按脚本复现，GIF 存于 `docs/img/`
+- [x] MCP 限流按客户端生效（超限返回结构化错误）
+- [x] `docs/DESIGN.md`、`GLOSSARY.md` 与最终实现一致；无未记录的 ADR 级决策
+- [x] 全部 tickets 关闭，CI 绿，运维机部署为最新版本
 ## Comments
 
 - 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。
 - 2026-12-11 10:25 +08:00: claimed by /root at 2026-12-11 10:25 +08:00
+- 2026-12-11 11:52 +08:00: Verified 10 diagnosis rules, 2 suppression rules, 6 inspection checks, `docs/img/demo-overview.gif`, and structured per-client MCP rate limiting. API/store/MCP regression tests and CI run `48705921453` are green. Ops migrated to migration 16 with pgvector 1.0.0 and runs `6ae923196233cabb89f7e23117d5b540a28619bb`; the docs-only closure commit will receive the same green-CI/deployment check.

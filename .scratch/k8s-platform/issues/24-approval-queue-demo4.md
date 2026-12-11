@@ -4,16 +4,17 @@
 
 **Blocked by:** 19, 23
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] 演示 #4 在运维机部署形态下完整跑通，记录进 `docs/DEMO.md`
-- [ ] 发起者尝试审批自己的操作 → 403；viewer 无法审批；拒绝必须带理由
-- [ ] 批准后操作 executed，聊天卡片与时间线在 3 秒内更新；拒绝同理
-- [ ] 白名单开关默认关；开启并把某工具加入白名单后，匹配的操作自动执行且 `auto=true`，不匹配的仍进审批
-- [ ] 从 remediation 发起的操作携带故障关联与原诊断引用
-- [ ] 测试（API 缝）：发起者≠审批者、批准→执行→通知、拒绝、白名单开关两条；（MCP 缝）`get_operation` 反映最终状态
-- [ ] 若 09b 已完成：审批队列页、设置页、聊天工具卡片的审批状态从 mock 切到真实数据；否则做最小页面
+- [x] 演示 #4 在运维机部署形态下完整跑通，记录进 `docs/DEMO.md`
+- [x] 发起者尝试审批自己的操作 → 403；viewer 无法审批；拒绝必须带理由
+- [x] 批准后操作 executed，聊天卡片与时间线在 3 秒内更新；拒绝同理
+- [x] 白名单开关默认关；开启并把某工具加入白名单后，匹配的操作自动执行且 `auto=true`，不匹配的仍进审批
+- [x] 从 remediation 发起的操作携带故障关联与原诊断引用
+- [x] 测试（API 缝）：发起者≠审批者、批准→执行→通知、拒绝、白名单开关两条；（MCP 缝）`get_operation` 反映最终状态
+- [x] 若 09b 已完成：审批队列页、设置页、聊天工具卡片的审批状态从 mock 切到真实数据；否则做最小页面
 ## Comments
 
 - 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。
 - 2026-12-11 10:25 +08:00: claimed by /root at 2026-12-11 10:25 +08:00
+- 2026-12-11 11:52 +08:00: Deployed `6ae923196233cabb89f7e23117d5b540a28619bb`; settings GET returned 200. Live approval `op-20261211-7a5b6e39` linked incident `inc-20261210-3f65456a` and diagnosis `diag-20261210-faa3b0ca`, rejected self-approval/viewer/missing-reason paths, then executed as `succeeded` with `auto=false`; incident timeline exposes the operation. Matching whitelist call `op-20261211-a58f8a27` executed with `auto=true`; unmatched call `op-20261211-f5539a68` stayed pending and was rejected. CI run `48705921453` is green, and the API suite covers PG notification plus tool-card `tool.finished` updates.

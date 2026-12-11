@@ -15,3 +15,4 @@
 
 - 2026-12-10 10:10 +08:00: 用户明确授权“按顺序恢复，就在 21 完成之后”。ticket 21 已推送，进入本工单。
 - 2026-12-10 11:20 +08:00: worker2 Ready；worker1 未用镜像/包缓存/日志清理后可用空间约 1.1 GiB，DiskPressure=False。Grafana PVC 重建并 Bound；kube-state-metrics 改用 DaoCloud 镜像源并 Ready；Prometheus/Loki/Alertmanager/Grafana 正常。middleware 四类 Secret 可读、目标验收通过；业务 worker 已恢复 1 副本。
+- 2026-12-11 11:52 +08:00: Read-only recheck after console blackout: SSH reachable, `k3s-agent` active, node Ready, Memory/Disk/PID pressure all false, business/middleware/monitoring workload pods Running, and no recent k3s-agent warning journal entries. Root disk usage is about 82%; monitor before cleanup. Console-only symptom requires VM console/display follow-up, but no VM changes were made.
