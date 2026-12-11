@@ -6,50 +6,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/wait"
+	"k8s-platform/internal/testsupport"
 )
 
 func newPostgres(t *testing.T) (*Postgres, string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-	defer cancel()
-	t.Setenv("TESTCONTAINERS_RYUK_DISABLED", "true")
-	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        "pgvector/pgvector:pg16",
-			ExposedPorts: []string{"5432/tcp"},
-			Env: map[string]string{
-				"POSTGRES_USER":     "postgres",
-				"POSTGRES_PASSWORD": "postgres",
-				"POSTGRES_DB":       "k8s_platform_test",
-			},
-			WaitingFor: wait.ForListeningPort("5432/tcp"),
-		},
-		Started: true,
-	})
+	dsn := testsupport.Postgres(t)
+	repository, err := Open(context.Background(), dsn)
 	if err != nil {
-		t.Skipf("testcontainers pgvector unavailable: %v", err)
-	}
-	t.Cleanup(func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		_ = container.Terminate(shutdownCtx)
-	})
-	host, err := container.Host(ctx)
-	if err != nil {
-		t.Fatalf("get pgvector host: %v", err)
-	}
-	port, err := container.MappedPort(ctx, "5432/tcp")
-	if err != nil {
-		t.Fatalf("get pgvector port: %v", err)
-	}
-	repository, err := Open(context.Background(), "postgres://postgres:postgres@"+host+":"+port.Port()+"/k8s_platform_test?sslmode=disable")
-	if err != nil {
-		t.Fatalf("open pgvector store: %v", err)
+		t.Fatalf("open isolated pgvector store: %v", err)
 	}
 	t.Cleanup(func() { _ = repository.Close() })
-	return repository, "postgres://postgres:postgres@" + host + ":" + port.Port() + "/k8s_platform_test?sslmode=disable"
+	return repository, dsn
 }
 
 func TestKnowledgeStoreMigrationHybridAndSeedIdempotence(t *testing.T) {

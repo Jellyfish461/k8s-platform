@@ -2,27 +2,21 @@ package store
 
 import (
 	"context"
-	"os"
 	"testing"
 	"time"
 
 	"k8s-platform/internal/operations"
+	"k8s-platform/internal/testsupport"
 )
 
 func TestOperationLifecycleAgainstPostgres(t *testing.T) {
-	dsn := os.Getenv("K8S_PLATFORM_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("K8S_PLATFORM_TEST_DATABASE_URL is not configured")
-	}
 	ctx := context.Background()
+	dsn := testsupport.Postgres(t)
 	repository, err := Open(ctx, dsn)
 	if err != nil {
-		t.Fatalf("open postgres: %v", err)
+		t.Fatalf("open isolated postgres: %v", err)
 	}
-	defer func() { _ = repository.Close() }()
-	if _, err := repository.db.ExecContext(ctx, `DELETE FROM operations WHERE initiator = 'migration-smoke-test'`); err != nil {
-		t.Fatalf("clean smoke operations: %v", err)
-	}
+	t.Cleanup(func() { _ = repository.Close() })
 
 	created, err := repository.CreateOperation(ctx, OperationInput{
 		Tool:            "restart_workload",
@@ -37,9 +31,6 @@ func TestOperationLifecycleAgainstPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create operation: %v", err)
 	}
-	t.Cleanup(func() {
-		_, _ = repository.db.ExecContext(context.Background(), `DELETE FROM operations WHERE initiator = 'migration-smoke-test'`)
-	})
 	if created.InitiatorKind != "system" || created.GuardrailStatus != operations.GuardrailPassed ||
 		created.TargetID != "tgt-smoke" || created.TargetName != "smoke" {
 		t.Fatalf("created operation metadata = %+v", created)
@@ -79,16 +70,13 @@ func TestOperationLifecycleAgainstPostgres(t *testing.T) {
 }
 
 func TestIncidentDetailScansExpandedOperations(t *testing.T) {
-	dsn := os.Getenv("K8S_PLATFORM_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("K8S_PLATFORM_TEST_DATABASE_URL is not configured")
-	}
 	ctx := context.Background()
+	dsn := testsupport.Postgres(t)
 	repository, err := Open(ctx, dsn)
 	if err != nil {
-		t.Fatalf("open postgres: %v", err)
+		t.Fatalf("open isolated postgres: %v", err)
 	}
-	defer func() { _ = repository.Close() }()
+	t.Cleanup(func() { _ = repository.Close() })
 
 	fingerprint := "incident-operation-scan-smoke"
 	ingested, err := repository.IngestAlert(ctx, AlertInput{
@@ -107,13 +95,6 @@ func TestIncidentDetailScansExpandedOperations(t *testing.T) {
 		t.Fatal("incident missing")
 	}
 	incidentID := ingested.Incident.ID
-	t.Cleanup(func() {
-		ctx := context.Background()
-		_, _ = repository.db.ExecContext(ctx, `DELETE FROM operations WHERE incident_id = $1`, incidentID)
-		_, _ = repository.db.ExecContext(ctx, `DELETE FROM signals WHERE fingerprint = $1`, fingerprint)
-		_, _ = repository.db.ExecContext(ctx, `DELETE FROM incidents WHERE id = $1`, incidentID)
-	})
-
 	created, err := repository.CreateOperation(ctx, OperationInput{
 		Tool:            "restart_workload",
 		Params:          []byte(`{"namespace":"business","workload":"api"}`),
@@ -139,16 +120,13 @@ func TestIncidentDetailScansExpandedOperations(t *testing.T) {
 }
 
 func TestGetAutoExecutionWithoutUpdater(t *testing.T) {
-	dsn := os.Getenv("K8S_PLATFORM_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("K8S_PLATFORM_TEST_DATABASE_URL is not configured")
-	}
 	ctx := context.Background()
+	dsn := testsupport.Postgres(t)
 	repository, err := Open(ctx, dsn)
 	if err != nil {
-		t.Fatalf("open postgres: %v", err)
+		t.Fatalf("open isolated postgres: %v", err)
 	}
-	defer func() { _ = repository.Close() }()
+	t.Cleanup(func() { _ = repository.Close() })
 
 	original, err := repository.GetAutoExecution(ctx)
 	if err != nil {
