@@ -52,7 +52,7 @@ type Options struct {
 }
 
 type server struct {
-	repo            store.Repository
+	repo            *store.Postgres
 	signer          *auth.Signer
 	converger       *convergence.Service
 	inspections     store.InspectionRepository
@@ -65,7 +65,7 @@ type server struct {
 	registerLimiter *attemptLimiter
 }
 
-func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.Engine {
+func NewServer(repo *store.Postgres, signer *auth.Signer, opts Options) *gin.Engine {
 	if opts.Version == "" {
 		opts.Version = "dev"
 	}
@@ -102,7 +102,6 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 
 	internal := api.Group("/internal")
 	internal.Use(auth.RequireInternalToken(opts.InternalToken))
-	internal.POST("/session-tokens", s.issueSessionToken)
 	internal.POST("/inspections/run", s.runInspections)
 
 	authenticated := api.Group("")

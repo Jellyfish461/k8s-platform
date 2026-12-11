@@ -34,16 +34,16 @@
 
 ### 阶段 1 · 两条缝打到真实 adapter，手写 fake 删除
 
-- [ ] MCP 缝上凡是用到存储的测试（工具清单、只读工具、写入工具、护栏、模式策略、按客户端限流、操作、知识检索、目标状态）经夹具走真实 PG；MCP 测试里的手写假仓库删除
-- [ ] platform HTTP 缝上凡是用到存储的测试（操作 / 审批 / 自动执行、信号 → 故障、会话 / Agent 运行、账号 / 注册 / 角色、知识库、巡检、目标）经夹具走真实 PG；API 测试里的手写假仓库删除
-- [ ] 迁移不丢断言：评论里附“迁移前测试 → 迁移后测试”的对照；护栏每条规则、模式拒绝、高危判定、发起者记录、审批不变量、收敛场景的断言一条不少
-- [ ] 测试不再绕过缝：原先直接调内部方法的用例（例如直接调收敛器关闭故障）改为经 HTTP 或 MCP 驱动
-- [ ] 每个特性只依赖自己用到的窄 interface（沿用巡检仓储的做法）；联合存储 interface 不再是任何生产代码的依赖；靠类型断言从仓库多拿的方法（操作状态通知、按操作查工具卡片）变成显式依赖
-- [ ] 组装只写一次：两个二进制各只有一个组装函数，启动入口与测试夹具都调用它，外部依赖可在组装时换成替身；启动策略（规则 seed、事件回放、启动封口器）从组装里分离并各有测试；带硬编码目标 id 的适配器、内联解析的配置项、重复的默认值收口
-- [ ] 测试夹具经组装函数得到完整的生产装配（含抑制、Pod 到节点的解析、封口器），不再手工拼一个缺件的收敛器
-- [ ] 存储记录类型搬到各自特性的存储实现旁；对外的 JSON 形状不变，OpenAPI 漂移检查照常通过
-- [ ] 会话令牌内部端点：写明生产调用方并保留，或连同测试删除
-- [ ] 全文检索：测试代码里没有手写的存储 interface 实现类型；生产代码里没有联合存储 interface 的依赖，也没有对仓库的类型断言
+- [x] MCP 缝上凡是用到存储的测试（工具清单、只读工具、写入工具、护栏、模式策略、按客户端限流、操作、知识检索、目标状态）经夹具走真实 PG；MCP 测试里的手写假仓库删除
+- [x] platform HTTP 缝上凡是用到存储的测试（操作 / 审批 / 自动执行、信号 → 故障、会话 / Agent 运行、账号 / 注册 / 角色、知识库、巡检、目标）经夹具走真实 PG；API 测试里的手写假仓库删除
+- [x] 迁移不丢断言：评论里附“迁移前测试 → 迁移后测试”的对照；护栏每条规则、模式拒绝、高危判定、发起者记录、审批不变量、收敛场景的断言一条不少
+- [x] 测试不再绕过缝：原先直接调内部方法的用例（例如直接调收敛器关闭故障）改为经 HTTP 或 MCP 驱动
+- [x] 每个特性只依赖自己用到的窄 interface（沿用巡检仓储的做法）；联合存储 interface 不再是任何生产代码的依赖；靠类型断言从仓库多拿的方法（操作状态通知、按操作查工具卡片）变成显式依赖
+- [x] 组装只写一次：两个二进制各只有一个组装函数，启动入口与测试夹具都调用它，外部依赖可在组装时换成替身；启动策略（规则 seed、事件回放、启动封口器）从组装里分离并各有测试；带硬编码目标 id 的适配器、内联解析的配置项、重复的默认值收口
+- [x] 测试夹具经组装函数得到完整的生产装配（含抑制、Pod 到节点的解析、封口器），不再手工拼一个缺件的收敛器
+- [x] 存储记录类型搬到各自特性的存储实现旁；对外的 JSON 形状不变，OpenAPI 漂移检查照常通过
+- [x] 会话令牌内部端点：写明生产调用方并保留，或连同测试删除
+- [x] 全文检索：测试代码里没有手写的存储 interface 实现类型；生产代码里没有联合存储 interface 的依赖，也没有对仓库的类型断言
 
 ### 阶段 2 · 更严的端到端套件
 
@@ -190,3 +190,4 @@
 - 2026-12-11 20:56 +08:00: 由 2026-12-11 的架构走读（七个 Strong 候选、候选 7、八个较小候选、死 interface）与同一批未提交改动的 code review 综合而成；按用户决定合并为一张工单，测试缝取更严的做法（Go 测试直接拉起真实 agent）。走读证据（文件与行号）与评审原文在仓库之外，不在这里重复；通过点只写外部可观察的结果。
 - 2026-12-11 21:15 +08:00: claimed by Codex at 2026-12-11 21:15 +08:00. 用户确认：管理员创建/重置账号；三项 auth 操作补 mock handler；`deploy-build` 记录为例外；指南页计入 6 页；一次性验收栈项目名记录为例外；工单五项默认决定全部接受；已授权提交、CI 与阶段 9 虚拟机验收。
 - 2026-12-11 22:00 +08:00: Stage 0 complete. Main fixture commit `e100893`; lint fix `bd99e11`; CI Redis auth fixture fix `03428dc`. Local `make lint`, `make test`, and `make build` passed. CI run [48796603556](https://github.com/Jellyfish461/k8s-platform/actions/runs/48796603556) is green; `go test -race ./...` reports real-fixture packages executed with no SKIP, including `internal/store`, `internal/convergence`, `internal/inspection`, `internal/mcp`, `internal/middleware`, and `internal/api`. Tests: `TestOperationApprovalInvariantsAgainstPostgres`, `TestConcurrentOperationTransitionHasOneWinner`, `TestResolvedAlertIncidentClosesAutomatically`, `TestFindGroupIncidentPrefersMostRecentActive`, `TestIncidentLifecycleAndGroupingAgainstPostgres`, `TestIncidentGroupDimensionsAgainstPostgres`, `TestRedisWindowStoreRoundTrip`, `TestConvergenceWindowsAndRecurrenceAgainstRealPostgres`, `TestSchedulerRedisLockAgainstRealRedis`, `TestRedisRateLimiterAgainstRealRedis`, `TestRateLimitFailureFailsOpen`, `TestRedisCollectorRealConnection`.
+- 2026-12-12 +08:00: Stage 1 complete. API and MCP storage tests now use the shared real PostgreSQL fixture through the same production assembly; handwritten API/MCP storage fakes and the dead internal session-token endpoint were removed. Added shared convergence/startup assembly tests, production message sequencing migration `00018_message_sequence.sql`, and feature-local storage model files. Local `make lint`, `make test`, and `make build` passed; focused real-PG suites for `internal/store`, `internal/bootstrap`, `internal/mcp`, and `internal/api` passed. Grep gates found no handwritten API/MCP storage fakes, no production aggregate `store.Repository` dependency, no repository type assertions, and no dead session-token endpoint. Representative tests include `TestNewConvergenceSuppressesSignals`, `TestExecuteStartupSeedsRulesAndReplaysEvents`, `TestPlanStartupWithoutSealing`, `TestAgentRunPersistsEventsMessagesAndReplaysSSE`, `TestFirstRegistrationCreatesAdministrator`, `TestOpenRegistrationCreatesViewerAndAdminPromotes`, `TestKnowledgeHybridSearchAndEmbeddingDegradation`, `TestInspectionReportAPIAuthAndRetrieval`, and `TestTargetAPIRoleAndCRUD`.

@@ -31,10 +31,6 @@ intentionally implemented alongside it:
   signal (`count` / `last_seen`), related signals within the group window share
   an incident, and a signal arriving after the seal window opens a new linked
   incident.
-- `POST /api/v1/internal/session-tokens` is called by platform internals (and
-  later the Agent run path). It requires `Authorization: Bearer
-  <MCP_INTERNAL_TOKEN>` and accepts
-  `{conversation_id, user_id, mode: "chat" | "diagnose"}`.
 - `GET /api/v1/targets` and the target CRUD / status / test-connection
   endpoints are part of the browser contract. The `business` cluster target is
   ensured at platform startup; kubeconfig contents are never stored in

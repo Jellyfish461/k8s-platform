@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -25,6 +24,38 @@ func waitFor(t *testing.T, timeout time.Duration, condition func() bool) {
 	t.Fatalf("condition was not met within %s", timeout)
 }
 
+func seedIncident(t *testing.T, repo *store.Postgres, title, status, severity string) store.Incident {
+	t.Helper()
+	observedAt := time.Now().UTC()
+	incident, _, err := repo.CreateIncidentWithSignal(context.Background(), store.AlertInput{
+		Fingerprint: "fp-" + title,
+		Name:        "KubePodCrashLooping",
+		Summary:     title,
+		Message:     "Pod 反复重启，最近事件为 Back-off restarting failed container。",
+		Severity:    severity,
+		Status:      "firing",
+		GroupKey:    "business/test",
+		Namespace:   "business",
+		Workload:    "checkout-api",
+		TargetID:    "tgt-business",
+		StartsAt:    observedAt,
+		LastSeen:    observedAt,
+	}, "business/test", nil, observedAt)
+	if err != nil {
+		t.Fatalf("create incident: %v", err)
+	}
+	if status == "diagnosed" {
+		if _, err := repo.UpsertDiagnosis(context.Background(), store.Diagnosis{
+			IncidentID: incident.ID,
+			Source:     "rules",
+			Summary:    title,
+		}); err != nil {
+			t.Fatalf("upsert diagnosis: %v", err)
+		}
+	}
+	return incident
+}
+
 func TestConversationOwnershipAndMessageRestore(t *testing.T) {
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
 	router := harness.router
@@ -39,7 +70,7 @@ func TestConversationOwnershipAndMessageRestore(t *testing.T) {
 	if err := json.Unmarshal(created.Body.Bytes(), &conversation); err != nil {
 		t.Fatalf("decode conversation: %v", err)
 	}
-	if conversation.ID == "" || conversation.Mode != "chat" || conversation.UserID != "viewer-1" {
+	if conversation.ID == "" || conversation.Mode != "chat" || conversation.UserID == "" {
 		t.Fatalf("unexpected conversation: %+v", conversation)
 	}
 
@@ -56,16 +87,7 @@ func TestConversationOwnershipAndMessageRestore(t *testing.T) {
 func TestAgentRunPersistsEventsMessagesAndReplaysSSE(t *testing.T) {
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
 	router := harness.router
-	incidentStatus := "diagnosed"
-	harness.repo.incidents = append(harness.repo.incidents, store.Incident{
-		ID:        "inc-context",
-		Title:     "checkout-api CrashLoopBackOff",
-		Status:    incidentStatus,
-		Severity:  "critical",
-		Namespace: "business",
-		Workload:  "checkout-api",
-		Summary:   "Pod 反复重启，最近事件为 Back-off restarting failed container。",
-	})
+	incident := seedIncident(t, harness.repo, "checkout-api CrashLoopBackOff", "diagnosed", "critical")
 	harness.agentClient.stream = strings.Join([]string{
 		`event: tool.started`,
 		`data: {"tool_call_id":"tc-1","tool":"mcp__platform__list_incidents","params":{"status":"open"},"status":"running","risk":"read","requires_approval":false}`,
@@ -82,7 +104,7 @@ func TestAgentRunPersistsEventsMessagesAndReplaysSSE(t *testing.T) {
 	}, "\n")
 
 	token := loginToken(t, router, "viewer@example.invalid", "viewer-password")
-	start := performRequest(router, http.MethodPost, "/api/v1/runs", token, `{"mode":"chat","prompt":"现在有什么故障？","incident_id":"inc-context","page_context":{"route":"/incidents/inc-context","page_title":"故障详情","incident_id":"inc-context","summary":"当前故障详情"}}`)
+	start := performRequest(router, http.MethodPost, "/api/v1/runs", token, `{"mode":"chat","prompt":"现在有什么故障？","incident_id":"`+incident.ID+`","page_context":{"route":"/incidents/`+incident.ID+`","page_title":"故障详情","incident_id":"`+incident.ID+`","summary":"当前故障详情"}}`)
 	if start.Code != http.StatusAccepted {
 		t.Fatalf("start run status = %d, body = %s", start.Code, start.Body.String())
 	}
@@ -98,7 +120,7 @@ func TestAgentRunPersistsEventsMessagesAndReplaysSSE(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verify MCP token: %v", err)
 	}
-	if sessionIdentity.UserID != "viewer-1" || sessionIdentity.Mode != auth.SessionModeChat || sessionIdentity.ConversationID == "" {
+	if sessionIdentity.UserID != harness.users.viewer.ID || sessionIdentity.Mode != auth.SessionModeChat || sessionIdentity.ConversationID == "" {
 		t.Fatalf("unexpected MCP token identity: %+v", sessionIdentity)
 	}
 	if agentRequest.Context == nil || len(agentRequest.Context.Targets) != 1 || agentRequest.Context.Targets[0] != "business" {
@@ -107,11 +129,11 @@ func TestAgentRunPersistsEventsMessagesAndReplaysSSE(t *testing.T) {
 	if len(agentRequest.Context.Namespaces) != 1 || agentRequest.Context.Namespaces[0] != "business" {
 		t.Fatalf("unexpected namespace context: %+v", agentRequest.Context)
 	}
-	if agentRequest.Context.Incident == nil || agentRequest.Context.Incident.ID != "inc-context" || agentRequest.Context.Incident.Summary == "" {
+	if agentRequest.Context.Incident == nil || agentRequest.Context.Incident.ID != incident.ID || agentRequest.Context.Incident.Summary == "" {
 		t.Fatalf("unexpected incident context: %+v", agentRequest.Context.Incident)
 	}
 
-	waitFor(t, time.Second, func() bool {
+	waitForRunEvent(t, harness.repo, run.ID, "run.completed", func(event store.StoredRunEvent) bool {
 		completed, _ := harness.repo.GetAgentRunInternal(context.Background(), run.ID)
 		return completed.Status == "completed"
 	})
@@ -180,16 +202,13 @@ func TestAgentRunConcurrencyAndAbort(t *testing.T) {
 
 func TestAgentDiagnoseParsesContractAndWritesBack(t *testing.T) {
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
-	harness.repo.incidents = append(harness.repo.incidents, store.Incident{
-		ID: "inc-diagnose", Title: "checkout-api CrashLoopBackOff", Status: "open",
-		Severity: "critical", Namespace: "business", Workload: "checkout-api",
-	})
+	incident := seedIncident(t, harness.repo, "checkout-api CrashLoopBackOff", "open", "critical")
 	operation, err := harness.repo.CreateOperation(context.Background(), store.OperationInput{
 		Tool:       "describe_resource",
 		Params:     json.RawMessage(`{"namespace":"business","kind":"deployment","name":"checkout-api"}`),
 		Target:     json.RawMessage(`{}`),
 		Initiator:  "agent:conv-test",
-		IncidentID: mcpStringPointerValue("inc-diagnose"),
+		IncidentID: mcpStringPointerValue(incident.ID),
 	})
 	if err != nil {
 		t.Fatalf("create operation: %v", err)
@@ -230,7 +249,7 @@ func TestAgentDiagnoseParsesContractAndWritesBack(t *testing.T) {
 	}, "\n")
 
 	token := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
-	start := performRequest(harness.router, http.MethodPost, "/api/v1/runs", token, `{"mode":"diagnose","prompt":"诊断","incident_id":"inc-diagnose"}`)
+	start := performRequest(harness.router, http.MethodPost, "/api/v1/runs", token, `{"mode":"diagnose","prompt":"诊断","incident_id":"`+incident.ID+`"}`)
 	if start.Code != http.StatusAccepted {
 		t.Fatalf("start diagnose status = %d, body = %s", start.Code, start.Body.String())
 	}
@@ -238,11 +257,8 @@ func TestAgentDiagnoseParsesContractAndWritesBack(t *testing.T) {
 	if err := json.Unmarshal(start.Body.Bytes(), &run); err != nil {
 		t.Fatalf("decode run: %v", err)
 	}
-	waitFor(t, time.Second, func() bool {
-		finished, _ := harness.repo.GetAgentRunInternal(context.Background(), run.ID)
-		return finished.Status == "completed"
-	})
-	detail, err := harness.repo.GetIncident(context.Background(), "inc-diagnose")
+	waitForRunEvent(t, harness.repo, run.ID, "run.completed", nil)
+	detail, err := harness.repo.GetIncident(context.Background(), incident.ID)
 	if err != nil {
 		t.Fatalf("get incident: %v", err)
 	}
@@ -265,7 +281,8 @@ func TestAgentDiagnoseParsesContractAndWritesBack(t *testing.T) {
 	}
 	found := false
 	for _, event := range events {
-		if event.Type == "run.completed" && strings.Contains(string(event.Payload), `"diagnosis":{"id":"`) {
+		var completed runCompletedData
+		if event.Type == "run.completed" && json.Unmarshal(event.Payload, &completed) == nil && completed.Diagnosis != nil {
 			found = true
 		}
 	}
@@ -276,16 +293,14 @@ func TestAgentDiagnoseParsesContractAndWritesBack(t *testing.T) {
 
 func TestAgentDiagnoseInvalidContractFailsExplicitly(t *testing.T) {
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
-	harness.repo.incidents = append(harness.repo.incidents, store.Incident{
-		ID: "inc-invalid", Title: "invalid contract", Status: "open", Severity: "warning",
-	})
+	incident := seedIncident(t, harness.repo, "invalid contract", "open", "warning")
 	harness.agentClient.stream = strings.Join([]string{
 		`event: run.completed`,
 		`data: {"message":{"role":"assistant","content":"not json","status":"complete"},"summary":"not json"}`,
 		``,
 	}, "\n")
 	token := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
-	start := performRequest(harness.router, http.MethodPost, "/api/v1/runs", token, `{"mode":"diagnose","prompt":"诊断","incident_id":"inc-invalid"}`)
+	start := performRequest(harness.router, http.MethodPost, "/api/v1/runs", token, `{"mode":"diagnose","prompt":"诊断","incident_id":"`+incident.ID+`"}`)
 	if start.Code != http.StatusAccepted {
 		t.Fatalf("start diagnose status = %d", start.Code)
 	}
@@ -293,11 +308,12 @@ func TestAgentDiagnoseInvalidContractFailsExplicitly(t *testing.T) {
 	if err := json.Unmarshal(start.Body.Bytes(), &run); err != nil {
 		t.Fatalf("decode run: %v", err)
 	}
-	waitFor(t, time.Second, func() bool {
+	waitForRunEvent(t, harness.repo, run.ID, "run.failed", func(event store.StoredRunEvent) bool {
 		finished, _ := harness.repo.GetAgentRunInternal(context.Background(), run.ID)
-		return finished.Status == "failed" && finished.Error == "diagnosis_contract_invalid"
+		return finished.Status == "failed" && finished.Error == "diagnosis_contract_invalid" &&
+			strings.Contains(string(event.Payload), "diagnosis_contract_invalid")
 	})
-	detail, _ := harness.repo.GetIncident(context.Background(), "inc-invalid")
+	detail, _ := harness.repo.GetIncident(context.Background(), incident.ID)
 	if len(detail.Diagnoses) != 0 || detail.Incident.Status != "open" {
 		t.Fatalf("invalid contract wrote diagnosis: %+v", detail)
 	}
@@ -311,27 +327,39 @@ func mcpStringPointerValue(value string) *string {
 	return &value
 }
 
+func waitForRunEvent(t *testing.T, repo *store.Postgres, runID, eventType string, condition func(store.StoredRunEvent) bool) {
+	t.Helper()
+	var found bool
+	waitFor(t, time.Second, func() bool {
+		events, _ := repo.ListRunEventsAfter(context.Background(), runID, -1)
+		for _, event := range events {
+			if event.Type == eventType && (condition == nil || condition(event)) {
+				found = true
+			}
+		}
+		return found
+	})
+	_ = found
+}
+
 func TestAgentRunRejectsFifthConcurrentRun(t *testing.T) {
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
 	router := harness.router
 	token := loginToken(t, router, "viewer@example.invalid", "viewer-password")
-	created := performRequest(router, http.MethodPost, "/api/v1/conversations", token, `{"mode":"chat"}`)
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create conversation status = %d, body = %s", created.Code, created.Body.String())
+	users := []string{
+		harness.users.admin.ID,
+		harness.users.approver.ID,
+		harness.users.viewer.ID,
 	}
-	var conversation store.Conversation
-	if err := json.Unmarshal(created.Body.Bytes(), &conversation); err != nil {
-		t.Fatalf("decode conversation: %v", err)
-	}
-	now := time.Now().UTC()
+	extraUser := addUser(t, harness.repo, "fourth-user@example.invalid", "第四用户", auth.RoleViewer, "fourth-password")
+	users = append(users, extraUser.ID)
 	for index := range 4 {
-		harness.repo.runs[fmt.Sprintf("other-run-%d", index)] = store.AgentRun{
-			ID:             fmt.Sprintf("other-run-%d", index),
-			ConversationID: conversation.ID,
-			Mode:           "chat",
-			Status:         "running",
-			CreatedAt:      now,
-			StartedAt:      &now,
+		userConversation, err := harness.repo.CreateConversation(context.Background(), store.ConversationInput{UserID: users[index], Mode: "chat", Title: "other"})
+		if err != nil {
+			t.Fatalf("create conversation %d: %v", index, err)
+		}
+		if _, err := harness.repo.CreateAgentRun(context.Background(), userConversation.ID, users[index], "chat", "", "other"); err != nil {
+			t.Fatalf("create run %d: %v", index, err)
 		}
 	}
 

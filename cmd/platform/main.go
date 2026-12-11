@@ -19,6 +19,7 @@ import (
 	"k8s-platform/internal/agentclient"
 	"k8s-platform/internal/api"
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/bootstrap"
 	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/eventmanager"
 	"k8s-platform/internal/inspection"
@@ -68,7 +69,7 @@ func runSeedRules() error {
 
 	ruleService := rules.NewService(repository, repository, repository)
 	suppressionService := suppression.NewService(repository, repository, repository)
-	diagnosisCount, suppressionCount, err := seedRules(ctx, ruleService, suppressionService)
+	diagnosisCount, suppressionCount, err := bootstrap.SeedRulesWithServices(ctx, ruleService, suppressionService, "", "")
 	if err != nil {
 		return err
 	}
@@ -211,15 +212,24 @@ func run() error {
 	}
 
 	observability := obs.NewService(repository, repository)
-	ruleService := rules.NewService(repository, repository, repository)
-	podResolver := kube.NewPodResolver(clientFactory)
-	suppressionService := suppression.NewService(
-		repository,
-		repository,
-		repository,
-		suppression.WithMaxSeverity(convergenceConfig.MaxSeverity),
+	convergenceAssembly, err := bootstrap.NewConvergence(bootstrap.ConvergenceOptions{
+		Repository:  repository,
+		Redis:       redisClient,
+		KubeClients: clientFactory,
+		Config:      convergenceConfig,
+	})
+	if err != nil {
+		return fmt.Errorf("assemble convergence: %w", err)
+	}
+	ruleService := convergenceAssembly.Rules
+	suppressionService := convergenceAssembly.Suppression
+	seededDiagnosisRules, seededSuppressionRules, err := bootstrap.SeedRulesWithServices(
+		ctx,
+		ruleService,
+		suppressionService,
+		env("PLATFORM_RULES_DIR", ""),
+		env("PLATFORM_SUPPRESSION_RULES_DIR", ""),
 	)
-	seededDiagnosisRules, seededSuppressionRules, err := seedRules(ctx, ruleService, suppressionService)
 	if err != nil {
 		return err
 	}
@@ -230,16 +240,7 @@ func run() error {
 		return fmt.Errorf("backfill diagnoses: %w", err)
 	}
 	slog.Info("diagnosis backfill complete", "count", backfilledDiagnoses)
-	converger := convergence.NewService(
-		repository,
-		convergence.NewRedisWindowStore(redisClient),
-		convergenceConfig,
-		convergence.WithDiagnoser(ruleService),
-		convergence.WithSuppressor(suppressionService),
-		convergence.WithPodResolver(podLocationResolver{targets: repository, pods: podResolver}),
-	)
-	go converger.RunSealer(ctx)
-
+	converger := convergenceAssembly.Service
 	inspectionRegistry := inspection.NewRegistry(middlewareManager)
 	inspectionScheduler, err := inspection.NewScheduler(
 		repository,
@@ -252,7 +253,6 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("create inspection scheduler: %w", err)
 	}
-	inspectionScheduler.Start(ctx)
 	defer inspectionScheduler.Stop()
 
 	eventLookback, err := time.ParseDuration(env("PLATFORM_EVENT_LOOKBACK", "15m"))
@@ -264,13 +264,19 @@ func run() error {
 	}
 	eventWatcher := kube.NewEventWatcher(
 		clientFactory,
-		podResolver,
+		convergenceAssembly.PodResolver,
 		converger,
 		slog.Default(),
 		kube.WithEventLookback(eventLookback),
 	)
 	eventManager := eventmanager.NewManager(repository, eventWatcher, slog.Default())
-	go eventManager.Run(ctx)
+	if _, err := bootstrap.ExecuteStartup(ctx, bootstrap.StartupDependencies{
+		Convergence:  converger,
+		EventManager: eventManager,
+		Scheduler:    inspectionScheduler,
+	}, bootstrap.StartupPolicies{SealIdleIncidents: true, ReplayEvents: true, RunInspections: true}); err != nil {
+		return fmt.Errorf("execute startup policies: %w", err)
+	}
 
 	version := env("PLATFORM_VERSION", "dev")
 	router := api.NewServer(repository, signer, api.Options{
@@ -320,37 +326,6 @@ func run() error {
 		}
 		return err
 	}
-}
-
-func seedRules(
-	ctx context.Context,
-	ruleService *rules.Service,
-	suppressionService *suppression.Service,
-) (int, int, error) {
-	diagnosisCount, err := ruleService.Seed(ctx, rules.BuiltinDiagnosisFS())
-	if err != nil {
-		return 0, 0, fmt.Errorf("seed built-in diagnosis rules: %w", err)
-	}
-	if rulesDir := env("PLATFORM_RULES_DIR", ""); rulesDir != "" {
-		externalRules, err := ruleService.Seed(ctx, os.DirFS(rulesDir))
-		if err != nil {
-			return 0, 0, fmt.Errorf("seed rules from %s: %w", rulesDir, err)
-		}
-		diagnosisCount += externalRules
-	}
-
-	suppressionCount, err := suppressionService.Seed(ctx, suppression.BuiltinRulesFS())
-	if err != nil {
-		return 0, 0, fmt.Errorf("seed built-in suppression rules: %w", err)
-	}
-	if rulesDir := env("PLATFORM_SUPPRESSION_RULES_DIR", ""); rulesDir != "" {
-		externalRules, err := suppressionService.Seed(ctx, os.DirFS(rulesDir))
-		if err != nil {
-			return 0, 0, fmt.Errorf("seed suppression rules from %s: %w", rulesDir, err)
-		}
-		suppressionCount += externalRules
-	}
-	return diagnosisCount, suppressionCount, nil
 }
 
 func requiredEnv(key string) (string, error) {

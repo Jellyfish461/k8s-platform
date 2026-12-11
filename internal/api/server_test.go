@@ -4,12 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -22,11 +19,13 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/bootstrap"
 	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/rules"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/targets"
+	"k8s-platform/internal/teststore"
 )
 
 func TestLoginSuccessAndFailure(t *testing.T) {
@@ -108,38 +107,43 @@ func TestRolePermissions(t *testing.T) {
 }
 
 func TestApprovalInvariants(t *testing.T) {
-	router, repo, _, _, _ := newTestServer(t, time.Hour)
+	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	router := harness.router
+	repo := harness.repo
 	token := loginToken(t, router, "approver@example.invalid", "approver-password")
 
-	self := performRequest(router, http.MethodPost, "/api/v1/operations/op-self/approve", token, `{}`)
+	self := performRequest(router, http.MethodPost, "/api/v1/operations/"+harness.operationID("self")+"/approve", token, `{}`)
 	if self.Code != http.StatusForbidden {
 		t.Fatalf("self approval status = %d, want 403; body = %s", self.Code, self.Body.String())
 	}
 
-	approved := performRequest(router, http.MethodPost, "/api/v1/operations/op-agent/approve", token, `{"reason":"已在变更窗口执行"}`)
+	approved := performRequest(router, http.MethodPost, "/api/v1/operations/"+harness.operationID("agent")+"/approve", token, `{"reason":"已在变更窗口执行"}`)
 	if approved.Code != http.StatusOK {
 		t.Fatalf("approve status = %d, want 200; body = %s", approved.Code, approved.Body.String())
 	}
-	if repo.operations["op-agent"].Status != "approved" {
-		t.Fatalf("operation status = %q, want approved", repo.operations["op-agent"].Status)
+	approvedOperation, err := repo.GetOperation(context.Background(), harness.operationID("agent"))
+	if err != nil || approvedOperation.Status != "approved" {
+		t.Fatalf("operation status = %+v, err = %v, want approved", approvedOperation, err)
 	}
 
-	missingReason := performRequest(router, http.MethodPost, "/api/v1/operations/op-reject/reject", token, `{}`)
+	missingReason := performRequest(router, http.MethodPost, "/api/v1/operations/"+harness.operationID("reject")+"/reject", token, `{}`)
 	if missingReason.Code != http.StatusBadRequest {
 		t.Fatalf("missing rejection reason status = %d, want 400", missingReason.Code)
 	}
 
-	rejected := performRequest(router, http.MethodPost, "/api/v1/operations/op-reject/reject", token, `{"reason":"目标版本尚未验证"}`)
+	rejected := performRequest(router, http.MethodPost, "/api/v1/operations/"+harness.operationID("reject")+"/reject", token, `{"reason":"目标版本尚未验证"}`)
 	if rejected.Code != http.StatusOK {
 		t.Fatalf("reject status = %d, want 200; body = %s", rejected.Code, rejected.Body.String())
 	}
-	if repo.operations["op-reject"].Status != "rejected" {
-		t.Fatalf("operation status = %q, want rejected", repo.operations["op-reject"].Status)
+	rejectedOperation, err := repo.GetOperation(context.Background(), harness.operationID("reject"))
+	if err != nil || rejectedOperation.Status != "rejected" {
+		t.Fatalf("operation status = %+v, err = %v, want rejected", rejectedOperation, err)
 	}
 }
 
 func TestMeAndLogout(t *testing.T) {
-	router, _, _, _, _ := newTestServer(t, time.Hour)
+	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	router := harness.router
 	token := loginToken(t, router, "viewer@example.invalid", "viewer-password")
 
 	me := performRequest(router, http.MethodGet, "/api/v1/auth/me", token, "")
@@ -156,7 +160,7 @@ func TestMeAndLogout(t *testing.T) {
 	if err := json.Unmarshal(me.Body.Bytes(), &meBody); err != nil {
 		t.Fatalf("decode me: %v", err)
 	}
-	if meBody.ID != "viewer-1" || meBody.Role != auth.RoleViewer || meBody.Email == "" {
+	if meBody.ID != harness.users.viewer.ID || meBody.Role != auth.RoleViewer || meBody.Email == "" {
 		t.Fatalf("me body = %s", me.Body.String())
 	}
 
@@ -210,7 +214,7 @@ func TestAlertmanagerWebhookCreatesIncidentAndSignal(t *testing.T) {
 	incidentID := webhookBody.Incidents[0]
 
 	token := loginToken(t, router, "viewer@example.invalid", "viewer-password")
-	list := performRequest(router, http.MethodGet, "/api/v1/incidents?status=open&severity=critical&namespace=business", token, "")
+	list := performRequest(router, http.MethodGet, "/api/v1/incidents?status=diagnosed&severity=critical&namespace=business", token, "")
 	if list.Code != http.StatusOK {
 		t.Fatalf("list incidents status = %d, body = %s", list.Code, list.Body.String())
 	}
@@ -231,7 +235,7 @@ func TestAlertmanagerWebhookCreatesIncidentAndSignal(t *testing.T) {
 	if page.Items[0].SignalCount != 1 || page.Items[0].Namespace != "business" {
 		t.Fatalf("unexpected incident counts/scope: %+v", page.Items[0])
 	}
-	if page.Counts.Critical != 1 || page.Counts.Open != 1 {
+	if page.Counts.Critical != 1 || page.Counts.Diagnosed != 1 {
 		t.Fatalf("unexpected counts: %+v", page.Counts)
 	}
 
@@ -254,6 +258,9 @@ func TestAlertmanagerWebhookCreatesIncidentAndSignal(t *testing.T) {
 	}
 	if len(detail.Timeline) == 0 {
 		t.Fatal("expected non-empty timeline")
+	}
+	if detail.Incident.Status != "diagnosed" || len(detail.Diagnoses) != 1 {
+		t.Fatalf("rule diagnosis was not applied: status=%s diagnoses=%d", detail.Incident.Status, len(detail.Diagnoses))
 	}
 	if detail.Operations == nil || detail.Diagnoses == nil {
 		t.Fatal("detail arrays must be empty arrays, not null")
@@ -613,46 +620,6 @@ func TestIncidentCloseLifecycle(t *testing.T) {
 	}
 }
 
-func TestInternalSessionTokenEndpoint(t *testing.T) {
-	router, _, _, internalToken, sessionSigner := newTestServer(t, time.Hour)
-	payload := `{"conversation_id":"conv-1","user_id":"viewer-1","mode":"diagnose"}`
-
-	missing := performRequest(router, http.MethodPost, "/api/v1/internal/session-tokens", "", payload)
-	if missing.Code != http.StatusUnauthorized {
-		t.Fatalf("missing internal token status = %d, want 401", missing.Code)
-	}
-	wrong := performRequest(router, http.MethodPost, "/api/v1/internal/session-tokens", "wrong-token", payload)
-	if wrong.Code != http.StatusUnauthorized {
-		t.Fatalf("wrong internal token status = %d, want 401", wrong.Code)
-	}
-	invalidMode := performRequest(router, http.MethodPost, "/api/v1/internal/session-tokens", internalToken, `{"conversation_id":"conv-1","user_id":"viewer-1","mode":"write"}`)
-	if invalidMode.Code != http.StatusBadRequest {
-		t.Fatalf("invalid mode status = %d, want 400", invalidMode.Code)
-	}
-
-	response := performRequest(router, http.MethodPost, "/api/v1/internal/session-tokens", internalToken, payload)
-	if response.Code != http.StatusOK {
-		t.Fatalf("issue session token status = %d, body = %s", response.Code, response.Body.String())
-	}
-	var body struct {
-		Token string `json:"token"`
-		Mode  string `json:"mode"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode session token response: %v", err)
-	}
-	identity, err := sessionSigner.Verify(body.Token)
-	if err != nil {
-		t.Fatalf("verify issued session token: %v", err)
-	}
-	if identity.ConversationID != "conv-1" || identity.UserID != "viewer-1" || string(identity.Mode) != "diagnose" {
-		t.Fatalf("unexpected session identity: %+v", identity)
-	}
-	if body.Mode != "diagnose" {
-		t.Fatalf("response mode = %q", body.Mode)
-	}
-}
-
 type alertFixture struct {
 	Name        string
 	Status      string
@@ -724,39 +691,8 @@ func postAlertFixture(t *testing.T, router http.Handler, alert alertFixture) web
 
 func TestIncidentDetailReturnsRuleDiagnosis(t *testing.T) {
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
-	now := time.Now().UTC()
-	incident := store.Incident{
-		ID:              "inc-rules",
-		Title:           "checkout-api 持续 CrashLoopBackOff",
-		Status:          "diagnosed",
-		Severity:        "warning",
-		GroupKey:        "business/checkout-api/KubePodCrashLooping",
-		Namespace:       "business",
-		Workload:        "checkout-api",
-		OpenedAt:        now.Add(-time.Minute),
-		LastSignalAt:    now,
-		RootCauseTags:   []string{},
-		LinksToPrevious: []string{},
-	}
-	harness.repo.incidents = append(harness.repo.incidents, incident)
-	harness.repo.signals[incident.ID] = []store.Signal{{
-		ID:          "sig-rules",
-		IncidentID:  incident.ID,
-		Kind:        "alert",
-		Source:      "alertmanager",
-		Fingerprint: "fp-rules",
-		Name:        "KubePodCrashLooping",
-		Message:     "Pod 在 10 分钟内重启 12 次",
-		Severity:    "warning",
-		Status:      "active",
-		Count:       1,
-		Labels:      map[string]string{"alertname": "KubePodCrashLooping"},
-		FirstSeen:   now.Add(-time.Minute),
-		LastSeen:    now,
-		CreatedAt:   now.Add(-time.Minute),
-	}}
-	harness.repo.diagnoses[incident.ID] = []store.Diagnosis{{
-		ID:         "diag-rules-1",
+	incident := seedIncident(t, harness.repo, "checkout-api 持续 CrashLoopBackOff", "open", "warning")
+	_, err := harness.repo.UpsertDiagnosis(context.Background(), store.Diagnosis{
 		IncidentID: incident.ID,
 		Source:     "rules",
 		Summary:    "应用容器持续崩溃重启",
@@ -780,9 +716,11 @@ func TestIncidentDetailReturnsRuleDiagnosis(t *testing.T) {
 			RequiresApproval: false,
 			Status:           "proposed",
 		}},
-		KBRefs:    []string{"SOP-CrashLoop"},
-		CreatedAt: now,
-	}}
+		KBRefs: []string{"SOP-CrashLoop"},
+	})
+	if err != nil {
+		t.Fatalf("upsert diagnosis: %v", err)
+	}
 
 	detail := fetchIncidentDetail(t, harness.router, incident.ID)
 	if detail.Incident.Status != "diagnosed" {
@@ -835,13 +773,17 @@ kb_refs:
 
 	redisClient := redis.NewClient(&redis.Options{Addr: harness.redis.Addr()})
 	t.Cleanup(func() { _ = redisClient.Close() })
-	converger := convergence.NewService(
-		harness.repo,
-		convergence.NewRedisWindowStore(redisClient),
-		convergence.DefaultConfig(),
-		convergence.WithClock(harness.clock.Now),
-		convergence.WithDiagnoser(ruleService),
-	)
+	convergenceAssembly, err := bootstrap.NewConvergence(bootstrap.ConvergenceOptions{
+		Repository:  harness.repo,
+		Redis:       redisClient,
+		KubeClients: fixedTargetProvider{client: fake.NewSimpleClientset()},
+		Config:      convergence.DefaultConfig(),
+		Clock:       harness.clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("assemble convergence: %v", err)
+	}
+	converger := convergenceAssembly.Service
 	router := NewServer(harness.repo, harness.signer, Options{
 		Version:       "test",
 		InternalToken: harness.internalToken,
@@ -1001,7 +943,7 @@ func TestIncidentObservabilityScopedProxy(t *testing.T) {
 	}
 }
 
-func newTestServer(t *testing.T, tokenTTL time.Duration) (*gin.Engine, *fakeRepository, *auth.Signer, string, *auth.SessionSigner) {
+func newTestServer(t *testing.T, tokenTTL time.Duration) (*gin.Engine, *store.Postgres, *auth.Signer, string, *auth.SessionSigner) {
 	t.Helper()
 	harness := newTestHarness(t, tokenTTL, time.Now().UTC())
 	return harness.router, harness.repo, harness.signer, harness.internalToken, harness.sessionSigner
@@ -1021,64 +963,83 @@ func (c *testClock) Advance(delta time.Duration) {
 
 type testHarness struct {
 	router        *gin.Engine
-	repo          *fakeRepository
+	repo          *store.Postgres
 	signer        *auth.Signer
 	internalToken string
 	sessionSigner *auth.SessionSigner
 	converger     *convergence.Service
-	targetRepo    *fakeTargetRepository
+	users         testUsers
+	seedOps       map[string]store.Operation
+	seedRun       store.AgentRun
+	seedMessage   store.Message
 	agentClient   *fakeAgentClient
 	observability *fakeIncidentObservability
 	redis         *miniredis.Miniredis
 	clock         *testClock
 }
 
+func (h *testHarness) operationID(key string) string {
+	return h.seedOps[key].ID
+}
+
+type testUsers struct {
+	admin    store.User
+	approver store.User
+	viewer   store.User
+}
+
 func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time) *testHarness {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
-	repo := &fakeRepository{
-		usersByEmail:    map[string]store.User{},
-		usersByID:       map[string]store.User{},
-		operations:      map[string]store.Operation{},
-		incidents:       []store.Incident{},
-		signals:         map[string][]store.Signal{},
-		diagnoses:       map[string][]store.Diagnosis{},
-		settings:        store.AutoExecution{Whitelist: []store.WhitelistRule{}},
-		conversations:   map[string]store.Conversation{},
-		runs:            map[string]store.AgentRun{},
-		eventSeq:        map[string]int64{},
-		runEvents:       map[string][]store.StoredRunEvent{},
-		operationEvents: make(chan string, 16),
-	}
-	addUser(t, repo, "admin-1", "admin@example.invalid", "平台管理员", auth.RoleAdmin, "correct-password")
-	addUser(t, repo, "approver-1", "approver@example.invalid", "审批者", auth.RoleApprover, "approver-password")
-	addUser(t, repo, "viewer-1", "viewer@example.invalid", "只读用户", auth.RoleViewer, "viewer-password")
+	repository := teststore.Repository(t)
+	repo := repository
+	users := testUsers{}
+	users.admin = addUser(t, repo, "admin@example.invalid", "平台管理员", auth.RoleAdmin, "correct-password")
+	users.approver = addUser(t, repo, "approver@example.invalid", "审批者", auth.RoleApprover, "approver-password")
+	users.viewer = addUser(t, repo, "viewer@example.invalid", "只读用户", auth.RoleViewer, "viewer-password")
 
-	repo.operations["op-self"] = store.Operation{
-		ID:        "op-self",
-		Tool:      "restart_workload",
-		Initiator: "user:approver-1",
-		Status:    "pending_approval",
-	}
-	repo.operations["op-agent"] = store.Operation{
-		ID:        "op-agent",
-		Tool:      "rollback_workload",
-		Initiator: "agent:conversation-1",
-		Status:    "pending_approval",
-	}
-	repo.runs["run-agent"] = store.AgentRun{
-		ID: "run-agent", ConversationID: "conversation-1", Status: "completed",
-	}
-	repo.messages = append(repo.messages, store.Message{
-		ID: "msg-tool-agent", ConversationID: "conversation-1", RunID: "run-agent", Role: "tool",
-		ToolCall: &store.ToolCall{ID: "tc-agent", Tool: "rollback_workload", OperationID: "op-agent", Status: "waiting_approval"},
+	seedOps := map[string]store.Operation{}
+	var err error
+	seedOps["self"], err = repo.CreateOperation(context.Background(), store.OperationInput{
+		Tool: "restart_workload", Params: json.RawMessage(`{}`), Target: json.RawMessage(`{}`),
+		Initiator: "user:" + users.approver.ID, Status: "pending_approval", Risk: "high_risk", GuardrailStatus: "passed",
 	})
-	repo.operations["op-reject"] = store.Operation{
-		ID:        "op-reject",
-		Tool:      "scale_workload",
-		Initiator: "agent:conversation-2",
-		Status:    "pending_approval",
+	if err != nil {
+		t.Fatalf("seed self operation: %v", err)
+	}
+	conversation, err := repo.CreateConversation(context.Background(), store.ConversationInput{UserID: users.viewer.ID, Mode: "chat", Title: "seeded"})
+	if err != nil {
+		t.Fatalf("seed conversation: %v", err)
+	}
+	seedOps["agent"], err = repo.CreateOperation(context.Background(), store.OperationInput{
+		Tool: "rollback_workload", Params: json.RawMessage(`{}`), Target: json.RawMessage(`{}`),
+		Initiator: "agent:" + conversation.ID, Status: "pending_approval", Risk: "high_risk", GuardrailStatus: "passed",
+	})
+	if err != nil {
+		t.Fatalf("seed agent operation: %v", err)
+	}
+	run, err := repo.CreateAgentRun(context.Background(), conversation.ID, users.viewer.ID, "chat", "", "seeded")
+	if err != nil {
+		t.Fatalf("seed run: %v", err)
+	}
+	run, err = repo.FinishAgentRun(context.Background(), run.ID, "completed", "", "")
+	if err != nil {
+		t.Fatalf("finish seeded run: %v", err)
+	}
+	message, err := repo.AppendMessage(context.Background(), store.MessageInput{
+		ConversationID: conversation.ID, RunID: run.ID, Role: "tool", Status: "complete",
+		ToolCall: &store.ToolCall{ID: "tc-agent", Tool: "rollback_workload", OperationID: seedOps["agent"].ID, Status: "waiting_approval"},
+	})
+	if err != nil {
+		t.Fatalf("seed tool message: %v", err)
+	}
+	seedOps["reject"], err = repo.CreateOperation(context.Background(), store.OperationInput{
+		Tool: "scale_workload", Params: json.RawMessage(`{}`), Target: json.RawMessage(`{}`),
+		Initiator: "agent:" + conversation.ID, Status: "pending_approval", Risk: "high_risk", GuardrailStatus: "passed",
+	})
+	if err != nil {
+		t.Fatalf("seed reject operation: %v", err)
 	}
 
 	signer, err := auth.NewSigner(strings.Repeat("s", 32), "k8s-platform-test", tokenTTL)
@@ -1099,59 +1060,72 @@ func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time)
 		_ = redisClient.Close()
 		redisServer.Close()
 	})
-	clock := &testClock{now: initialTime.UTC()}
-	converger := convergence.NewService(
-		repo,
-		convergence.NewRedisWindowStore(redisClient),
-		convergence.DefaultConfig(),
-		convergence.WithClock(clock.Now),
-	)
 	kubeClient := fake.NewSimpleClientset()
 	kubeClient.Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &version.Info{GitVersion: "v1.33.0"}
-	targetRepo := newFakeTargetRepository()
-	targetService := targets.NewService(targetRepo, fixedTargetProvider{client: kubeClient}, nil)
+	clock := &testClock{now: initialTime.UTC()}
+	convergenceAssembly, err := bootstrap.NewConvergence(bootstrap.ConvergenceOptions{
+		Repository:  repository,
+		Redis:       redisClient,
+		KubeClients: fixedTargetProvider{client: kubeClient},
+		Config:      convergence.DefaultConfig(),
+		Clock:       clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("assemble convergence: %v", err)
+	}
+	converger := convergenceAssembly.Service
+	if err := repository.EnsureBusinessTarget(context.Background(), "/run/secrets/kubeconfig", "", ""); err != nil {
+		t.Fatalf("ensure business target: %v", err)
+	}
+	targetService := targets.NewService(repository, fixedTargetProvider{client: kubeClient}, nil)
 	agentClient := &fakeAgentClient{}
 	observability := &fakeIncidentObservability{}
 	router := NewServer(repo, signer, Options{
-		Version:       "test",
-		CORSOrigins:   []string{"http://localhost:5173"},
-		InternalToken: internalToken,
-		SessionSigner: sessionSigner,
-		AgentClient:   agentClient,
-		Converger:     converger,
-		Targets:       targetService,
-		Observability: observability,
-		OperationEvents: func() <-chan string {
-			return repo.OperationEvents()
-		},
+		Version:         "test",
+		CORSOrigins:     []string{"http://localhost:5173"},
+		InternalToken:   internalToken,
+		SessionSigner:   sessionSigner,
+		AgentClient:     agentClient,
+		Converger:       converger,
+		Targets:         targetService,
+		Observability:   observability,
+		OperationEvents: repository.OperationEvents,
 		OperationToolCards: func(ctx context.Context, operationID string) ([]store.Message, error) {
-			return repo.ListOperationToolCards(ctx, operationID)
+			return repository.ListOperationToolCards(ctx, operationID)
 		},
 	})
-	return &testHarness{
+	harness := &testHarness{
 		router:        router,
 		repo:          repo,
 		signer:        signer,
 		internalToken: internalToken,
 		sessionSigner: sessionSigner,
 		converger:     converger,
-		targetRepo:    targetRepo,
 		agentClient:   agentClient,
 		observability: observability,
 		redis:         redisServer,
 		clock:         clock,
 	}
+	harness.users = users
+	harness.seedOps = seedOps
+	harness.seedRun = run
+	harness.seedMessage = message
+	return harness
 }
 
-func addUser(t *testing.T, repo *fakeRepository, id, email, name string, role auth.Role, password string) {
+func addUser(t *testing.T, repo *store.Postgres, email, name string, role auth.Role, password string) store.User {
 	t.Helper()
 	hash, err := auth.HashPassword(password)
 	if err != nil {
 		t.Fatalf("hash password: %v", err)
 	}
-	user := store.User{ID: id, Email: email, DisplayName: name, Role: role, PasswordHash: hash}
-	repo.usersByEmail[email] = user
-	repo.usersByID[id] = user
+	user, err := repo.CreateUser(context.Background(), store.RegisterUserInput{
+		Email: email, DisplayName: name, PasswordHash: hash,
+	}, role)
+	if err != nil {
+		t.Fatalf("create %s: %v", email, err)
+	}
+	return user
 }
 
 func loginToken(t *testing.T, router *gin.Engine, email, password string) string {
@@ -1219,904 +1193,4 @@ func (f *fakeIncidentObservability) QueryIncidentMetrics(
 ) (obs.MetricsResult, error) {
 	f.metricRequests = append(f.metricRequests, request)
 	return f.metrics, f.err
-}
-
-type fakeRepository struct {
-	mu              sync.Mutex
-	usersByEmail    map[string]store.User
-	usersByID       map[string]store.User
-	operations      map[string]store.Operation
-	incidents       []store.Incident
-	signals         map[string][]store.Signal
-	diagnoses       map[string][]store.Diagnosis
-	rules           []store.RuleRecord
-	settings        store.AutoExecution
-	messages        []store.Message
-	conversations   map[string]store.Conversation
-	runEvents       map[string][]store.StoredRunEvent
-	runs            map[string]store.AgentRun
-	knowledge       map[string]store.KnowledgeEntry
-	operationEvents chan string
-	eventSeq        map[string]int64
-	alertSeq        int
-	operationSeq    int
-	diagnosisSeq    int
-}
-
-func (f *fakeRepository) FindUserByEmail(_ context.Context, email string) (store.User, error) {
-	for key, user := range f.usersByEmail {
-		if strings.EqualFold(key, email) {
-			return user, nil
-		}
-	}
-	return store.User{}, store.ErrNotFound
-}
-
-func (f *fakeRepository) FindUserByID(_ context.Context, id string) (store.User, error) {
-	user, ok := f.usersByID[id]
-	if !ok {
-		return store.User{}, store.ErrNotFound
-	}
-	return user, nil
-}
-
-func (f *fakeRepository) UpsertAdmin(_ context.Context, email, displayName, passwordHash string) (store.User, error) {
-	user := store.User{ID: "admin-new", Email: email, DisplayName: displayName, Role: auth.RoleAdmin, PasswordHash: passwordHash}
-	f.usersByEmail[email] = user
-	f.usersByID[user.ID] = user
-	return user, nil
-}
-
-func (f *fakeRepository) CreateUser(_ context.Context, input store.RegisterUserInput, role auth.Role) (store.User, error) {
-	email := strings.ToLower(input.Email)
-	for key := range f.usersByEmail {
-		if strings.EqualFold(key, email) {
-			return store.User{}, store.ErrEmailTaken
-		}
-	}
-	user := store.User{ID: fmt.Sprintf("usr-%d", len(f.usersByID)+1), Email: email, DisplayName: input.DisplayName, Role: role, PasswordHash: input.PasswordHash}
-	f.usersByEmail[user.Email] = user
-	f.usersByID[user.ID] = user
-	return user, nil
-}
-
-func (f *fakeRepository) ListOperations(_ context.Context, filter store.OperationFilter) (store.OperationPage, error) {
-	result := make([]store.Operation, 0)
-	for _, operation := range f.operations {
-		if len(filter.Statuses) == 0 || contains(filter.Statuses, operation.Status) {
-			result = append(result, operation)
-		}
-	}
-	page, pageSize := filter.Page, filter.PageSize
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 {
-		pageSize = 20
-	}
-	return store.OperationPage{Items: result, Total: len(result), Page: page, PageSize: pageSize}, nil
-}
-
-func (f *fakeRepository) GetOperation(_ context.Context, id string) (store.Operation, error) {
-	operation, ok := f.operations[id]
-	if !ok {
-		return store.Operation{}, store.ErrNotFound
-	}
-	return operation, nil
-}
-
-func (f *fakeRepository) DecideOperation(_ context.Context, decision store.Decision) (store.Operation, error) {
-	operation, ok := f.operations[decision.OperationID]
-	if !ok {
-		return store.Operation{}, store.ErrNotFound
-	}
-	if operation.Initiator == "user:"+decision.ApproverID {
-		return store.Operation{}, store.ErrSelfApproval
-	}
-	if operation.Status != "pending_approval" {
-		return store.Operation{}, store.ErrConflict
-	}
-	if !decision.Approve && decision.Reason == "" {
-		return store.Operation{}, store.ErrReasonNeeded
-	}
-	if decision.Approve {
-		operation.Status = "approved"
-	} else {
-		operation.Status = "rejected"
-	}
-	approver := f.usersByID[decision.ApproverID]
-	operation.Approval = &store.OperationApproval{
-		Decision: operation.Status,
-		Approver: &store.UserSummary{ID: approver.ID, Email: approver.Email, DisplayName: approver.DisplayName, Role: approver.Role, CreatedAt: approver.CreatedAt},
-		Reason:   decision.Reason,
-	}
-	f.operations[decision.OperationID] = operation
-	return operation, nil
-}
-
-func (f *fakeRepository) GetAutoExecution(_ context.Context) (store.AutoExecution, error) {
-	return f.settings, nil
-}
-
-func (f *fakeRepository) SaveAutoExecution(_ context.Context, settings store.AutoExecution) (store.AutoExecution, error) {
-	f.settings = settings
-	return settings, nil
-}
-
-func (f *fakeRepository) OperationEvents() <-chan string {
-	return f.operationEvents
-}
-
-func (f *fakeRepository) emitOperationEvent(operationID string) {
-	select {
-	case f.operationEvents <- operationID:
-	default:
-	}
-}
-
-func (f *fakeRepository) ListOperationToolCards(_ context.Context, operationID string) ([]store.Message, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	result := make([]store.Message, 0)
-	for _, message := range f.messages {
-		if message.ToolCall != nil && message.ToolCall.OperationID == operationID {
-			result = append(result, message)
-		}
-	}
-	return result, nil
-}
-
-func (f *fakeRepository) IngestAlert(_ context.Context, alert store.AlertInput) (store.AlertIngest, error) {
-	if alert.Status == "resolved" {
-		for incidentID, signals := range f.signals {
-			for index := range signals {
-				if signals[index].Fingerprint == alert.Fingerprint {
-					signals[index].Status = "resolved"
-					resolvedAt := time.Now().UTC()
-					if !alert.EndsAt.IsZero() {
-						resolvedAt = alert.EndsAt.UTC()
-					}
-					signals[index].ResolvedAt = &resolvedAt
-					f.signals[incidentID] = signals
-					return store.AlertIngest{Resolved: true, Signal: signals[index]}, nil
-				}
-			}
-		}
-		return store.AlertIngest{Resolved: true}, nil
-	}
-
-	now := time.Now().UTC()
-	incident, signal, err := f.createIncidentWithSignalLocked(alert, alert.GroupKey, nil, now)
-	if err != nil {
-		return store.AlertIngest{}, err
-	}
-	return store.AlertIngest{Incident: &incident, Signal: signal}, nil
-}
-
-func (f *fakeRepository) FindRecentSignal(_ context.Context, fingerprint string, since time.Time) (store.Signal, error) {
-	for incidentID, signals := range f.signals {
-		incident, ok := f.incidentByID(incidentID)
-		if !ok || incident.SealedAt != nil || incident.ClosedAt != nil {
-			continue
-		}
-		for _, signal := range signals {
-			windowStart := signal.LastSeen
-			if signal.FingerprintWindowFrom != nil {
-				windowStart = *signal.FingerprintWindowFrom
-			}
-			if signal.Fingerprint == fingerprint && signal.Status == "active" && !windowStart.Before(since) {
-				return signal, nil
-			}
-		}
-	}
-	return store.Signal{}, store.ErrNotFound
-}
-
-func (f *fakeRepository) FindActiveSignal(_ context.Context, fingerprint string) (store.Signal, error) {
-	for incidentID, signals := range f.signals {
-		incident, ok := f.incidentByID(incidentID)
-		if !ok || incident.SealedAt != nil || incident.ClosedAt != nil {
-			continue
-		}
-		for _, signal := range signals {
-			if signal.Fingerprint == fingerprint && signal.Status == "active" {
-				return signal, nil
-			}
-		}
-	}
-	return store.Signal{}, store.ErrNotFound
-}
-
-func (f *fakeRepository) GetSignal(_ context.Context, id string) (store.Signal, error) {
-	for _, signals := range f.signals {
-		for _, signal := range signals {
-			if signal.ID == id {
-				return signal, nil
-			}
-		}
-	}
-	return store.Signal{}, store.ErrNotFound
-}
-
-func (f *fakeRepository) RecordEventOccurrence(
-	_ context.Context,
-	signalID string,
-	rawRef string,
-	rawCount int,
-	lastSeen time.Time,
-	message string,
-	signalSeverity string,
-	incidentSeverity string,
-) (store.Signal, store.Incident, error) {
-	for incidentID, signals := range f.signals {
-		for index := range signals {
-			if signals[index].ID != signalID {
-				continue
-			}
-			incidentIndex := f.incidentIndex(incidentID)
-			if incidentIndex < 0 {
-				return store.Signal{}, store.Incident{}, store.ErrNotFound
-			}
-			switch {
-			case rawRef != "" && signals[index].RawRef != "" && rawRef != signals[index].RawRef:
-				signals[index].Count += rawCount
-			case rawCount > signals[index].Count:
-				signals[index].Count = rawCount
-			}
-			if rawRef != "" {
-				signals[index].RawRef = rawRef
-			}
-			if lastSeen.After(signals[index].LastSeen) {
-				signals[index].LastSeen = lastSeen
-			}
-			if message != "" {
-				signals[index].Message = message
-			}
-			signals[index].Severity = signalSeverity
-			f.signals[incidentID] = signals
-			f.incidents[incidentIndex].Severity = incidentSeverity
-			if lastSeen.After(f.incidents[incidentIndex].LastSignalAt) {
-				f.incidents[incidentIndex].LastSignalAt = lastSeen
-			}
-			return signals[index], f.incidents[incidentIndex], nil
-		}
-	}
-	return store.Signal{}, store.Incident{}, store.ErrNotFound
-}
-
-func (f *fakeRepository) RecordSignalHit(
-	_ context.Context,
-	signalID string,
-	lastSeen, windowStart time.Time,
-	signalSeverity, incidentSeverity string,
-) (store.Signal, store.Incident, error) {
-	for incidentID, signals := range f.signals {
-		for index := range signals {
-			if signals[index].ID != signalID {
-				continue
-			}
-			incidentIndex := f.incidentIndex(incidentID)
-			if incidentIndex < 0 {
-				return store.Signal{}, store.Incident{}, store.ErrNotFound
-			}
-			signals[index].Count++
-			if lastSeen.After(signals[index].LastSeen) {
-				signals[index].LastSeen = lastSeen
-			}
-			signals[index].FingerprintWindowFrom = timePointer(windowStart)
-			signals[index].Severity = signalSeverity
-			f.signals[incidentID] = signals
-			f.incidents[incidentIndex].Severity = incidentSeverity
-			if lastSeen.After(f.incidents[incidentIndex].LastSignalAt) {
-				f.incidents[incidentIndex].LastSignalAt = lastSeen
-			}
-			return signals[index], f.incidents[incidentIndex], nil
-		}
-	}
-	return store.Signal{}, store.Incident{}, store.ErrNotFound
-}
-
-func (f *fakeRepository) FindGroupIncident(_ context.Context, alert store.AlertInput, groupKey string, since time.Time) (store.Incident, error) {
-	for _, incident := range f.incidents {
-		if incident.Status == "closed" || incident.SealedAt != nil || incident.ClosedAt != nil {
-			continue
-		}
-		if incident.LastSignalAt.Before(since) {
-			continue
-		}
-		if f.incidentSharesGroup(incident, alert, groupKey) {
-			return incident, nil
-		}
-	}
-	return store.Incident{}, store.ErrNotFound
-}
-
-func (f *fakeRepository) FindPreviousIncident(_ context.Context, alert store.AlertInput, groupKey string) (store.Incident, error) {
-	var previous store.Incident
-	found := false
-	for _, incident := range f.incidents {
-		if (incident.SealedAt == nil && incident.ClosedAt == nil) || !f.incidentSharesGroup(incident, alert, groupKey) {
-			continue
-		}
-		if !found || incident.LastSignalAt.After(previous.LastSignalAt) {
-			previous = incident
-			found = true
-		}
-	}
-	if !found {
-		return store.Incident{}, store.ErrNotFound
-	}
-	return previous, nil
-}
-
-func (f *fakeRepository) incidentSharesGroup(incident store.Incident, alert store.AlertInput, groupKey string) bool {
-	if groupKey != "" && incident.GroupKey == groupKey {
-		return true
-	}
-	for _, signal := range f.signals[incident.ID] {
-		if (alert.Namespace != "" && signal.Namespace == alert.Namespace) ||
-			(alert.Workload != "" && signal.Workload == alert.Workload) ||
-			(alert.Node != "" && signal.Node == alert.Node) {
-			return true
-		}
-	}
-	return false
-}
-
-func (f *fakeRepository) SealIdleIncidents(_ context.Context, idleBefore time.Time, sealWindow time.Duration) (int, error) {
-	count := 0
-	for index := range f.incidents {
-		if f.incidents[index].SealedAt != nil || f.incidents[index].ClosedAt != nil {
-			continue
-		}
-		if f.incidents[index].LastSignalAt.Before(idleBefore) {
-			sealedAt := f.incidents[index].LastSignalAt.Add(sealWindow)
-			f.incidents[index].SealedAt = &sealedAt
-			count++
-		}
-	}
-	return count, nil
-}
-
-func (f *fakeRepository) CloseResolvedAlertIncidents(_ context.Context, resolvedBefore time.Time) ([]string, error) {
-	closedIDs := make([]string, 0)
-	for index := range f.incidents {
-		incident := &f.incidents[index]
-		if incident.ClosedAt != nil {
-			continue
-		}
-		signals := f.signals[incident.ID]
-		hasAlert := false
-		allResolved := true
-		var latestResolved time.Time
-		for _, signal := range signals {
-			if signal.Status != "resolved" {
-				allResolved = false
-				break
-			}
-			if signal.Kind == "alert" {
-				hasAlert = true
-				if signal.ResolvedAt != nil && signal.ResolvedAt.After(latestResolved) {
-					latestResolved = *signal.ResolvedAt
-				}
-			}
-		}
-		if !hasAlert || !allResolved || !latestResolved.Before(resolvedBefore) {
-			continue
-		}
-		closedAt := time.Now().UTC()
-		incident.Status = "closed"
-		incident.ClosedAt = &closedAt
-		incident.CloseMethod = "automatic"
-		incident.Resolution = "所有告警信号已恢复超过 10 分钟。"
-		closedIDs = append(closedIDs, incident.ID)
-	}
-	return closedIDs, nil
-}
-
-func (f *fakeRepository) CloseIncident(_ context.Context, id, resolution string) (store.Incident, error) {
-	index := f.incidentIndex(id)
-	if index < 0 {
-		return store.Incident{}, store.ErrNotFound
-	}
-	if f.incidents[index].ClosedAt != nil {
-		return store.Incident{}, store.ErrConflict
-	}
-	closedAt := time.Now().UTC()
-	f.incidents[index].Status = "closed"
-	f.incidents[index].ClosedAt = &closedAt
-	f.incidents[index].CloseMethod = "manual"
-	f.incidents[index].Resolution = resolution
-	return f.incidents[index], nil
-}
-
-func (f *fakeRepository) CreateIncidentWithSignal(
-	_ context.Context,
-	alert store.AlertInput,
-	groupKey string,
-	linksToPrevious []string,
-	observedAt time.Time,
-) (store.Incident, store.Signal, error) {
-	return f.createIncidentWithSignalLocked(alert, groupKey, linksToPrevious, observedAt)
-}
-
-func (f *fakeRepository) AttachSignalToIncident(
-	_ context.Context,
-	alert store.AlertInput,
-	incidentID string,
-	observedAt time.Time,
-	incidentSeverity string,
-) (store.Incident, store.Signal, error) {
-	index := f.incidentIndex(incidentID)
-	if index < 0 {
-		return store.Incident{}, store.Signal{}, store.ErrNotFound
-	}
-	incident := &f.incidents[index]
-	if incident.Status == "closed" || incident.SealedAt != nil || incident.ClosedAt != nil {
-		return store.Incident{}, store.Signal{}, store.ErrConflict
-	}
-	signal := f.newSignal(alert, incidentID, observedAt)
-	f.signals[incidentID] = append(f.signals[incidentID], signal)
-	incident.Severity = incidentSeverity
-	if observedAt.After(incident.LastSignalAt) {
-		incident.LastSignalAt = observedAt
-	}
-	return *incident, signal, nil
-}
-
-func (f *fakeRepository) createIncidentWithSignalLocked(
-	alert store.AlertInput,
-	groupKey string,
-	linksToPrevious []string,
-	observedAt time.Time,
-) (store.Incident, store.Signal, error) {
-	openedAt := alert.StartsAt.UTC()
-	if openedAt.IsZero() {
-		openedAt = observedAt
-	}
-	f.alertSeq++
-	incidentID := fmt.Sprintf("inc-test-%d", f.alertSeq)
-	title := alert.Summary
-	if title == "" {
-		title = alert.Name
-	}
-	if linksToPrevious == nil {
-		linksToPrevious = []string{}
-	}
-	incident := store.Incident{
-		ID:                    incidentID,
-		Title:                 title,
-		Status:                "open",
-		Severity:              alert.Severity,
-		GroupKey:              groupKey,
-		Namespace:             alert.Namespace,
-		Workload:              alert.Workload,
-		Node:                  alert.Node,
-		TargetID:              alert.TargetID,
-		SignalCount:           1,
-		SuppressedSignalCount: 0,
-		DiagnosisCount:        0,
-		OperationCount:        0,
-		RootCauseTags:         []string{},
-		Summary:               alert.Message,
-		OpenedAt:              openedAt,
-		LastSignalAt:          observedAt,
-		LinksToPrevious:       append([]string{}, linksToPrevious...),
-	}
-	signal := f.newSignal(alert, incidentID, observedAt)
-	f.incidents = append(f.incidents, incident)
-	f.signals[incidentID] = append(f.signals[incidentID], signal)
-	return incident, signal, nil
-}
-
-func (f *fakeRepository) newSignal(alert store.AlertInput, incidentID string, observedAt time.Time) store.Signal {
-	firstSeen := alert.StartsAt.UTC()
-	if firstSeen.IsZero() {
-		firstSeen = observedAt
-	}
-	lastSeen := observedAt
-	if !alert.LastSeen.IsZero() && alert.LastSeen.After(lastSeen) {
-		lastSeen = alert.LastSeen.UTC()
-	}
-	kind := alert.Kind
-	if kind == "" {
-		kind = "alert"
-	}
-	source := alert.Source
-	if source == "" {
-		source = "alertmanager"
-	}
-	count := alert.Count
-	if count < 1 {
-		count = 1
-	}
-	f.alertSeq++
-	windowStart := observedAt
-	return store.Signal{
-		ID:                    fmt.Sprintf("sig-test-%d", f.alertSeq),
-		IncidentID:            incidentID,
-		Kind:                  kind,
-		Source:                source,
-		Fingerprint:           alert.Fingerprint,
-		Name:                  alert.Name,
-		Message:               alert.Message,
-		Severity:              alert.Severity,
-		Status:                "active",
-		Count:                 count,
-		FingerprintWindowFrom: &windowStart,
-		Labels:                alert.Labels,
-		Annotations:           alert.Annotations,
-		Namespace:             alert.Namespace,
-		Workload:              alert.Workload,
-		Node:                  alert.Node,
-		Pod:                   alert.Pod,
-		TargetID:              alert.TargetID,
-		FirstSeen:             firstSeen,
-		LastSeen:              lastSeen,
-		CreatedAt:             observedAt,
-		RawRef:                alert.RawRef,
-	}
-}
-
-func (f *fakeRepository) incidentIndex(id string) int {
-	for index := range f.incidents {
-		if f.incidents[index].ID == id {
-			return index
-		}
-	}
-	return -1
-}
-
-func (f *fakeRepository) incidentByID(id string) (store.Incident, bool) {
-	index := f.incidentIndex(id)
-	if index < 0 {
-		return store.Incident{}, false
-	}
-	return f.incidents[index], true
-}
-
-func timePointer(value time.Time) *time.Time {
-	return &value
-}
-
-func (f *fakeRepository) ListIncidents(_ context.Context, filter store.IncidentFilter) (store.IncidentPage, error) {
-	if filter.Page < 1 {
-		filter.Page = 1
-	}
-	if filter.PageSize < 1 {
-		filter.PageSize = 20
-	}
-	filtered := make([]store.Incident, 0, len(f.incidents))
-	for _, incident := range f.incidents {
-		if filter.From != nil && incident.OpenedAt.Before(*filter.From) {
-			continue
-		}
-		if filter.To != nil && incident.OpenedAt.After(*filter.To) {
-			continue
-		}
-		if len(filter.Statuses) > 0 && !contains(filter.Statuses, incident.Status) {
-			continue
-		}
-		if len(filter.Severities) > 0 && !contains(filter.Severities, incident.Severity) {
-			continue
-		}
-		if len(filter.Namespaces) > 0 && !contains(filter.Namespaces, incident.Namespace) {
-			continue
-		}
-		if len(filter.Workloads) > 0 && !contains(filter.Workloads, incident.Workload) {
-			continue
-		}
-		if len(filter.Nodes) > 0 && !contains(filter.Nodes, incident.Node) {
-			continue
-		}
-		if filter.TargetID != "" && incident.TargetID != filter.TargetID {
-			continue
-		}
-		signals := f.signals[incident.ID]
-		if len(filter.SignalKinds) > 0 && !signalsMatchKind(signals, filter.SignalKinds) {
-			continue
-		}
-		if len(filter.Sources) > 0 && !signalsMatchSource(signals, filter.Sources) {
-			continue
-		}
-		if filter.Query != "" {
-			query := strings.ToLower(filter.Query)
-			haystack := strings.ToLower(strings.Join([]string{
-				incident.ID, incident.Title, incident.GroupKey, incident.Namespace,
-				incident.Workload, incident.Summary,
-			}, " "))
-			if !strings.Contains(haystack, query) {
-				continue
-			}
-		}
-		incident.SignalCount = len(signals)
-		filtered = append(filtered, incident)
-	}
-
-	sort.SliceStable(filtered, func(i, j int) bool {
-		switch filter.Sort {
-		case "opened_at_asc":
-			return filtered[i].OpenedAt.Before(filtered[j].OpenedAt)
-		case "severity_desc":
-			return severityRank(filtered[i].Severity) > severityRank(filtered[j].Severity)
-		case "last_signal_at_desc":
-			return filtered[i].LastSignalAt.After(filtered[j].LastSignalAt)
-		default:
-			return filtered[i].OpenedAt.After(filtered[j].OpenedAt)
-		}
-	})
-
-	total := len(filtered)
-	start := (filter.Page - 1) * filter.PageSize
-	if start > total {
-		start = total
-	}
-	end := start + filter.PageSize
-	if end > total {
-		end = total
-	}
-	items := append([]store.Incident{}, filtered[start:end]...)
-	counts := store.IncidentCounts{Total: len(f.incidents)}
-	for _, incident := range f.incidents {
-		switch incident.Status {
-		case "open":
-			counts.Open++
-		case "diagnosed":
-			counts.Diagnosed++
-		case "closed":
-			counts.Closed++
-		}
-		switch incident.Severity {
-		case "critical":
-			counts.Critical++
-		case "warning":
-			counts.Warning++
-		case "info":
-			counts.Info++
-		}
-	}
-	return store.IncidentPage{
-		Items:     items,
-		Total:     total,
-		Page:      filter.Page,
-		PageSize:  filter.PageSize,
-		Counts:    counts,
-		ServerNow: time.Now().UTC(),
-	}, nil
-}
-
-func (f *fakeRepository) GetIncident(_ context.Context, id string) (store.IncidentDetail, error) {
-	for _, incident := range f.incidents {
-		if incident.ID != id {
-			continue
-		}
-		signals := append([]store.Signal{}, f.signals[id]...)
-		incident.SignalCount = len(signals)
-		operations := make([]store.Operation, 0)
-		for _, operation := range f.operations {
-			if operation.IncidentID != nil && *operation.IncidentID == id {
-				operations = append(operations, operation)
-			}
-		}
-		incident.OperationCount = len(operations)
-		incident.DiagnosisCount = len(f.diagnoses[id])
-		timeline := make([]store.IncidentTimelineEntry, 0, len(signals)+len(operations))
-		for _, signal := range signals {
-			timeline = append(timeline, store.IncidentTimelineEntry{
-				ID:       "tl-" + signal.ID,
-				Type:     "signal",
-				At:       signal.FirstSeen,
-				Title:    signal.Name,
-				Detail:   signal.Message,
-				Severity: signal.Severity,
-				RefID:    signal.ID,
-				Status:   signal.Status,
-			})
-		}
-		for _, operation := range operations {
-			timeline = append(timeline, store.IncidentTimelineEntry{
-				ID:     "tl-" + operation.ID,
-				Type:   "operation",
-				At:     operation.CreatedAt,
-				Title:  "工具调用 " + operation.Tool,
-				Detail: operation.Status,
-				Actor:  operation.Initiator,
-				RefID:  operation.ID,
-				Status: operation.Status,
-			})
-		}
-		sort.SliceStable(timeline, func(i, j int) bool {
-			return timeline[i].At.Before(timeline[j].At)
-		})
-		return store.IncidentDetail{
-			Incident:   incident,
-			Signals:    signals,
-			Diagnoses:  append([]store.Diagnosis{}, f.diagnoses[id]...),
-			Timeline:   timeline,
-			Operations: operations,
-		}, nil
-	}
-	return store.IncidentDetail{}, store.ErrNotFound
-}
-
-func (f *fakeRepository) ListRules(context.Context) ([]store.RuleRecord, error) {
-	return append([]store.RuleRecord{}, f.rules...), nil
-}
-
-func (f *fakeRepository) UpsertRules(_ context.Context, records []store.RuleRecord) (int, error) {
-	index := make(map[string]int, len(f.rules))
-	for position, record := range f.rules {
-		index[record.ID] = position
-	}
-	for _, record := range records {
-		if position, ok := index[record.ID]; ok {
-			f.rules[position] = record
-			continue
-		}
-		index[record.ID] = len(f.rules)
-		f.rules = append(f.rules, record)
-	}
-	return len(records), nil
-}
-
-func (f *fakeRepository) UpsertDiagnosis(_ context.Context, diagnosis store.Diagnosis) (store.Diagnosis, error) {
-	incidentIndex := f.incidentIndex(diagnosis.IncidentID)
-	if incidentIndex < 0 {
-		return store.Diagnosis{}, store.ErrNotFound
-	}
-	f.diagnosisSeq++
-	if diagnosis.ID == "" {
-		diagnosis.ID = fmt.Sprintf("diag-test-%d", f.diagnosisSeq)
-	}
-	if diagnosis.CreatedAt.IsZero() {
-		diagnosis.CreatedAt = time.Now().UTC()
-	}
-	existing := f.diagnoses[diagnosis.IncidentID]
-	replaced := false
-	for position := range existing {
-		if existing[position].Source == diagnosis.Source {
-			existing[position] = diagnosis
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		existing = append(existing, diagnosis)
-	}
-	f.diagnoses[diagnosis.IncidentID] = existing
-	if f.incidents[incidentIndex].Status == "open" {
-		f.incidents[incidentIndex].Status = "diagnosed"
-		diagnosedAt := diagnosis.CreatedAt
-		f.incidents[incidentIndex].DiagnosedAt = &diagnosedAt
-	}
-	return diagnosis, nil
-}
-
-func (f *fakeRepository) CreateOperation(_ context.Context, input store.OperationInput) (store.Operation, error) {
-	f.operationSeq++
-	now := time.Now().UTC()
-	operation := store.Operation{
-		ID:               fmt.Sprintf("op-test-%d", f.operationSeq),
-		Tool:             input.Tool,
-		Params:           input.Params,
-		Target:           input.Target,
-		Initiator:        input.Initiator,
-		IncidentID:       input.IncidentID,
-		Status:           input.Status,
-		Auto:             input.Auto,
-		Risk:             input.Risk,
-		HighRisk:         input.Risk == "high_risk",
-		TargetID:         input.TargetID,
-		TargetName:       input.TargetName,
-		GuardrailStatus:  input.GuardrailStatus,
-		DiagnosisID:      input.DiagnosisID,
-		RemediationIndex: input.RemediationIndex,
-		CreatedAt:        now,
-		UpdatedAt:        now,
-	}
-	if operation.Status == "" {
-		operation.Status = "executing"
-	}
-	if operation.Risk == "" {
-		operation.Risk = "read"
-	}
-	if operation.GuardrailStatus == "" {
-		operation.GuardrailStatus = "not_checked"
-	}
-	f.operations[operation.ID] = operation
-	return operation, nil
-}
-
-func (f *fakeRepository) CompleteOperation(_ context.Context, id, status, result string) (store.Operation, error) {
-	operation, ok := f.operations[id]
-	if !ok {
-		return store.Operation{}, store.ErrNotFound
-	}
-	operation.Status = status
-	operation.ResultSummary = &result
-	operation.UpdatedAt = time.Now().UTC()
-	f.operations[id] = operation
-	return operation, nil
-}
-
-func (f *fakeRepository) TransitionOperation(
-	_ context.Context,
-	id string,
-	from string,
-	to string,
-	_ *string,
-	_ *store.OperationResult,
-) (store.Operation, error) {
-	operation, ok := f.operations[id]
-	if !ok {
-		return store.Operation{}, store.ErrNotFound
-	}
-	if operation.Status != from {
-		return store.Operation{}, store.ErrConflict
-	}
-	operation.Status = to
-	now := time.Now().UTC()
-	if to == "executing" {
-		operation.StartedAt = &now
-	}
-	operation.UpdatedAt = now
-	f.operations[id] = operation
-	return operation, nil
-}
-
-func (f *fakeRepository) SetOperationResult(_ context.Context, id, status string, result store.OperationResult) (store.Operation, error) {
-	operation, ok := f.operations[id]
-	if !ok {
-		return store.Operation{}, store.ErrNotFound
-	}
-	operation.Status = status
-	operation.Result = &result
-	summary := result.Summary
-	if result.Error != "" {
-		summary = result.Error
-	}
-	operation.ResultSummary = &summary
-	now := time.Now().UTC()
-	operation.FinishedAt = &now
-	operation.UpdatedAt = now
-	f.operations[id] = operation
-	return operation, nil
-}
-
-func contains(values []string, target string) bool {
-	for _, value := range values {
-		if value == target {
-			return true
-		}
-	}
-	return false
-}
-
-func signalsMatchKind(signals []store.Signal, kinds []string) bool {
-	for _, signal := range signals {
-		if contains(kinds, signal.Kind) {
-			return true
-		}
-	}
-	return false
-}
-
-func signalsMatchSource(signals []store.Signal, sources []string) bool {
-	for _, signal := range signals {
-		if contains(sources, signal.Source) {
-			return true
-		}
-	}
-	return false
-}
-
-func severityRank(value string) int {
-	switch value {
-	case "critical":
-		return 3
-	case "warning":
-		return 2
-	default:
-		return 1
-	}
 }

@@ -1,9 +1,7 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,131 +11,28 @@ import (
 
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/store"
+	"k8s-platform/internal/teststore"
 )
 
-func (f *fakeRepository) EnsureAdmin(_ context.Context, email, displayName, passwordHash string) (store.User, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for key, user := range f.usersByEmail {
-		if strings.EqualFold(key, email) {
-			return user, nil
-		}
-	}
-	user := store.User{
-		ID: "admin-seeded", Email: strings.ToLower(email), DisplayName: displayName,
-		Role: auth.RoleAdmin, PasswordHash: passwordHash, CreatedAt: time.Now().UTC(),
-	}
-	f.usersByEmail[user.Email] = user
-	f.usersByID[user.ID] = user
-	return user, nil
-}
-
-func (f *fakeRepository) CountUsers(_ context.Context) (int, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.usersByID), nil
-}
-
-func (f *fakeRepository) RegisterUser(
-	_ context.Context,
-	input store.RegisterUserInput,
-	allowRegistration bool,
-	defaultRole auth.Role,
-) (store.User, bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	firstUser := len(f.usersByID) == 0
-	if !firstUser && !allowRegistration {
-		return store.User{}, false, store.ErrRegistrationClosed
-	}
-	for key := range f.usersByEmail {
-		if strings.EqualFold(key, input.Email) {
-			return store.User{}, false, store.ErrEmailTaken
-		}
-	}
-	role := defaultRole
-	if firstUser {
-		role = auth.RoleAdmin
-	}
-	user := store.User{
-		ID:           fmt.Sprintf("user-%d", len(f.usersByID)+1),
-		Email:        strings.ToLower(input.Email),
-		DisplayName:  input.DisplayName,
-		Role:         role,
-		PasswordHash: input.PasswordHash,
-		CreatedAt:    time.Now().UTC(),
-	}
-	f.usersByEmail[user.Email] = user
-	f.usersByID[user.ID] = user
-	return user, firstUser, nil
-}
-
-func (f *fakeRepository) ListUsers(_ context.Context, page, pageSize int) (store.UserPage, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 {
-		pageSize = 20
-	}
-	items := make([]store.User, 0, len(f.usersByID))
-	for _, user := range f.usersByID {
-		items = append(items, user)
-	}
-	return store.UserPage{Items: items, Total: len(items), Page: page, PageSize: pageSize}, nil
-}
-
-func (f *fakeRepository) UpdateUserRole(_ context.Context, id string, role auth.Role) (store.User, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	user, found := f.usersByID[id]
-	if !found {
-		return store.User{}, store.ErrNotFound
-	}
-	if user.Role == auth.RoleAdmin && role != auth.RoleAdmin {
-		admins := 0
-		for _, candidate := range f.usersByID {
-			if candidate.Role == auth.RoleAdmin {
-				admins++
-			}
-		}
-		if admins <= 1 {
-			return store.User{}, store.ErrLastAdmin
-		}
-	}
-	user.Role = role
-	f.usersByID[id] = user
-	f.usersByEmail[user.Email] = user
-	return user, nil
-}
-
-func (f *fakeRepository) ResetUserPassword(_ context.Context, id, passwordHash string) (store.User, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	user, found := f.usersByID[id]
-	if !found {
-		return store.User{}, store.ErrNotFound
-	}
-	user.PasswordHash = passwordHash
-	f.usersByID[id] = user
-	f.usersByEmail[user.Email] = user
-	return user, nil
-}
-
-func newRegistrationServer(t *testing.T, allowRegistration bool) (*gin.Engine, *fakeRepository) {
+func newRegistrationServer(t *testing.T, allowRegistration bool) (*gin.Engine, *store.Postgres) {
 	t.Helper()
-	harness := newTestHarness(t, time.Hour, time.Now().UTC())
-	harness.repo.usersByEmail = map[string]store.User{}
-	harness.repo.usersByID = map[string]store.User{}
-	router := NewServer(harness.repo, harness.signer, Options{
+	repo := teststore.Repository(t)
+	signer, err := auth.NewSigner(strings.Repeat("s", 32), "k8s-platform-test", time.Hour)
+	if err != nil {
+		t.Fatalf("new signer: %v", err)
+	}
+	sessionSigner, err := auth.NewSessionSigner(strings.Repeat("t", 32), "k8s-platform-test", time.Hour)
+	if err != nil {
+		t.Fatalf("new session signer: %v", err)
+	}
+	router := NewServer(repo, signer, Options{
 		Version:                 "test",
-		InternalToken:           harness.internalToken,
-		SessionSigner:           harness.sessionSigner,
+		InternalToken:           "internal-test-token",
+		SessionSigner:           sessionSigner,
 		AllowRegistration:       allowRegistration,
 		RegistrationDefaultRole: auth.RoleViewer,
 	})
-	return router, harness.repo
+	return router, repo
 }
 
 func TestFirstRegistrationCreatesAdministrator(t *testing.T) {
@@ -244,7 +139,17 @@ func TestOpenRegistrationCreatesViewerAndAdminPromotes(t *testing.T) {
 	if revoked.Code != http.StatusForbidden {
 		t.Fatalf("stale approver token status = %d, want 403", revoked.Code)
 	}
-	lastAdmin := performRequest(router, http.MethodPatch, "/api/v1/users/user-1/role", adminToken, `{"role":"viewer"}`)
+	me := performRequest(router, http.MethodGet, "/api/v1/auth/me", adminToken, "")
+	if me.Code != http.StatusOK {
+		t.Fatalf("admin me status = %d", me.Code)
+	}
+	var admin struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(me.Body.Bytes(), &admin); err != nil {
+		t.Fatalf("decode admin: %v", err)
+	}
+	lastAdmin := performRequest(router, http.MethodPatch, "/api/v1/users/"+admin.ID+"/role", adminToken, `{"role":"viewer"}`)
 	if lastAdmin.Code != http.StatusConflict || !strings.Contains(lastAdmin.Body.String(), "last_admin") {
 		t.Fatalf("last admin = %d %s", lastAdmin.Code, lastAdmin.Body.String())
 	}

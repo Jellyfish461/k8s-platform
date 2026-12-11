@@ -13,7 +13,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"k8s-platform/internal/auth"
 	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/store"
@@ -321,48 +320,6 @@ func (s *server) closeIncident(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, incident)
-}
-
-type sessionTokenRequest struct {
-	ConversationID string `json:"conversation_id" binding:"required"`
-	UserID         string `json:"user_id" binding:"required"`
-	Mode           string `json:"mode" binding:"required"`
-}
-
-func (s *server) issueSessionToken(c *gin.Context) {
-	if s.opts.SessionSigner == nil {
-		writeError(c, http.StatusServiceUnavailable, "not_configured", "会话 token 签名器未配置")
-		return
-	}
-	var request sessionTokenRequest
-	if err := c.ShouldBindJSON(&request); err != nil {
-		writeError(c, http.StatusBadRequest, "invalid_request", "请求内容格式不正确")
-		return
-	}
-	request.ConversationID = strings.TrimSpace(request.ConversationID)
-	request.UserID = strings.TrimSpace(request.UserID)
-	mode := auth.SessionMode(strings.TrimSpace(request.Mode))
-	if !mode.Valid() {
-		writeError(c, http.StatusBadRequest, "invalid_request", "mode 只能是 chat 或 diagnose")
-		return
-	}
-
-	token, expiresAt, err := s.opts.SessionSigner.Sign(auth.SessionIdentity{
-		ConversationID: request.ConversationID,
-		UserID:         request.UserID,
-		Mode:           mode,
-	})
-	if err != nil {
-		writeError(c, http.StatusInternalServerError, "token_failed", "会话 token 签发失败")
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"token":           token,
-		"expires_at":      expiresAt.UTC().Format(time.RFC3339),
-		"conversation_id": request.ConversationID,
-		"user_id":         request.UserID,
-		"mode":            string(mode),
-	})
 }
 
 func queryList(c *gin.Context, key string) []string {

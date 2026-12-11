@@ -1,0 +1,87 @@
+package store
+
+import "time"
+
+type TargetSecretRef struct {
+	Namespace   string   `json:"namespace,omitempty"`
+	Name        string   `json:"name"`
+	Keys        []string `json:"keys"`
+	Description string   `json:"description,omitempty"`
+}
+
+type Target struct {
+	ID             string            `json:"id"`
+	Name           string            `json:"name"`
+	Kind           string            `json:"kind"`
+	Type           string            `json:"type,omitempty"`
+	Address        string            `json:"address,omitempty"`
+	Port           int               `json:"port,omitempty"`
+	SecretRef      *TargetSecretRef  `json:"secret_ref,omitempty"`
+	KubeconfigPath string            `json:"kubeconfig_path,omitempty"`
+	PrometheusURL  string            `json:"prometheus_url,omitempty"`
+	LokiURL        string            `json:"loki_url,omitempty"`
+	Status         string            `json:"status"`
+	LastCheckedAt  *time.Time        `json:"last_checked_at,omitempty"`
+	LastLatencyMS  int               `json:"-"`
+	LastError      string            `json:"last_error,omitempty"`
+	Labels         map[string]string `json:"labels"`
+	CreatedAt      time.Time         `json:"created_at"`
+	UpdatedAt      time.Time         `json:"updated_at"`
+}
+
+type TargetInput struct {
+	Name           string
+	Kind           string
+	Type           string
+	Address        string
+	Port           int
+	SecretRef      *TargetSecretRef
+	KubeconfigPath string
+	PrometheusURL  string
+	LokiURL        string
+	Labels         map[string]string
+}
+
+type TargetFilter struct {
+	Kind     string
+	Type     string
+	Status   string
+	Page     int
+	PageSize int
+}
+
+type TargetPage struct {
+	Items    []Target `json:"items"`
+	Total    int      `json:"total"`
+	Page     int      `json:"page"`
+	PageSize int      `json:"page_size"`
+}
+
+type TargetCheck struct {
+	Key       string  `json:"key"`
+	Label     string  `json:"label"`
+	Status    string  `json:"status"`
+	Value     float64 `json:"value,omitempty"`
+	Unit      string  `json:"unit,omitempty"`
+	Threshold float64 `json:"threshold,omitempty"`
+	Message   string  `json:"message,omitempty"`
+}
+
+type TargetStatus struct {
+	TargetID  string         `json:"target_id"`
+	Status    string         `json:"status"`
+	CheckedAt time.Time      `json:"checked_at"`
+	LatencyMS int            `json:"latency_ms,omitempty"`
+	Summary   string         `json:"summary,omitempty"`
+	Checks    []TargetCheck  `json:"checks"`
+	Details   map[string]any `json:"details,omitempty"`
+}
+
+type TargetConnectionResult struct {
+	TargetID  string    `json:"target_id"`
+	OK        bool      `json:"ok"`
+	Status    string    `json:"status"`
+	CheckedAt time.Time `json:"checked_at"`
+	LatencyMS int       `json:"latency_ms"`
+	Message   string    `json:"message"`
+}

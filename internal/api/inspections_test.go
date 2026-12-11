@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"sync"
 	"testing"
 	"time"
 
@@ -14,26 +13,49 @@ import (
 
 func TestInspectionReportAPIAuthAndRetrieval(t *testing.T) {
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
-	reports := &fakeInspectionAPIRepository{reports: []store.InspectionReport{{
-		ID:                 "insp-api-1",
-		TargetID:           "tgt-redis",
-		TargetName:         "cache",
-		TargetType:         "redis",
+	startedAt := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	finishedAt := startedAt.Add(time.Second)
+	retentionExpiresAt := time.Date(2027, 3, 10, 8, 0, 0, 0, time.UTC)
+	target, err := harness.repo.CreateTarget(context.Background(), store.TargetInput{
+		Name: "cache", Kind: "middleware", Type: "redis", Address: "redis:6379", Port: 6379,
+		SecretRef: &store.TargetSecretRef{Namespace: "middleware", Name: "redis-credentials", Keys: []string{"password"}},
+	})
+	if err != nil {
+		t.Fatalf("create redis target: %v", err)
+	}
+	report, err := harness.repo.CreateInspectionReport(context.Background(), store.InspectionReport{
+		TargetID:           target.ID,
+		TargetName:         target.Name,
+		TargetType:         target.Type,
 		Status:             "crit",
-		StartedAt:          time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC),
-		FinishedAt:         time.Date(2026, 12, 10, 8, 0, 1, 0, time.UTC),
-		CheckCount:         1,
-		FindingsCount:      1,
+		StartedAt:          startedAt,
 		DurationMS:         1000,
-		RetentionExpiresAt: time.Date(2027, 3, 10, 8, 0, 0, 0, time.UTC),
-		Checks: []store.InspectionCheck{{
-			ID: "chk-api-1", ReportID: "insp-api-1", Key: "redis.memory_used_ratio",
-			Name: "Redis 内存使用率", Status: "crit", Summary: "90.0%",
-		}},
-	}}, detail: store.InspectionReportDetail{
-		InspectionReport: store.InspectionReport{ID: "insp-api-1", Status: "crit"},
-		Findings:         []store.Signal{{ID: "sig-api-1", IncidentID: "inc-api-1", Kind: "finding", Source: "inspection"}},
-	}}
+		RetentionExpiresAt: retentionExpiresAt,
+	}, []store.InspectionCheck{{
+		Key:  "redis.memory_used_ratio",
+		Name: "Redis 内存使用率", Status: "crit", Summary: "90.0%",
+	}})
+	if err != nil {
+		t.Fatalf("create inspection report: %v", err)
+	}
+	observedAt := startedAt
+	_, signal, err := harness.repo.CreateIncidentWithSignal(context.Background(), store.AlertInput{
+		Fingerprint: "fp-inspection-api", Kind: "finding", Source: "inspection",
+		Name: "redis.memory_used_ratio", Message: "Redis 内存使用率过高", Severity: "critical",
+		Status: "active", GroupKey: "inspection/cache", TargetID: target.ID,
+		Labels:   map[string]string{"target_type": "redis", "check_item": "redis.memory_used_ratio"},
+		StartsAt: observedAt, LastSeen: observedAt,
+	}, "inspection/cache", nil, observedAt)
+	if err != nil {
+		t.Fatalf("create inspection signal: %v", err)
+	}
+	if err := harness.repo.RecordInspectionFinding(context.Background(), report.ID, report.Checks[0].ID, signal.ID, "critical"); err != nil {
+		t.Fatalf("record inspection finding: %v", err)
+	}
+	if err := harness.repo.FinishInspectionReport(context.Background(), report.ID, "crit", "Redis 内存使用率过高", finishedAt, 1); err != nil {
+		t.Fatalf("finish inspection report: %v", err)
+	}
+	reports := harness.repo
 	runner := &fakeInspectionRunner{reports: []store.InspectionReport{{ID: "insp-run-1"}}}
 	router := NewServer(harness.repo, harness.signer, harness.optsForInspection(reports, runner))
 
@@ -43,7 +65,7 @@ func TestInspectionReportAPIAuthAndRetrieval(t *testing.T) {
 	}
 
 	token := loginToken(t, router, "viewer@example.invalid", "viewer-password")
-	list := performRequest(router, http.MethodGet, "/api/v1/inspection-reports?status=crit&target_id=tgt-redis", token, "")
+	list := performRequest(router, http.MethodGet, "/api/v1/inspection-reports?status=crit&target_id="+target.ID, token, "")
 	if list.Code != http.StatusOK {
 		t.Fatalf("list status = %d, body = %s", list.Code, list.Body.String())
 	}
@@ -51,23 +73,23 @@ func TestInspectionReportAPIAuthAndRetrieval(t *testing.T) {
 	if err := json.Unmarshal(list.Body.Bytes(), &page); err != nil {
 		t.Fatalf("decode list: %v", err)
 	}
-	if page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != "insp-api-1" {
+	if page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != report.ID {
 		t.Fatalf("page = %+v", page)
 	}
-	if len(page.Items[0].Checks) != 1 || page.Items[0].Checks[0].Key != "redis.memory_used_ratio" {
+	if len(page.Items[0].Checks) != 1 || page.Items[0].Checks[0].ID != report.Checks[0].ID {
 		t.Fatalf("list checks = %+v", page.Items[0].Checks)
 	}
 
-	detail := performRequest(router, http.MethodGet, "/api/v1/inspection-reports/insp-api-1", token, "")
+	detail := performRequest(router, http.MethodGet, "/api/v1/inspection-reports/"+report.ID, token, "")
 	if detail.Code != http.StatusOK {
 		t.Fatalf("detail status = %d", detail.Code)
 	}
-	var report store.InspectionReportDetail
-	if err := json.Unmarshal(detail.Body.Bytes(), &report); err != nil {
+	var detailReport store.InspectionReportDetail
+	if err := json.Unmarshal(detail.Body.Bytes(), &detailReport); err != nil {
 		t.Fatalf("decode detail: %v", err)
 	}
-	if len(report.Findings) != 1 || report.Findings[0].Source != "inspection" {
-		t.Fatalf("detail findings = %+v", report.Findings)
+	if len(detailReport.Findings) != 1 || detailReport.Findings[0].ID != signal.ID || detailReport.Findings[0].Source != "inspection" {
+		t.Fatalf("detail findings = %+v", detailReport.Findings)
 	}
 	if missing := performRequest(router, http.MethodGet, "/api/v1/inspection-reports/missing", token, ""); missing.Code != http.StatusNotFound {
 		t.Fatalf("missing status = %d, want 404", missing.Code)
@@ -77,7 +99,7 @@ func TestInspectionReportAPIAuthAndRetrieval(t *testing.T) {
 func TestInspectionSchedulerTriggerRequiresInternalToken(t *testing.T) {
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
 	runner := &fakeInspectionRunner{reports: []store.InspectionReport{{ID: "insp-run-1"}}, findings: []store.Signal{{ID: "sig-run-1"}}}
-	router := NewServer(harness.repo, harness.signer, harness.optsForInspection(&fakeInspectionAPIRepository{}, runner))
+	router := NewServer(harness.repo, harness.signer, harness.optsForInspection(harness.repo, runner))
 
 	unauthorized := performRequest(router, http.MethodPost, "/api/v1/internal/inspections/run", "not-internal", "")
 	if unauthorized.Code != http.StatusUnauthorized {
@@ -122,65 +144,6 @@ func (h *testHarness) optsForInspection(
 		Inspections:   reports,
 		InspectionRun: runner,
 	}
-}
-
-type fakeInspectionAPIRepository struct {
-	mu      sync.Mutex
-	reports []store.InspectionReport
-	detail  store.InspectionReportDetail
-}
-
-func (f *fakeInspectionAPIRepository) ListInspectionReports(
-	_ context.Context,
-	filter store.InspectionReportFilter,
-) (store.InspectionReportPage, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	items := make([]store.InspectionReport, 0)
-	for _, report := range f.reports {
-		if filter.TargetID != "" && report.TargetID != filter.TargetID {
-			continue
-		}
-		wanted := len(filter.Statuses) == 0
-		for _, status := range filter.Statuses {
-			if report.Status == status {
-				wanted = true
-			}
-		}
-		if wanted {
-			items = append(items, report)
-		}
-	}
-	return store.InspectionReportPage{Items: items, Total: len(items), Page: 1, PageSize: 20}, nil
-}
-
-func (f *fakeInspectionAPIRepository) GetInspectionReport(_ context.Context, id string) (store.InspectionReportDetail, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.detail.InspectionReport.ID != id {
-		return store.InspectionReportDetail{}, store.ErrNotFound
-	}
-	return f.detail, nil
-}
-
-func (f *fakeInspectionAPIRepository) CreateInspectionReport(context.Context, store.InspectionReport, []store.InspectionCheck) (store.InspectionReport, error) {
-	return store.InspectionReport{}, nil
-}
-
-func (f *fakeInspectionAPIRepository) FinishInspectionReport(context.Context, string, string, string, time.Time, int) error {
-	return nil
-}
-
-func (f *fakeInspectionAPIRepository) RecordInspectionFinding(context.Context, string, string, string, string) error {
-	return nil
-}
-
-func (f *fakeInspectionAPIRepository) ResolveInspectionFinding(context.Context, string) error {
-	return nil
-}
-
-func (f *fakeInspectionAPIRepository) DeleteInspectionReportsBefore(context.Context, time.Time) (int, error) {
-	return 0, nil
 }
 
 type fakeInspectionRunner struct {

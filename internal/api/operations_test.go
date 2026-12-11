@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -19,7 +20,7 @@ import (
 
 type recordingExecutor struct {
 	ids  []string
-	repo *fakeRepository
+	repo *store.Postgres
 }
 
 func (f *recordingExecutor) ExecuteOperation(_ context.Context, operationID string) (store.Operation, error) {
@@ -29,11 +30,10 @@ func (f *recordingExecutor) ExecuteOperation(_ context.Context, operationID stri
 		return store.Operation{}, err
 	}
 	executed, err := f.repo.SetOperationResult(context.Background(), operationID, operations.StatusSucceeded, store.OperationResult{Summary: "executed"})
-	f.repo.emitOperationEvent(operationID)
 	return executed, err
 }
 
-func newOperationAPITest(t *testing.T) (*gin.Engine, *fakeRepository, *auth.Signer, *recordingExecutor) {
+func newOperationAPITest(t *testing.T) (*gin.Engine, *store.Postgres, *auth.Signer, *recordingExecutor, *testHarness) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
@@ -42,13 +42,14 @@ func newOperationAPITest(t *testing.T) (*gin.Engine, *fakeRepository, *auth.Sign
 		Version: "test", InternalToken: harness.internalToken, SessionSigner: harness.sessionSigner,
 		Executor: executor,
 	})
-	return router, harness.repo, harness.signer, executor
+	return router, harness.repo, harness.signer, executor, harness
 }
 
 func TestApproveOperationTriggersExecutor(t *testing.T) {
-	router, repo, _, executor := newOperationAPITest(t)
+	router, repo, _, executor, harness := newOperationAPITest(t)
 	token := loginToken(t, router, "admin@example.invalid", "correct-password")
-	response := performRequest(router, http.MethodPost, "/api/v1/operations/op-agent/approve", token, `{"reason":"变更窗口已确认"}`)
+	operationID := harness.operationID("agent")
+	response := performRequest(router, http.MethodPost, "/api/v1/operations/"+operationID+"/approve", token, `{"reason":"变更窗口已确认"}`)
 	if response.Code != http.StatusOK {
 		t.Fatalf("approve status = %d, body = %s", response.Code, response.Body.String())
 	}
@@ -59,21 +60,26 @@ func TestApproveOperationTriggersExecutor(t *testing.T) {
 	if operation.Status != operations.StatusSucceeded || operation.Result == nil || operation.Result.Summary != "executed" {
 		t.Fatalf("approved operation = %+v", operation)
 	}
-	if len(executor.ids) != 1 || executor.ids[0] != "op-agent" {
+	if len(executor.ids) != 1 || executor.ids[0] != operationID {
 		t.Fatalf("executor ids = %+v", executor.ids)
 	}
-	if repo.operations["op-agent"].Approval == nil || repo.operations["op-agent"].Approval.Decision != "approved" {
-		t.Fatalf("approval metadata missing: %+v", repo.operations["op-agent"])
+	approved, err := repo.GetOperation(context.Background(), operationID)
+	if err != nil || approved.Approval == nil || approved.Approval.Decision != "approved" {
+		t.Fatalf("approval metadata missing: %+v, err = %v", approved, err)
 	}
 	deadline := time.Now().Add(time.Second)
 	notified := false
 	for time.Now().Before(deadline) {
-		repo.mu.Lock()
-		events := repo.runEvents["run-agent"]
+		events, err := repo.ListRunEventsAfter(context.Background(), harness.seedRun.ID, -1)
+		if err != nil {
+			t.Fatalf("list run events: %v", err)
+		}
 		notified = len(events) > 0 && events[len(events)-1].Type == "tool.finished"
-		card := repo.messages[0].ToolCall
-		repo.mu.Unlock()
-		if notified && card != nil && card.Status == operations.StatusSucceeded {
+		cards, err := repo.ListOperationToolCards(context.Background(), operationID)
+		if err != nil {
+			t.Fatalf("list operation tool cards: %v", err)
+		}
+		if notified && len(cards) > 0 && cards[0].ToolCall != nil && cards[0].ToolCall.Status == operations.StatusSucceeded {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -84,13 +90,14 @@ func TestApproveOperationTriggersExecutor(t *testing.T) {
 }
 
 func TestRejectOperationRequiresReasonAndSkipsExecutor(t *testing.T) {
-	router, _, _, executor := newOperationAPITest(t)
+	router, _, _, executor, harness := newOperationAPITest(t)
+	rejectID := harness.operationID("reject")
 	token := loginToken(t, router, "approver@example.invalid", "approver-password")
-	missing := performRequest(router, http.MethodPost, "/api/v1/operations/op-reject/reject", token, `{}`)
+	missing := performRequest(router, http.MethodPost, "/api/v1/operations/"+rejectID+"/reject", token, `{}`)
 	if missing.Code != http.StatusBadRequest || !strings.Contains(missing.Body.String(), "reason_required") {
 		t.Fatalf("missing reason response = %d %s", missing.Code, missing.Body.String())
 	}
-	rejected := performRequest(router, http.MethodPost, "/api/v1/operations/op-reject/reject", token, `{"reason":"暂不执行"}`)
+	rejected := performRequest(router, http.MethodPost, "/api/v1/operations/"+rejectID+"/reject", token, `{"reason":"暂不执行"}`)
 	if rejected.Code != http.StatusOK {
 		t.Fatalf("reject status = %d, body = %s", rejected.Code, rejected.Body.String())
 	}
@@ -100,7 +107,7 @@ func TestRejectOperationRequiresReasonAndSkipsExecutor(t *testing.T) {
 }
 
 func TestAutoExecutionSettingsContractAndValidation(t *testing.T) {
-	router, repo, _, _ := newOperationAPITest(t)
+	router, repo, _, _, _ := newOperationAPITest(t)
 	token := loginToken(t, router, "admin@example.invalid", "correct-password")
 	body := `{
 		"auto_execution_enabled": true,
@@ -119,8 +126,9 @@ func TestAutoExecutionSettingsContractAndValidation(t *testing.T) {
 		!saved.Whitelist[0].Enabled || saved.UpdatedBy == nil {
 		t.Fatalf("saved settings = %+v", saved)
 	}
-	if len(repo.settings.Whitelist) != 1 {
-		t.Fatalf("stored settings = %+v", repo.settings)
+	stored, err := repo.GetAutoExecution(context.Background())
+	if err != nil || len(stored.Whitelist) != 1 {
+		t.Fatalf("stored settings = %+v, err = %v", stored, err)
 	}
 
 	invalid := performRequest(router, http.MethodPut, "/api/v1/settings/auto-execution", token, `{"auto_execution_enabled":true,"whitelist":[]}`)
@@ -131,26 +139,41 @@ func TestAutoExecutionSettingsContractAndValidation(t *testing.T) {
 
 func TestRemediationProtectedNamespaceRejectedBeforeCreate(t *testing.T) {
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
-	incident := store.Incident{ID: "inc-protected", Title: "protected", Status: "diagnosed", Severity: "warning", Namespace: "monitoring", TargetID: "tgt-business"}
-	harness.repo.incidents = append(harness.repo.incidents, incident)
-	harness.repo.diagnoses[incident.ID] = []store.Diagnosis{{
-		ID: "diag-protected", IncidentID: incident.ID, Source: "rules", Summary: "test",
+	now := time.Now().UTC()
+	incident, _, err := harness.repo.CreateIncidentWithSignal(context.Background(), store.AlertInput{
+		Fingerprint: "fp-protected", Kind: "alert", Source: "alertmanager", Name: "Protected",
+		Severity: "warning", Status: "active", Namespace: "monitoring", Workload: "prometheus",
+		TargetID: "tgt-business", Labels: map[string]string{"alertname": "Protected"},
+	}, "monitoring/prometheus", nil, now)
+	if err != nil {
+		t.Fatalf("create protected incident: %v", err)
+	}
+	diagnosis, err := harness.repo.UpsertDiagnosis(context.Background(), store.Diagnosis{
+		IncidentID: incident.ID, Source: "rules", Summary: "test",
 		Remediation: []store.Remediation{{
 			Title: "restart", Tool: "restart_workload",
 			Params: map[string]any{"namespace": "monitoring", "workload": "prometheus"}, RequiresApproval: true,
 		}},
-	}}
+	})
+	if err != nil {
+		t.Fatalf("upsert protected diagnosis: %v", err)
+	}
 	router := NewServer(harness.repo, harness.signer, Options{
 		Version: "test",
-		Targets: targets.NewService(harness.targetRepo, fixedTargetProvider{client: fake.NewSimpleClientset()}, nil),
+		Targets: targets.NewService(harness.repo, fixedTargetProvider{client: fake.NewSimpleClientset()}, nil),
 	})
 	token := loginToken(t, router, "admin@example.invalid", "correct-password")
-	body := `{"incident_id":"inc-protected","diagnosis_id":"diag-protected","remediation_index":0,"tool":"restart_workload","target_id":"tgt-business","params":{"namespace":"monitoring","workload":"prometheus"}}`
+	before, err := harness.repo.ListOperations(context.Background(), store.OperationFilter{Page: 1, PageSize: 100})
+	if err != nil {
+		t.Fatalf("list operations before: %v", err)
+	}
+	body := fmt.Sprintf(`{"incident_id":%q,"diagnosis_id":%q,"remediation_index":0,"tool":"restart_workload","target_id":"tgt-business","params":{"namespace":"monitoring","workload":"prometheus"}}`, incident.ID, diagnosis.ID)
 	response := performRequest(router, http.MethodPost, "/api/v1/operations/remediation", token, body)
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "受保护命名空间") {
 		t.Fatalf("protected remediation response = %d %s", response.Code, response.Body.String())
 	}
-	if harness.repo.operationSeq != 0 {
+	page, err := harness.repo.ListOperations(context.Background(), store.OperationFilter{Page: 1, PageSize: 100})
+	if err != nil || page.Total != before.Total {
 		t.Fatal("protected remediation created operation")
 	}
 }

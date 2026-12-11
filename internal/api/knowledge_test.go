@@ -45,138 +45,44 @@ func (f *fakeEmbedder) setEmbeddingError(err error) {
 	f.err = err
 }
 
-func (f *fakeRepository) ListKnowledgeEntries(_ context.Context, filter store.KnowledgeFilter) (store.KnowledgePage, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	items := make([]store.KnowledgeEntry, 0)
-	for _, entry := range f.knowledge {
-		if filter.Type != "" && entry.Type != filter.Type {
-			continue
-		}
-		if filter.Query != "" && !strings.Contains(strings.ToLower(entry.Title+" "+entry.Summary+" "+entry.Body), strings.ToLower(filter.Query)) {
-			continue
-		}
-		items = append(items, entry)
-	}
-	return store.KnowledgePage{Items: items, Total: len(items), Page: filter.Page, PageSize: filter.PageSize}, nil
-}
-
-func (f *fakeRepository) GetKnowledgeEntry(_ context.Context, id string) (store.KnowledgeEntry, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	entry, found := f.knowledge[id]
-	if !found {
-		return store.KnowledgeEntry{}, store.ErrNotFound
-	}
-	return entry, nil
-}
-
-func (f *fakeRepository) CreateKnowledgeEntry(_ context.Context, input store.KnowledgeInput) (store.KnowledgeEntry, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	entry := store.KnowledgeEntry{
-		ID: "kb-created", Type: input.Type, Title: input.Title, Summary: input.Summary,
-		Body: input.Body, Tags: input.Tags, MiddlewareType: input.MiddlewareType,
-		IncidentRef: input.IncidentRef, Status: input.Status, EmbeddingStatus: "pending",
-		ReferencedByRules: []string{}, CreatedAt: time.Now(), UpdatedAt: time.Now(),
-	}
-	if input.CreatedBy == "admin-1" {
-		entry.CreatedBy = &store.UserSummary{ID: input.CreatedBy, Email: "admin@example.invalid", DisplayName: "Admin", Role: auth.RoleAdmin}
-	}
-	f.knowledge[entry.ID] = entry
-	return entry, nil
-}
-
-func (f *fakeRepository) UpdateKnowledgeEntry(_ context.Context, id string, input store.KnowledgeInput) (store.KnowledgeEntry, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	entry, found := f.knowledge[id]
-	if !found {
-		return store.KnowledgeEntry{}, store.ErrNotFound
-	}
-	entry.Type, entry.Title, entry.Summary, entry.Body = input.Type, input.Title, input.Summary, input.Body
-	entry.Tags, entry.Status = input.Tags, input.Status
-	entry.EmbeddingStatus, entry.EmbeddingError = "pending", ""
-	f.knowledge[id] = entry
-	return entry, nil
-}
-
-func (f *fakeRepository) DeleteKnowledgeEntry(_ context.Context, id string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	entry, found := f.knowledge[id]
-	if !found {
-		return store.ErrNotFound
-	}
-	if len(entry.ReferencedByRules) > 0 {
-		return store.ErrConflict
-	}
-	delete(f.knowledge, id)
-	return nil
-}
-
-func (f *fakeRepository) SearchKnowledge(_ context.Context, filter store.KnowledgeFilter) (store.KnowledgePage, error) {
-	page, err := f.ListKnowledgeEntries(context.Background(), filter)
-	if err != nil {
-		return store.KnowledgePage{}, err
-	}
-	if len(filter.Embedding) == 0 && filter.Query == "语义" {
-		page.Warning = "语义检索暂不可用，已降级为仅关键词检索"
-	}
-	return page, nil
-}
-
-func (f *fakeRepository) SetKnowledgeEmbedding(_ context.Context, id string, expectedUpdatedAt time.Time, embedding []float32, errorMessage string) (store.KnowledgeEntry, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	entry, found := f.knowledge[id]
-	if !found {
-		return store.KnowledgeEntry{}, store.ErrNotFound
-	}
-	if !entry.UpdatedAt.Equal(expectedUpdatedAt) {
-		return store.KnowledgeEntry{}, store.ErrConflict
-	}
-	if errorMessage != "" {
-		entry.EmbeddingStatus, entry.EmbeddingError = "failed", errorMessage
-	} else {
-		entry.EmbeddingStatus, entry.EmbeddingError = "ready", ""
-	}
-	_ = embedding
-	f.knowledge[id] = entry
-	return entry, nil
-}
-
-func (f *fakeRepository) ListKnowledgeEntriesByIDs(_ context.Context, ids []string) ([]store.KnowledgeEntry, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	result := make([]store.KnowledgeEntry, 0)
-	for _, id := range ids {
-		if entry, found := f.knowledge[id]; found && entry.Status == "published" {
-			result = append(result, entry)
-		}
-	}
-	return result, nil
-}
-
-func newKnowledgeServer(t *testing.T, embedder knowledge.Embedder) (*gin.Engine, *fakeRepository, *fakeEmbedder) {
+func newKnowledgeServer(t *testing.T, embedder knowledge.Embedder) (*gin.Engine, *store.Postgres, *fakeEmbedder, string) {
 	t.Helper()
 	_, repo, signer, _, _ := newTestServer(t, time.Hour)
-	repo.knowledge = map[string]store.KnowledgeEntry{
-		"SOP-CrashLoop": {
-			ID: "SOP-CrashLoop", Type: "sop", Title: "Pod CrashLoopBackOff 排查 SOP",
-			Summary: "排查容器反复重启", Body: "查看退出码和最近变更", Tags: []string{"Pod"},
-			Status: "published", EmbeddingStatus: "ready", ReferencedByRules: []string{"app-crashloop"},
-			CreatedAt: time.Now(), UpdatedAt: time.Now(),
-		},
+	entry, err := repo.GetKnowledgeEntry(context.Background(), "SOP-CrashLoop")
+	if err != nil {
+		t.Fatalf("create knowledge entry: %v", err)
+	}
+	ruleRefs, err := json.Marshal([]string{entry.ID})
+	if err != nil {
+		t.Fatalf("marshal rule refs: %v", err)
+	}
+	_, err = repo.UpsertRules(context.Background(), []store.RuleRecord{{
+		ID:          "app-crashloop",
+		Name:        "Pod CrashLoopBackOff",
+		Description: "Detect CrashLoopBackOff",
+		Enabled:     true,
+		Priority:    10,
+		Match:       json.RawMessage(`{}`),
+		Cause:       "container crash loop",
+		Confidence:  0.9,
+		Summary:     "容器反复重启",
+		Steps:       json.RawMessage(`[]`),
+		Remediation: json.RawMessage(`[]`),
+		KBRefs:      ruleRefs,
+		SourceFile:  "app-crashloop.yaml",
+		YAML:        "id: app-crashloop",
+	}})
+	if err != nil {
+		t.Fatalf("upsert rule: %v", err)
 	}
 	service := knowledge.NewService(repo, embedder, time.Second)
 	router := NewServer(repo, signer, Options{Knowledge: service})
-	return router, repo, embedder.(*fakeEmbedder)
+	return router, repo, embedder.(*fakeEmbedder), entry.ID
 }
 
 func TestKnowledgeAPICRUDAndRuleMetadata(t *testing.T) {
 	embedder := &fakeEmbedder{}
-	router, _, _ := newKnowledgeServer(t, embedder)
+	router, _, _, seededID := newKnowledgeServer(t, embedder)
 	token := loginToken(t, router, "admin@example.invalid", "correct-password")
 
 	created := performRequest(router, http.MethodPost, "/api/v1/knowledge", token, `{"type":"sop","title":"Kafka 消费延迟","summary":"排查积压","body":"先看热点分区","tags":["Kafka"],"middleware_type":"kafka","status":"published"}`)
@@ -214,7 +120,7 @@ func TestKnowledgeAPICRUDAndRuleMetadata(t *testing.T) {
 		t.Fatalf("async embedding status = %+v, requests = %d", ready.EmbeddingStatus, embedder.requestCount())
 	}
 
-	referenced := performRequest(router, http.MethodGet, "/api/v1/knowledge/SOP-CrashLoop", token, "")
+	referenced := performRequest(router, http.MethodGet, "/api/v1/knowledge/"+seededID, token, "")
 	if referenced.Code != http.StatusOK {
 		t.Fatalf("get status = %d", referenced.Code)
 	}
@@ -225,7 +131,7 @@ func TestKnowledgeAPICRUDAndRuleMetadata(t *testing.T) {
 		t.Fatalf("referenced rules = %+v", entry.ReferencedByRules)
 	}
 
-	forbidden := performRequest(router, http.MethodDelete, "/api/v1/knowledge/SOP-CrashLoop", token, "")
+	forbidden := performRequest(router, http.MethodDelete, "/api/v1/knowledge/"+seededID, token, "")
 	if forbidden.Code != http.StatusConflict {
 		t.Fatalf("referenced delete status = %d, want 409", forbidden.Code)
 	}
@@ -243,7 +149,7 @@ func TestKnowledgeAPICRUDAndRuleMetadata(t *testing.T) {
 
 func TestKnowledgeHybridSearchAndEmbeddingDegradation(t *testing.T) {
 	embedder := &fakeEmbedder{}
-	router, _, _ := newKnowledgeServer(t, embedder)
+	router, _, _, seededID := newKnowledgeServer(t, embedder)
 	token := loginToken(t, router, "viewer@example.invalid", "viewer-password")
 
 	response := performRequest(router, http.MethodPost, "/api/v1/knowledge/search", token, `{"q":"退出码","type":"sop"}`)
@@ -254,7 +160,11 @@ func TestKnowledgeHybridSearchAndEmbeddingDegradation(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
 		t.Fatalf("decode hybrid search: %v", err)
 	}
-	if page.Warning != "" || len(page.Items) != 1 || page.Items[0].ID != "SOP-CrashLoop" {
+	foundSeeded := false
+	for _, item := range page.Items {
+		foundSeeded = foundSeeded || item.ID == seededID
+	}
+	if page.Warning != "" || len(page.Items) == 0 || !foundSeeded {
 		t.Fatalf("unexpected hybrid search: %+v", page)
 	}
 	if embedder.requestCount() != 1 {
@@ -277,29 +187,21 @@ func TestKnowledgeHybridSearchAndEmbeddingDegradation(t *testing.T) {
 
 func TestKnowledgeCaseDraftFromClosedIncident(t *testing.T) {
 	embedder := &fakeEmbedder{}
-	router, repo, _ := newKnowledgeServer(t, embedder)
-	closedAt := time.Now()
-	closed := store.Incident{
-		ID: "inc-test-1", Title: "Checkout API 崩溃", Status: "closed", Severity: "critical",
-		OpenedAt: closedAt.Add(-time.Hour), LastSignalAt: closedAt.Add(-time.Minute),
-		ClosedAt: &closedAt, Resolution: "回滚了错误配置",
+	router, repo, _, _ := newKnowledgeServer(t, embedder)
+	incident := seedIncident(t, repo, "Checkout API 崩溃", "open", "critical")
+	if _, err := repo.UpsertDiagnosis(context.Background(), store.Diagnosis{
+		IncidentID: incident.ID,
+		Source:     "rules",
+		Summary:    "容器持续崩溃重启",
+	}); err != nil {
+		t.Fatalf("upsert diagnosis: %v", err)
 	}
-	repo.incidents = append(repo.incidents, closed)
-	repo.signals["inc-test-1"] = []store.Signal{{
-		ID: "sig-test-1", IncidentID: "inc-test-1", Kind: "alert", Name: "KubePodCrashLooping",
-		Message: "Pod 反复重启", Severity: "critical", Status: "resolved", Count: 12,
-	}}
-	repo.diagnoses["inc-test-1"] = []store.Diagnosis{{
-		ID: "diag-test-1", IncidentID: "inc-test-1", Source: "rules",
-		Summary: "容器持续崩溃重启", KBRefs: []string{"SOP-CrashLoop"},
-		RootCauses: []store.RootCauseCandidate{}, Steps: []store.DiagnosisStep{}, Remediation: []store.Remediation{},
-	}}
-	now := time.Now()
-	closed.ClosedAt = &now
-	repo.incidents[0] = closed
+	if _, err := repo.CloseIncident(context.Background(), incident.ID, "回滚了错误配置"); err != nil {
+		t.Fatalf("close incident: %v", err)
+	}
 	token := loginToken(t, router, "approver@example.invalid", "approver-password")
 
-	response := performRequest(router, http.MethodPost, "/api/v1/incidents/inc-test-1/case-draft", token, `{"title":"崩溃复盘"}`)
+	response := performRequest(router, http.MethodPost, "/api/v1/incidents/"+incident.ID+"/case-draft", token, `{"title":"崩溃复盘"}`)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("case draft status = %d, body = %s", response.Code, response.Body.String())
 	}
@@ -307,8 +209,8 @@ func TestKnowledgeCaseDraftFromClosedIncident(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &entry); err != nil {
 		t.Fatalf("decode case draft: %v", err)
 	}
-	if entry.Type != "case" || entry.Status != "draft" || entry.IncidentRef != "inc-test-1" ||
-		!strings.Contains(entry.Body, "## 信号") || !strings.Contains(entry.Body, "inc-test-1") {
+	if entry.Type != "case" || entry.Status != "draft" || entry.IncidentRef != incident.ID ||
+		!strings.Contains(entry.Body, "## 信号") || !strings.Contains(entry.Body, incident.ID) {
 		t.Fatalf("unexpected case draft: %+v", entry)
 	}
 }

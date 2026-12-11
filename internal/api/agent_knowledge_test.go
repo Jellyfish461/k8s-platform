@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -12,28 +13,30 @@ import (
 
 func TestAgentRunInjectsReferencedSOPBody(t *testing.T) {
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
-	harness.repo.knowledge = map[string]store.KnowledgeEntry{
-		"SOP-CrashLoop": {
-			ID: "SOP-CrashLoop", Type: "sop", Title: "CrashLoop SOP", Body: strings.Repeat("查看退出码。", 500),
-			Tags: []string{}, ReferencedByRules: []string{}, Status: "published", EmbeddingStatus: "ready",
-		},
-		"SOP-Draft": {
-			ID: "SOP-Draft", Type: "sop", Title: "Draft", Body: "must not inject",
-			Tags: []string{}, ReferencedByRules: []string{}, Status: "draft", EmbeddingStatus: "pending",
-		},
-	}
-	harness.repo.incidents = append(harness.repo.incidents, store.Incident{
-		ID: "inc-kb", Title: "CrashLoop incident", Status: "diagnosed", Severity: "critical",
+	published, err := harness.repo.CreateKnowledgeEntry(context.Background(), store.KnowledgeInput{
+		Type: "sop", Title: "CrashLoop SOP", Body: strings.Repeat("查看退出码。", 500), Status: "published",
 	})
-	harness.repo.diagnoses["inc-kb"] = []store.Diagnosis{{
-		ID: "diag-kb", IncidentID: "inc-kb", Source: "rules", Summary: "容器反复重启",
-		KBRefs:     []string{"SOP-CrashLoop", "SOP-Draft", "SOP-Missing"},
-		RootCauses: []store.RootCauseCandidate{}, Steps: []store.DiagnosisStep{}, Remediation: []store.Remediation{},
-	}}
+	if err != nil {
+		t.Fatalf("create published knowledge: %v", err)
+	}
+	if _, err := harness.repo.CreateKnowledgeEntry(context.Background(), store.KnowledgeInput{
+		Type: "sop", Title: "Draft", Body: "must not inject", Status: "draft",
+	}); err != nil {
+		t.Fatalf("create draft knowledge: %v", err)
+	}
+	incident := seedIncident(t, harness.repo, "CrashLoop incident", "open", "critical")
+	if _, err := harness.repo.UpsertDiagnosis(context.Background(), store.Diagnosis{
+		IncidentID: incident.ID,
+		Source:     "rules",
+		Summary:    "容器反复重启",
+		KBRefs:     []string{published.ID, "SOP-Draft", "SOP-Missing"},
+	}); err != nil {
+		t.Fatalf("upsert diagnosis: %v", err)
+	}
 	harness.agentClient.stream = ""
 	token := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
 
-	start := performRequest(harness.router, http.MethodPost, "/api/v1/runs", token, `{"mode":"diagnose","prompt":"诊断","incident_id":"inc-kb"}`)
+	start := performRequest(harness.router, http.MethodPost, "/api/v1/runs", token, `{"mode":"diagnose","prompt":"诊断","incident_id":"`+incident.ID+`"}`)
 	if start.Code != http.StatusAccepted {
 		t.Fatalf("start run status = %d, body = %s", start.Code, start.Body.String())
 	}
@@ -53,7 +56,7 @@ func TestAgentRunInjectsReferencedSOPBody(t *testing.T) {
 		t.Fatalf("knowledge refs not injected: %+v", request.Context)
 	}
 	ref := request.Context.Incident.KnowledgeRefs[0]
-	if ref.Ref != "SOP-CrashLoop" || !strings.Contains(ref.Body, "查看退出码。") ||
+	if ref.Ref != published.ID || !strings.Contains(ref.Body, "查看退出码。") ||
 		strings.Contains(ref.Body, "must not inject") || len([]rune(ref.Body)) > 6100 {
 		t.Fatalf("unexpected SOP prompt: %+v", ref)
 	}

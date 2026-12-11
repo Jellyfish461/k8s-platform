@@ -140,7 +140,7 @@ func (p *Postgres) GetConversation(ctx context.Context, userID, id string) (Conv
 
 const messageSelect = `
 	SELECT id, conversation_id, role, content, status, created_at, COALESCE(run_id, ''),
-	       tool_call, tool_calls, diagnosis_id
+	       tool_call, tool_calls, diagnosis_id, sequence_number
 	FROM messages
 `
 
@@ -159,6 +159,7 @@ func scanMessage(row rowScanner) (Message, error) {
 		&toolCall,
 		&toolCalls,
 		&message.DiagnosisID,
+		&message.Sequence,
 	)
 	if err != nil {
 		return Message{}, err
@@ -197,7 +198,7 @@ func (p *Postgres) AppendMessage(ctx context.Context, input MessageInput) (Messa
 		INSERT INTO messages (id, conversation_id, role, content, status, run_id, tool_call, tool_calls, diagnosis_id)
 		VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7, $8, $9)
 		RETURNING id, conversation_id, role, content, status, created_at, COALESCE(run_id, ''),
-		          tool_call, tool_calls, diagnosis_id
+		          tool_call, tool_calls, diagnosis_id, sequence_number
 	`,
 		newID("msg"), input.ConversationID, input.Role, input.Content, input.Status, input.RunID,
 		toolCall, toolCalls, input.DiagnosisID,
@@ -212,6 +213,7 @@ func (p *Postgres) AppendMessage(ctx context.Context, input MessageInput) (Messa
 		&toolCall,
 		&toolCalls,
 		&message.DiagnosisID,
+		&message.Sequence,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Message{}, ErrNotFound
@@ -251,7 +253,7 @@ func (p *Postgres) UpsertToolCard(ctx context.Context, runID string, toolCall To
 		    status = CASE WHEN $3 <> '' THEN 'complete' ELSE status END
 		WHERE run_id = $1 AND tool_call->>'id' = $4
 		RETURNING id, conversation_id, role, content, status, created_at, COALESCE(run_id, ''),
-		          tool_call, tool_calls, diagnosis_id
+		          tool_call, tool_calls, diagnosis_id, sequence_number
 	`, runID, card, toolCall.ResultSummary, toolCall.ID).Scan(
 		&message.ID,
 		&message.ConversationID,
@@ -263,6 +265,7 @@ func (p *Postgres) UpsertToolCard(ctx context.Context, runID string, toolCall To
 		&toolCallValue,
 		&toolCallsValue,
 		&message.DiagnosisID,
+		&message.Sequence,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		var conversationID string
@@ -311,7 +314,7 @@ func (p *Postgres) ListMessages(ctx context.Context, userID, conversationID stri
 	}
 	rows, err := p.db.QueryContext(ctx, messageSelect+`
 		WHERE conversation_id = $1
-		ORDER BY created_at, id
+		ORDER BY sequence_number
 		LIMIT $2 OFFSET $3
 	`, conversationID, pageSize, (page-1)*pageSize)
 	if err != nil {
@@ -339,13 +342,13 @@ func (p *Postgres) ListConversationHistory(ctx context.Context, conversationID s
 	}
 	rows, err := p.db.QueryContext(ctx, `
 		SELECT id, conversation_id, role, content, status, created_at, COALESCE(run_id, ''),
-		       tool_call, tool_calls, diagnosis_id
+		       tool_call, tool_calls, diagnosis_id, sequence_number
 		FROM (
-			SELECT id, conversation_id, role, content, status, created_at, run_id, tool_call, tool_calls, diagnosis_id
+			SELECT id, conversation_id, role, content, status, created_at, run_id, tool_call, tool_calls, diagnosis_id, sequence_number
 			FROM messages WHERE conversation_id = $1
-			ORDER BY created_at DESC, id DESC LIMIT $2
+			ORDER BY sequence_number DESC LIMIT $2
 		) recent
-		ORDER BY created_at, id
+		ORDER BY sequence_number
 	`, conversationID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list conversation history: %w", err)
@@ -565,7 +568,7 @@ func (p *Postgres) ListRunEventsAfter(ctx context.Context, runID string, afterSe
 }
 
 func (p *Postgres) ListRunMessages(ctx context.Context, runID string) ([]Message, error) {
-	rows, err := p.db.QueryContext(ctx, messageSelect+` WHERE run_id = $1 ORDER BY created_at, id`, runID)
+	rows, err := p.db.QueryContext(ctx, messageSelect+` WHERE run_id = $1 ORDER BY sequence_number`, runID)
 	if err != nil {
 		return nil, fmt.Errorf("list run messages: %w", err)
 	}
