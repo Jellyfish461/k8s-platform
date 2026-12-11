@@ -13,8 +13,8 @@ import (
 )
 
 func TestMCPPerClientRateLimit(t *testing.T) {
-	handler, repo, signer, _ := newTestMCP(t)
-	handler = NewServer(repo, Options{
+	_, repo, signer, _ := newTestMCP(t)
+	handler := NewServer(repo, Options{
 		Version:       "test",
 		InternalToken: testInternalToken,
 		SessionSigner: signer,
