@@ -55,7 +55,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
       - name: Configure Redis fixture authentication
-        run: redis-cli -h 127.0.0.1 -p 6379 CONFIG SET requirepass redis
+        run: docker exec "${{ job.services.redis.id }}" redis-cli CONFIG SET requirepass redis
       - uses: actions/setup-go@v5
         with:
           go-version: "1.24.x"
