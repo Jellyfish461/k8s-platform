@@ -26,20 +26,16 @@ const (
 var (
 	postgresMutex     sync.Mutex
 	postgresContainer testcontainers.Container
-	postgresRefcount  int
 	postgresDSN       string
 
 	redisMutex     sync.Mutex
 	redisContainer testcontainers.Container
-	redisRefcount  int
 	redisAddr      string
 )
 
 func Postgres(t *testing.T) string {
 	t.Helper()
-	dsn := postgresDatabase(t)
-	t.Cleanup(func() { releasePostgres(t) })
-	return dsn
+	return postgresDatabase(t)
 }
 
 func postgresDatabase(t *testing.T) string {
@@ -106,7 +102,6 @@ func postgresServer(t *testing.T) string {
 	postgresMutex.Lock()
 	defer postgresMutex.Unlock()
 	if postgresContainer != nil {
-		postgresRefcount++
 		return postgresDSN
 	}
 	_ = os.Setenv("TESTCONTAINERS_RYUK_DISABLED", "true")
@@ -138,21 +133,12 @@ func postgresServer(t *testing.T) string {
 	}
 	postgresContainer = container
 	postgresDSN = "postgres://postgres:postgres@" + host + ":" + port.Port() + "/postgres?sslmode=disable"
-	postgresRefcount = 1
 	return postgresDSN
-}
-
-func releasePostgres(t *testing.T) {
-	t.Helper()
-	postgresMutex.Lock()
-	defer postgresMutex.Unlock()
-	postgresRefcount--
 }
 
 func Redis(t *testing.T) *redis.Client {
 	t.Helper()
 	connection := acquireRedis(t)
-	t.Cleanup(func() { releaseRedis(t) })
 	clientOptions, err := redis.ParseURL(connection)
 	if err != nil {
 		t.Fatalf("parse Redis test connection: %v", err)
@@ -185,7 +171,6 @@ func acquireRedis(t *testing.T) string {
 	redisMutex.Lock()
 	defer redisMutex.Unlock()
 	if redisContainer != nil {
-		redisRefcount++
 		return redisAddr
 	}
 	_ = os.Setenv("TESTCONTAINERS_RYUK_DISABLED", "true")
@@ -218,15 +203,7 @@ func acquireRedis(t *testing.T) string {
 	}
 	redisContainer = container
 	redisAddr = "redis://:" + passwordText + "@" + host + ":" + port.Port()
-	redisRefcount = 1
 	return redisAddr
-}
-
-func releaseRedis(t *testing.T) {
-	t.Helper()
-	redisMutex.Lock()
-	defer redisMutex.Unlock()
-	redisRefcount--
 }
 
 func Main(m *testing.M) int {
@@ -239,7 +216,6 @@ func Main(m *testing.M) int {
 		postgresContainer = nil
 		postgresDSN = ""
 	}
-	postgresRefcount = 0
 	postgresMutex.Unlock()
 
 	redisMutex.Lock()
@@ -250,7 +226,6 @@ func Main(m *testing.M) int {
 		redisContainer = nil
 		redisAddr = ""
 	}
-	redisRefcount = 0
 	redisMutex.Unlock()
 	return code
 }
