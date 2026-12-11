@@ -31,9 +31,8 @@ jobs:
         image: redis:7-alpine
         ports:
           - 6379:6379
-        cmd: ["redis-server", "--requirepass", "redis"]
         options: >-
-          --health-cmd "redis-cli --no-auth-warning -a redis ping | grep PONG"
+          --health-cmd "redis-cli ping | grep PONG"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 30
@@ -55,6 +54,8 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm build
+      - name: Configure Redis fixture authentication
+        run: redis-cli -h 127.0.0.1 -p 6379 CONFIG SET requirepass redis
       - uses: actions/setup-go@v5
         with:
           go-version: "1.24.x"
