@@ -137,3 +137,34 @@ func TestIncidentDetailScansExpandedOperations(t *testing.T) {
 		t.Fatalf("incident operations = count:%d %+v", detail.Incident.OperationCount, detail.Operations)
 	}
 }
+
+func TestGetAutoExecutionWithoutUpdater(t *testing.T) {
+	dsn := os.Getenv("K8S_PLATFORM_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("K8S_PLATFORM_TEST_DATABASE_URL is not configured")
+	}
+	ctx := context.Background()
+	repository, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open postgres: %v", err)
+	}
+	defer func() { _ = repository.Close() }()
+
+	original, err := repository.GetAutoExecution(ctx)
+	if err != nil {
+		t.Fatalf("read original settings: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = repository.SaveAutoExecution(context.Background(), original)
+	})
+	if _, err := repository.SaveAutoExecution(ctx, AutoExecution{Enabled: false, Whitelist: []WhitelistRule{}}); err != nil {
+		t.Fatalf("save settings without updater: %v", err)
+	}
+	settings, err := repository.GetAutoExecution(ctx)
+	if err != nil {
+		t.Fatalf("read settings without updater: %v", err)
+	}
+	if settings.UpdatedBy != nil || settings.Whitelist == nil || len(settings.Whitelist) != 0 {
+		t.Fatalf("settings without updater = %+v", settings)
+	}
+}

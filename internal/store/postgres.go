@@ -179,13 +179,11 @@ func (p *Postgres) UpsertAdmin(ctx context.Context, email, displayName, password
 func (p *Postgres) GetAutoExecution(ctx context.Context) (AutoExecution, error) {
 	var settings AutoExecution
 	var whitelist []byte
-	var updatedBy struct {
-		ID          string
-		Email       string
-		DisplayName string
-		Role        auth.Role
-		CreatedAt   time.Time
-	}
+	var updatedByID sql.NullString
+	var updatedByEmail sql.NullString
+	var updatedByName sql.NullString
+	var updatedByRole sql.NullString
+	var updatedByCreatedAt sql.NullTime
 	err := p.db.QueryRowContext(ctx, `
 		SELECT s.auto_execute_enabled, s.whitelist, s.updated_at,
 		       u.id, u.email, u.display_name, u.role, u.created_at
@@ -194,8 +192,8 @@ func (p *Postgres) GetAutoExecution(ctx context.Context) (AutoExecution, error) 
 		WHERE s.id = 1
 	`).Scan(
 		&settings.Enabled, &whitelist, &settings.UpdatedAt,
-		&updatedBy.ID, &updatedBy.Email, &updatedBy.DisplayName,
-		&updatedBy.Role, &updatedBy.CreatedAt,
+		&updatedByID, &updatedByEmail, &updatedByName,
+		&updatedByRole, &updatedByCreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AutoExecution{Enabled: false, Whitelist: []WhitelistRule{}, UpdatedAt: time.Now().UTC()}, nil
@@ -209,13 +207,13 @@ func (p *Postgres) GetAutoExecution(ctx context.Context) (AutoExecution, error) 
 	if settings.Whitelist == nil {
 		settings.Whitelist = []WhitelistRule{}
 	}
-	if updatedBy.ID != "" {
+	if updatedByID.Valid {
 		settings.UpdatedBy = &UserSummary{
-			ID:          updatedBy.ID,
-			Email:       updatedBy.Email,
-			DisplayName: updatedBy.DisplayName,
-			Role:        updatedBy.Role,
-			CreatedAt:   updatedBy.CreatedAt,
+			ID:          updatedByID.String,
+			Email:       updatedByEmail.String,
+			DisplayName: updatedByName.String,
+			Role:        auth.Role(updatedByRole.String),
+			CreatedAt:   updatedByCreatedAt.Time,
 		}
 	}
 	return settings, nil
