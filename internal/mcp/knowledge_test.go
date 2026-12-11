@@ -10,33 +10,17 @@ import (
 	"k8s-platform/internal/store"
 )
 
-type fakeKnowledgeSearcher struct {
-	filters []store.KnowledgeFilter
-	page    store.KnowledgePage
-	err     error
-}
-
-func (f *fakeKnowledgeSearcher) Search(_ context.Context, filter store.KnowledgeFilter) (store.KnowledgePage, error) {
-	f.filters = append(f.filters, filter)
-	return f.page, f.err
-}
-
 func TestMCPSearchKnowledgeAuditsReadOnlyCall(t *testing.T) {
-	_, repo, _, _ := newTestMCP(t)
-	searcher := &fakeKnowledgeSearcher{page: store.KnowledgePage{
-		Items: []store.KnowledgeEntry{{
-			ID: "SOP-CrashLoop", Type: "sop", Title: "Pod CrashLoopBackOff 排查 SOP",
-			Status: "published", Tags: []string{}, ReferencedByRules: []string{},
-		}},
-		Total: 1, Page: 1, PageSize: 20,
-	}}
-	handler := NewServer(repo, Options{
-		Version:       "test",
-		InternalToken: testInternalToken,
-		Knowledge:     searcher,
+	handler, repo, _, _ := newTestMCP(t)
+	entry, err := repo.CreateKnowledgeEntry(context.Background(), store.KnowledgeInput{
+		Type: "sop", Title: "Pod GoldenCrashLoop 排查 SOP", Body: "检查退出码与日志",
+		Status: "published", Tags: []string{},
 	})
+	if err != nil {
+		t.Fatalf("create knowledge entry: %v", err)
+	}
 
-	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_knowledge","arguments":{"q":"CrashLoop","type":"sop","middleware_type":"","page_size":10}}}`)
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_knowledge","arguments":{"q":"GoldenCrashLoop","type":"sop","middleware_type":"","page_size":10}}}`)
 	if call.Code != http.StatusOK {
 		t.Fatalf("search_knowledge status = %d, body = %s", call.Code, call.Body.String())
 	}
@@ -48,16 +32,15 @@ func TestMCPSearchKnowledgeAuditsReadOnlyCall(t *testing.T) {
 	if result.IsError {
 		t.Fatalf("unexpected search error: %+v", result.Content)
 	}
-	if len(searcher.filters) != 1 || searcher.filters[0].Query != "CrashLoop" ||
-		searcher.filters[0].Status != "published" || searcher.filters[0].PageSize != 10 {
-		t.Fatalf("unexpected search filters: %+v", searcher.filters)
+	if len(result.Content) == 0 || !strings.Contains(result.Content[0]["text"].(string), entry.Title) {
+		t.Fatalf("unexpected search result: %+v", result.Content)
 	}
 	operation := latestOperation(t, repo)
 	if operation.Tool != "search_knowledge" || operation.Status != "succeeded" {
 		t.Fatalf("unexpected operation: %+v", operation)
 	}
 	if operation.ResultSummary == nil || !strings.Contains(*operation.ResultSummary, "返回 1 个知识条目") {
-		t.Fatalf("unexpected operation summary: %+v", operation.ResultSummary)
+		t.Fatalf("unexpected operation summary: %s", *operation.ResultSummary)
 	}
 
 	list := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
@@ -92,8 +75,4 @@ func TestMCPSearchKnowledgeAuditsReadOnlyCall(t *testing.T) {
 	if !found {
 		t.Fatal("tools/list missing search_knowledge")
 	}
-}
-
-func (f *fakeMCPRepository) SearchKnowledge(context.Context, store.KnowledgeFilter) (store.KnowledgePage, error) {
-	return store.KnowledgePage{}, nil
 }

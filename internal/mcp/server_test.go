@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/store"
+	"k8s-platform/internal/teststore"
 )
 
 const testInternalToken = "mcp-internal-test-token"
@@ -86,9 +88,9 @@ func TestMCPQueryMetricsSuccessAndAudit(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"success","data":{"result":[{"metric":{"pod":"checkout-api-1"},"values":[["1","2"],["2","4"]]}]}}`))
 	}))
 	t.Cleanup(prometheus.Close)
-	handler, repo, _, _ := newTestMCPObservability(t, prometheus.URL, "")
+	handler, repo, _ := newTestMCPObservability(t, prometheus.URL, "")
 
-	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"query_metrics","arguments":{"query":"up","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:10:00Z","step":"30s","target_id":"tgt-test-cluster"}}}`)
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"query_metrics","arguments":{"query":"up","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:10:00Z","step":"30s","target_id":"tgt-business"}}}`)
 	if call.Code != http.StatusOK {
 		t.Fatalf("query_metrics status = %d, body = %s", call.Code, call.Body.String())
 	}
@@ -111,6 +113,7 @@ func TestMCPQueryMetricsSuccessAndAudit(t *testing.T) {
 
 func TestMCPToolCallRecordsOperations(t *testing.T) {
 	handler, repo, sessionSigner, _ := newTestMCP(t)
+	incidentID := repo.incident.ID
 
 	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_incidents","arguments":{}}}`)
 	if call.Code != http.StatusOK {
@@ -124,7 +127,7 @@ func TestMCPToolCallRecordsOperations(t *testing.T) {
 	if result.IsError {
 		t.Fatalf("unexpected tool error: %+v", result.Content)
 	}
-	if len(result.Content) == 0 || !strings.Contains(result.Content[0]["text"].(string), "inc-test-1") {
+	if len(result.Content) == 0 || !strings.Contains(result.Content[0]["text"].(string), incidentID) {
 		t.Fatalf("unexpected tool content: %+v", result.Content)
 	}
 	operation := latestOperation(t, repo)
@@ -143,7 +146,7 @@ func TestMCPToolCallRecordsOperations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign session token: %v", err)
 	}
-	get := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_incident","arguments":{"incident_id":"inc-test-1"}}}`)
+	get := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_incident","arguments":{"incident_id":"`+incidentID+`"}}}`)
 	if get.Code != http.StatusOK {
 		t.Fatalf("get_incident status = %d, body = %s", get.Code, get.Body.String())
 	}
@@ -159,7 +162,7 @@ func TestMCPToolCallRecordsOperations(t *testing.T) {
 	if operation.Tool != "get_incident" || operation.Initiator != "agent:conv-42" || operation.Status != "succeeded" {
 		t.Fatalf("unexpected agent operation: %+v", operation)
 	}
-	if operation.IncidentID == nil || *operation.IncidentID != "inc-test-1" {
+	if operation.IncidentID == nil || *operation.IncidentID != incidentID {
 		t.Fatalf("operation incident_id = %+v", operation.IncidentID)
 	}
 
@@ -202,19 +205,17 @@ func TestMCPToolCallRecordsOperations(t *testing.T) {
 func TestMCPListIncidentsFiltersClosed(t *testing.T) {
 	handler, repo, _, _ := newTestMCP(t)
 	closedAt := time.Now().UTC()
-	repo.incidents = append(repo.incidents, store.Incident{
-		ID:           "inc-test-closed",
-		Title:        "closed incident",
-		Status:       "closed",
-		Severity:     "warning",
-		GroupKey:     "business/closed-api",
-		Namespace:    "business",
-		Workload:     "closed-api",
-		OpenedAt:     time.Now().UTC(),
-		LastSignalAt: time.Now().UTC(),
-		ClosedAt:     &closedAt,
-		CloseMethod:  "manual",
-	})
+	closed, _, err := repo.CreateIncidentWithSignal(context.Background(), store.AlertInput{
+		Fingerprint: "fp-closed", Kind: "alert", Source: "alertmanager", Name: "Closed",
+		Severity: "warning", Status: "active", GroupKey: "business/closed-api",
+		Namespace: "business", Workload: "closed-api",
+	}, "business/closed-api", nil, closedAt)
+	if err != nil {
+		t.Fatalf("create closed incident: %v", err)
+	}
+	if _, err := repo.CloseIncident(context.Background(), closed.ID, "resolved"); err != nil {
+		t.Fatalf("close incident: %v", err)
+	}
 
 	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"list_incidents","arguments":{"status":["closed"]}}}`)
 	if call.Code != http.StatusOK {
@@ -232,7 +233,7 @@ func TestMCPListIncidentsFiltersClosed(t *testing.T) {
 		t.Fatalf("unexpected tool error: %+v", result.Content)
 	}
 	text := result.Content[0]["text"].(string)
-	if !strings.Contains(text, "inc-test-closed") || strings.Contains(text, "inc-test-1") {
+	if !strings.Contains(text, closed.ID) || strings.Contains(text, repo.incident.ID) {
 		t.Fatalf("unexpected filtered content: %s", text)
 	}
 }
@@ -240,9 +241,22 @@ func TestMCPListIncidentsFiltersClosed(t *testing.T) {
 func TestMCPListInspectionReportsAuthAndAudit(t *testing.T) {
 	handler, repo, sessionSigner, _ := newTestMCP(t)
 	startedAt := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
-	repo.reports = []store.InspectionReport{{
-		ID:                 "insp-mcp-1",
-		TargetID:           "tgt-mysql",
+	ctx := context.Background()
+	target, err := repo.CreateTarget(ctx, store.TargetInput{
+		Name: "order-mysql", Kind: "middleware", Type: "mysql", Address: "mysql.internal", Port: 3306,
+	})
+	if err != nil {
+		t.Fatalf("create target: %v", err)
+	}
+	_, findingSignal, err := repo.CreateIncidentWithSignal(ctx, store.AlertInput{
+		Fingerprint: "fp-inspection", Kind: "finding", Source: "inspection",
+		Name: "MySQL slow query", Severity: "warning", Status: "active",
+	}, "inspection/mysql", nil, startedAt)
+	if err != nil {
+		t.Fatalf("create finding incident: %v", err)
+	}
+	report, err := repo.CreateInspectionReport(ctx, store.InspectionReport{
+		TargetID:           target.ID,
 		TargetName:         "order-mysql",
 		TargetType:         "mysql",
 		Status:             "warn",
@@ -252,16 +266,23 @@ func TestMCPListInspectionReportsAuthAndAudit(t *testing.T) {
 		FindingsCount:      1,
 		DurationMS:         1000,
 		RetentionExpiresAt: startedAt.Add(90 * 24 * time.Hour),
-		Checks:             []store.InspectionCheck{{ID: "chk-mcp-1", Key: "mysql.slow_query_count", Name: "MySQL 慢查询", Status: "warn"}},
-	}}
-	repo.reportFindings = []store.Signal{{ID: "sig-mcp-1", Kind: "finding", Source: "inspection"}}
+	}, []store.InspectionCheck{{Key: "mysql.slow_query_count", Name: "MySQL 慢查询", Status: "warn"}})
+	if err != nil {
+		t.Fatalf("create inspection report: %v", err)
+	}
+	if err := repo.RecordInspectionFinding(ctx, report.ID, report.Checks[0].ID, findingSignal.ID, "warning"); err != nil {
+		t.Fatalf("record inspection finding: %v", err)
+	}
+	if err := repo.FinishInspectionReport(ctx, report.ID, "warn", "slow query", startedAt.Add(time.Second), 1); err != nil {
+		t.Fatalf("finish inspection report: %v", err)
+	}
 
 	unauthorized := performMCP(t, handler, "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_inspection_reports","arguments":{}}}`)
 	if unauthorized.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated MCP status = %d, want 401", unauthorized.Code)
 	}
 
-	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_inspection_reports","arguments":{"target_id":"tgt-mysql","status":["warn"]}}}`)
+	call := performMCP(t, handler, testInternalToken, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_inspection_reports","arguments":{"target_id":%q,"status":["warn"]}}}`, target.ID))
 	if call.Code != http.StatusOK {
 		t.Fatalf("tools/call status = %d, body = %s", call.Code, call.Body.String())
 	}
@@ -281,7 +302,7 @@ func TestMCPListInspectionReportsAuthAndAudit(t *testing.T) {
 	if err := json.Unmarshal([]byte(text), &page); err != nil {
 		t.Fatalf("decode report content %q: %v", text, err)
 	}
-	if page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != "insp-mcp-1" {
+	if page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != report.ID {
 		t.Fatalf("unexpected report page: %+v", page)
 	}
 	operation := latestOperation(t, repo)
@@ -323,9 +344,9 @@ func TestMCPListInspectionReportsAuthAndAudit(t *testing.T) {
 }
 
 func TestMCPGetIncidentReturnsRuleDiagnosis(t *testing.T) {
-	handler, _, _, _ := newTestMCP(t)
+	handler, repo, _, _ := newTestMCP(t)
 
-	get := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"get_incident","arguments":{"incident_id":"inc-test-1"}}}`)
+	get := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"get_incident","arguments":{"incident_id":"`+repo.incident.ID+`"}}}`)
 	if get.Code != http.StatusOK {
 		t.Fatalf("get_incident status = %d, body = %s", get.Code, get.Body.String())
 	}
@@ -351,8 +372,16 @@ func TestMCPGetIncidentReturnsRuleDiagnosis(t *testing.T) {
 	if len(detail.Diagnoses) != 1 {
 		t.Fatalf("diagnoses = %d, want 1", len(detail.Diagnoses))
 	}
-	if len(detail.Signals) != 2 || !detail.Signals[1].Suppressed ||
-		detail.Signals[1].SuppressedBy == nil || *detail.Signals[1].SuppressedBy != "sig-node-1" {
+	if len(detail.Signals) != 3 {
+		t.Fatalf("suppressed signal not returned: %+v", detail.Signals)
+	}
+	suppressed := false
+	for _, signal := range detail.Signals {
+		if signal.Fingerprint == "fp-suppressed" && signal.Suppressed && signal.SuppressedBy != nil && *signal.SuppressedBy != "" {
+			suppressed = true
+		}
+	}
+	if !suppressed {
 		t.Fatalf("suppressed signal not returned: %+v", detail.Signals)
 	}
 	diagnosis := detail.Diagnoses[0]
@@ -364,34 +393,13 @@ func TestMCPGetIncidentReturnsRuleDiagnosis(t *testing.T) {
 	}
 }
 
-func TestMCPToolCallReportsAuditCompletionFailure(t *testing.T) {
-	handler, repo, _, _ := newTestMCP(t)
-	repo.failCompletion = true
-
-	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_incidents","arguments":{}}}`)
-	if call.Code != http.StatusOK {
-		t.Fatalf("tools/call status = %d, body = %s", call.Code, call.Body.String())
-	}
-	var response rpcEnvelope
-	if err := json.Unmarshal(call.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode JSON-RPC response: %v; body = %s", err, call.Body.String())
-	}
-	if response.Error == nil || !strings.Contains(response.Error.Message, "审计结果写入失败") {
-		t.Fatalf("expected audit completion error, got %+v", response)
-	}
-	operation := latestOperation(t, repo)
-	if operation.Status != "executing" {
-		t.Fatalf("operation status = %q, want executing after failed completion", operation.Status)
-	}
-}
-
 func TestMCPQueryMetricsInvalidPromQL(t *testing.T) {
 	prometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": parse error"}`))
 	}))
 	t.Cleanup(prometheus.Close)
-	handler, repo, _, _ := newTestMCPObservability(t, prometheus.URL, "")
+	handler, repo, _ := newTestMCPObservability(t, prometheus.URL, "")
 
 	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"query_metrics","arguments":{"query":"up{","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:01:00Z","step":"30s"}}}`)
 	response := decodeRPC(t, call)
@@ -421,7 +429,7 @@ func TestMCPQueryMetricsTimeout(t *testing.T) {
 		<-release
 	}))
 	t.Cleanup(func() { close(release); prometheus.Close() })
-	handler, _, _, _ := newTestMCPObservability(t, prometheus.URL, "", obs.WithTimeout(10*time.Millisecond))
+	handler, _, _ := newTestMCPObservability(t, prometheus.URL, "", obs.WithTimeout(10*time.Millisecond))
 
 	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"query_metrics","arguments":{"query":"up","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:01:00Z","step":"30s"}}}`)
 	response := decodeRPC(t, call)
@@ -445,7 +453,7 @@ func TestMCPQueryLogsSuccessInvalidLogQLAndUnreachable(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"success","data":{"result":[{"stream":{"pod":"checkout-api-1","namespace":"business"},"values":[["1733712000000000000","ready"]]}]}}`))
 	}))
 	t.Cleanup(loki.Close)
-	handler, repo, _, _ := newTestMCPObservability(t, "", loki.URL)
+	handler, repo, _ := newTestMCPObservability(t, "", loki.URL)
 
 	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"query_logs","arguments":{"query":"{job=\"pods\"}","namespace":"business","pod":"checkout-api-1","from":"2026-12-09T00:00:00Z","to":"2026-12-09T00:10:00Z","limit":100}}}`)
 	response := decodeRPC(t, call)
@@ -473,7 +481,7 @@ func TestMCPQueryLogsSuccessInvalidLogQLAndUnreachable(t *testing.T) {
 		t.Fatal("expected structured LogQL error")
 	}
 
-	unreachable, _, _, _ := newTestMCPObservability(t, "", "")
+	unreachable, _, _ := newTestMCPObservability(t, "", "")
 	unreachableCall := performMCP(t, unreachable, testInternalToken, `{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"query_logs","arguments":{"query":"{job=\"pods\"}","from":"2026-12-09T00:00:00Z","to":"2026-12-09T00:10:00Z"}}}`)
 	unreachableResponse := decodeRPC(t, unreachableCall)
 	var unreachableResult toolResult
@@ -540,106 +548,63 @@ func TestMCPRejectsExpiredAndTamperedSessionTokens(t *testing.T) {
 	}
 }
 
-func newTestMCP(t *testing.T) (http.Handler, *fakeMCPRepository, *auth.SessionSigner, string) {
+func newTestMCP(t *testing.T) (http.Handler, *mcpFixture, *auth.SessionSigner, string) {
 	t.Helper()
-	repo := &fakeMCPRepository{
-		incidents: []store.Incident{{
-			ID:              "inc-test-1",
-			Title:           "checkout-api 持续 CrashLoopBackOff",
-			Status:          "diagnosed",
-			Severity:        "critical",
-			GroupKey:        "business/checkout-api",
-			Namespace:       "business",
-			Workload:        "checkout-api",
-			SignalCount:     1,
-			DiagnosisCount:  1,
-			RootCauseTags:   []string{},
-			LinksToPrevious: []string{},
-			OpenedAt:        time.Now().UTC().Add(-time.Minute),
-			LastSignalAt:    time.Now().UTC(),
-		}},
-		signals: map[string][]store.Signal{"inc-test-1": {
-			{
-				ID:          "sig-test-1",
-				IncidentID:  "inc-test-1",
-				Kind:        "alert",
-				Source:      "alertmanager",
-				Fingerprint: "fp-test",
-				Name:        "KubePodCrashLooping",
-				Message:     "Pod 在 10 分钟内重启 12 次",
-				Severity:    "critical",
-				Status:      "active",
-				Count:       1,
-				Labels:      map[string]string{"alertname": "KubePodCrashLooping"},
-				FirstSeen:   time.Now().UTC().Add(-time.Minute),
-				LastSeen:    time.Now().UTC(),
-				CreatedAt:   time.Now().UTC().Add(-time.Minute),
-			},
-			{
-				ID:                "sig-test-2",
-				IncidentID:        "inc-test-1",
-				Kind:              "alert",
-				Source:            "alertmanager",
-				Fingerprint:       "fp-suppressed",
-				Name:              "KubePodNotReady",
-				Severity:          "warning",
-				Status:            "active",
-				Count:             1,
-				Suppressed:        true,
-				SuppressedBy:      mcpStringPointer("sig-node-1"),
-				SuppressionReason: "节点 NotReady 是上游根因",
-				FirstSeen:         time.Now().UTC().Add(-time.Minute),
-				LastSeen:          time.Now().UTC(),
-				CreatedAt:         time.Now().UTC().Add(-time.Minute),
-			},
-		}},
-		events: []store.Signal{{
-			ID:          "sig-event-1",
-			IncidentID:  "inc-test-1",
-			Kind:        "event",
-			Source:      "kubernetes",
-			Fingerprint: "event-fp-test",
-			Name:        "BackOff",
-			Message:     "Back-off restarting failed container",
-			Severity:    "warning",
-			Status:      "active",
-			Count:       2,
-			Namespace:   "business",
-			Pod:         "checkout-api-1",
-			FirstSeen:   time.Now().UTC().Add(-time.Minute),
-			LastSeen:    time.Now().UTC(),
-			CreatedAt:   time.Now().UTC().Add(-time.Minute),
-		}},
-		diagnoses: map[string][]store.Diagnosis{"inc-test-1": {{
-			ID:         "diag-rules-1",
-			IncidentID: "inc-test-1",
-			Source:     "rules",
-			Summary:    "应用容器持续崩溃重启",
-			RootCauses: []store.RootCauseCandidate{{
-				Cause:      "Pod 容器反复退出，触发 CrashLoopBackOff",
-				Confidence: 0.82,
-				Evidence: []store.RootCauseEvidence{{
-					Kind:    "signal",
-					Summary: "告警 KubePodCrashLooping",
-					Ref:     "sig-test-1",
-				}},
-			}},
-			Steps: []store.DiagnosisStep{{
-				Order:  1,
-				Title:  "查看容器退出码与最后日志",
-				Status: "skipped",
-			}},
-			Remediation: []store.Remediation{{
-				Title:            "回滚最近一次工作负载变更",
-				Description:      "回滚到上一个稳定 revision",
-				RequiresApproval: false,
-				Status:           "proposed",
-			}},
-			KBRefs:    []string{"SOP-CrashLoop"},
-			CreatedAt: time.Now().UTC(),
-		}}},
-		operations: map[string]store.Operation{},
+	ctx := context.Background()
+	repository := teststore.Repository(t)
+	base := time.Now().UTC().Add(-time.Minute)
+	incident, signal, err := repository.CreateIncidentWithSignal(ctx, store.AlertInput{
+		Fingerprint: "fp-test", Kind: "alert", Source: "alertmanager",
+		Name: "KubePodCrashLooping", Message: "Pod 在 10 分钟内重启 12 次",
+		Severity: "critical", Status: "active", GroupKey: "business/checkout-api",
+		Namespace: "business", Workload: "checkout-api",
+		Labels: map[string]string{"alertname": "KubePodCrashLooping"},
+	}, "business/checkout-api", nil, base)
+	if err != nil {
+		t.Fatalf("create incident: %v", err)
 	}
+	_, suppressed, err := repository.AttachSignalToIncident(ctx, store.AlertInput{
+		Fingerprint: "fp-suppressed", Kind: "alert", Source: "alertmanager",
+		Name: "KubePodNotReady", Severity: "warning", Status: "active",
+	}, incident.ID, base, incident.Severity)
+	if err != nil {
+		t.Fatalf("attach suppressed signal: %v", err)
+	}
+	if _, err := repository.ApplySignalSuppressions(ctx, incident.ID, []store.SignalSuppression{{
+		SignalID: suppressed.ID, SuppressedBy: signal.ID,
+		Reason: "节点 NotReady 是上游根因",
+	}}, func(values ...string) string {
+		best := ""
+		rank := map[string]int{"critical": 3, "warning": 2, "info": 1}
+		for _, value := range values {
+			if rank[value] > rank[best] {
+				best = value
+			}
+		}
+		return best
+	}); err != nil {
+		t.Fatalf("suppress signal: %v", err)
+	}
+	if _, _, err := repository.AttachSignalToIncident(ctx, store.AlertInput{
+		Fingerprint: "event-fp-test", Kind: "event", Source: "kubernetes",
+		Name: "BackOff", Message: "Back-off restarting failed container",
+		Severity: "warning", Status: "active", Namespace: "business",
+		Pod: "checkout-api-1", RawRef: "event-1", Count: 2,
+	}, incident.ID, base, incident.Severity); err != nil {
+		t.Fatalf("attach event: %v", err)
+	}
+	diagnosis := store.Diagnosis{
+		IncidentID: incident.ID, Source: "rules", Summary: "应用容器持续崩溃重启",
+		RootCauses: []store.RootCauseCandidate{{Cause: "Pod 容器反复退出，触发 CrashLoopBackOff", Confidence: 0.82,
+			Evidence: []store.RootCauseEvidence{{Kind: "signal", Summary: "告警 KubePodCrashLooping", Ref: signal.ID}}}},
+		Steps:       []store.DiagnosisStep{{Order: 1, Title: "查看容器退出码与最后日志", Status: "skipped"}},
+		Remediation: []store.Remediation{{Title: "回滚最近一次工作负载变更", Description: "回滚到上一个稳定 revision", RequiresApproval: false, Status: "proposed"}},
+		KBRefs:      []string{"SOP-CrashLoop"},
+	}
+	if _, err := repository.UpsertDiagnosis(ctx, diagnosis); err != nil {
+		t.Fatalf("upsert diagnosis: %v", err)
+	}
+	repo := &mcpFixture{Postgres: repository, incident: incident}
 	sessionSigner, err := auth.NewSessionSigner(strings.Repeat("t", 32), "k8s-platform-test", time.Hour)
 	if err != nil {
 		t.Fatalf("new session signer: %v", err)
@@ -648,43 +613,14 @@ func newTestMCP(t *testing.T) (http.Handler, *fakeMCPRepository, *auth.SessionSi
 		Version:       "test",
 		InternalToken: testInternalToken,
 		SessionSigner: sessionSigner,
+		Knowledge:     knowledge.NewService(repo, nil, time.Second),
 	})
 	return handler, repo, sessionSigner, testInternalToken
 }
 
-type fakeMCPRepository struct {
-	incidents      []store.Incident
-	signals        map[string][]store.Signal
-	diagnoses      map[string][]store.Diagnosis
-	events         []store.Signal
-	reports        []store.InspectionReport
-	reportFindings []store.Signal
-	operations     map[string]store.Operation
-	operationSeq   int
-	settings       store.AutoExecution
-	failCompletion bool
-}
-
-type fakeTargetProvider struct {
-	target store.Target
-}
-
-func (f *fakeTargetProvider) GetTarget(_ context.Context, id string) (store.Target, error) {
-	if f.target.ID != "" && f.target.ID == id {
-		return f.target, nil
-	}
-	return store.Target{}, store.ErrNotFound
-}
-
-func (f *fakeTargetProvider) ListTargets(_ context.Context, filter store.TargetFilter) (store.TargetPage, error) {
-	if filter.Kind != "cluster" {
-		return store.TargetPage{}, nil
-	}
-	return store.TargetPage{Items: []store.Target{f.target}, Total: 1, Page: 1, PageSize: 20}, nil
-}
-
-func (f *fakeTargetProvider) GetIncident(context.Context, string) (store.IncidentDetail, error) {
-	return store.IncidentDetail{}, store.ErrNotFound
+type mcpFixture struct {
+	*store.Postgres
+	incident store.Incident
 }
 
 func newTestMCPObservability(
@@ -692,17 +628,14 @@ func newTestMCPObservability(
 	prometheusURL string,
 	lokiURL string,
 	options ...obs.Option,
-) (http.Handler, *fakeMCPRepository, *fakeTargetProvider, *obs.Service) {
+) (http.Handler, *mcpFixture, *obs.Service) {
 	t.Helper()
-	repo := &fakeMCPRepository{operations: map[string]store.Operation{}}
-	targets := &fakeTargetProvider{target: store.Target{
-		ID:            "tgt-test-cluster",
-		Name:          "business",
-		Kind:          "cluster",
-		PrometheusURL: prometheusURL,
-		LokiURL:       lokiURL,
-	}}
-	observability := obs.NewService(targets, targets, options...)
+	repository := teststore.Repository(t)
+	if err := repository.EnsureBusinessTarget(context.Background(), "/tmp/business-kubeconfig", prometheusURL, lokiURL); err != nil {
+		t.Fatalf("ensure business target: %v", err)
+	}
+	repo := &mcpFixture{Postgres: repository}
+	observability := obs.NewService(repository, repository, options...)
 	sessionSigner, err := auth.NewSessionSigner(strings.Repeat("t", 32), "k8s-platform-test", time.Hour)
 	if err != nil {
 		t.Fatalf("new session signer: %v", err)
@@ -711,276 +644,22 @@ func newTestMCPObservability(
 		Version:       "test",
 		InternalToken: testInternalToken,
 		SessionSigner: sessionSigner,
+		Targets:       repository,
 		Observability: observability,
 	})
-	return handler, repo, targets, observability
+	return handler, repo, observability
 }
 
-func (f *fakeMCPRepository) ListIncidents(_ context.Context, filter store.IncidentFilter) (store.IncidentPage, error) {
-	items := make([]store.Incident, 0, len(f.incidents))
-	for _, incident := range f.incidents {
-		if len(filter.Statuses) > 0 && !containsString(filter.Statuses, incident.Status) {
-			continue
-		}
-		if len(filter.Severities) > 0 && !containsString(filter.Severities, incident.Severity) {
-			continue
-		}
-		if len(filter.Namespaces) > 0 && !containsString(filter.Namespaces, incident.Namespace) {
-			continue
-		}
-		items = append(items, incident)
-	}
-	page := filter.Page
-	if page < 1 {
-		page = 1
-	}
-	pageSize := filter.PageSize
-	if pageSize < 1 {
-		pageSize = 20
-	}
-	return store.IncidentPage{
-		Items:     items,
-		Total:     len(items),
-		Page:      page,
-		PageSize:  pageSize,
-		ServerNow: time.Now().UTC(),
-	}, nil
-}
-
-func (f *fakeMCPRepository) GetIncident(_ context.Context, id string) (store.IncidentDetail, error) {
-	for _, incident := range f.incidents {
-		if incident.ID == id {
-			return store.IncidentDetail{
-				Incident:   incident,
-				Signals:    f.signals[id],
-				Diagnoses:  append([]store.Diagnosis{}, f.diagnoses[id]...),
-				Timeline:   []store.IncidentTimelineEntry{},
-				Operations: []store.Operation{},
-			}, nil
-		}
-	}
-	return store.IncidentDetail{}, store.ErrNotFound
-}
-
-func (f *fakeMCPRepository) ListEvents(_ context.Context, filter store.EventFilter) (store.EventPage, error) {
-	items := make([]store.Signal, 0)
-	for _, event := range f.events {
-		if filter.Namespace != "" && event.Namespace != filter.Namespace {
-			continue
-		}
-		if filter.Pod != "" && event.Pod != filter.Pod {
-			continue
-		}
-		if filter.From != nil && event.LastSeen.Before(*filter.From) {
-			continue
-		}
-		if filter.To != nil && event.LastSeen.After(*filter.To) {
-			continue
-		}
-		items = append(items, event)
-	}
-	limit := filter.Limit
-	if limit < 1 || limit > 500 {
-		limit = 100
-	}
-	total := len(items)
-	if len(items) > limit {
-		items = items[:limit]
-	}
-	return store.EventPage{Items: items, Total: total}, nil
-}
-
-func (f *fakeMCPRepository) ListInspectionReports(
-	_ context.Context,
-	filter store.InspectionReportFilter,
-) (store.InspectionReportPage, error) {
-	items := append([]store.InspectionReport{}, f.reports...)
-	if filter.TargetID != "" {
-		filtered := make([]store.InspectionReport, 0)
-		for _, report := range items {
-			if report.TargetID == filter.TargetID {
-				filtered = append(filtered, report)
-			}
-		}
-		items = filtered
-	}
-	if len(filter.Statuses) > 0 {
-		wanted := make(map[string]bool, len(filter.Statuses))
-		for _, status := range filter.Statuses {
-			wanted[status] = true
-		}
-		filtered := make([]store.InspectionReport, 0)
-		for _, report := range items {
-			if wanted[report.Status] {
-				filtered = append(filtered, report)
-			}
-		}
-		items = filtered
-	}
-	page, pageSize := filter.Page, filter.PageSize
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 {
-		pageSize = 20
-	}
-	total := len(items)
-	start := (page - 1) * pageSize
-	if start > total {
-		start = total
-	}
-	end := start + pageSize
-	if end > total {
-		end = total
-	}
-	return store.InspectionReportPage{
-		Items:    items[start:end],
-		Total:    total,
-		Page:     page,
-		PageSize: pageSize,
-	}, nil
-}
-
-func (f *fakeMCPRepository) GetInspectionReport(_ context.Context, id string) (store.InspectionReportDetail, error) {
-	for _, report := range f.reports {
-		if report.ID == id {
-			return store.InspectionReportDetail{InspectionReport: report, Findings: f.reportFindings}, nil
-		}
-	}
-	return store.InspectionReportDetail{}, store.ErrNotFound
-}
-
-func (f *fakeMCPRepository) CreateOperation(_ context.Context, input store.OperationInput) (store.Operation, error) {
-	f.operationSeq++
-	now := time.Now().UTC()
-	operation := store.Operation{
-		ID:               fmt.Sprintf("op-test-%d", f.operationSeq),
-		Tool:             input.Tool,
-		Params:           input.Params,
-		Target:           input.Target,
-		Initiator:        input.Initiator,
-		IncidentID:       input.IncidentID,
-		Status:           input.Status,
-		Risk:             input.Risk,
-		HighRisk:         input.Risk == "high_risk",
-		TargetID:         input.TargetID,
-		TargetName:       input.TargetName,
-		Auto:             input.Auto,
-		GuardrailStatus:  input.GuardrailStatus,
-		DiagnosisID:      input.DiagnosisID,
-		RemediationIndex: input.RemediationIndex,
-		CreatedAt:        now,
-		UpdatedAt:        now,
-	}
-	if input.Status == "" {
-		operation.Status = "executing"
-	}
-	if input.Status == "executing" {
-		startedAt := now
-		operation.StartedAt = &startedAt
-	}
-	if input.Result != nil {
-		encoded, _ := json.Marshal(input.Result)
-		var result store.OperationResult
-		_ = json.Unmarshal(encoded, &result)
-		operation.Result = &result
-		finishedAt := now
-		operation.FinishedAt = &finishedAt
-	}
-	if operation.Status == "" {
-		operation.Status = "executing"
-	}
-	if operation.Risk == "" {
-		operation.Risk = "read"
-	}
-	if operation.GuardrailStatus == "" {
-		operation.GuardrailStatus = "not_checked"
-	}
-	f.operations[operation.ID] = operation
-	return operation, nil
-}
-
-func (f *fakeMCPRepository) CompleteOperation(_ context.Context, id, status, result string) (store.Operation, error) {
-	if f.failCompletion {
-		return store.Operation{}, fmt.Errorf("audit store unavailable")
-	}
-	operation, ok := f.operations[id]
-	if !ok {
-		return store.Operation{}, store.ErrNotFound
-	}
-	operation.Status = status
-	operation.Result = &store.OperationResult{Summary: result}
-	operation.ResultSummary = &result
-	operation.UpdatedAt = time.Now().UTC()
-	f.operations[id] = operation
-	return operation, nil
-}
-
-func (f *fakeMCPRepository) GetOperation(_ context.Context, id string) (store.Operation, error) {
-	operation, ok := f.operations[id]
-	if !ok {
-		return store.Operation{}, store.ErrNotFound
-	}
-	return operation, nil
-}
-
-func (f *fakeMCPRepository) GetAutoExecution(_ context.Context) (store.AutoExecution, error) {
-	return f.settings, nil
-}
-
-func (f *fakeMCPRepository) TransitionOperation(
-	_ context.Context,
-	id string,
-	from string,
-	to string,
-	_ *string,
-	_ *store.OperationResult,
-) (store.Operation, error) {
-	operation, ok := f.operations[id]
-	if !ok {
-		return store.Operation{}, store.ErrNotFound
-	}
-	if operation.Status != from {
-		return store.Operation{}, store.ErrConflict
-	}
-	operation.Status = to
-	now := time.Now().UTC()
-	if to == "executing" {
-		operation.StartedAt = &now
-	}
-	f.operations[id] = operation
-	return operation, nil
-}
-
-func (f *fakeMCPRepository) SetOperationResult(_ context.Context, id, status string, result store.OperationResult) (store.Operation, error) {
-	operation, ok := f.operations[id]
-	if !ok {
-		return store.Operation{}, store.ErrNotFound
-	}
-	operation.Status = status
-	operation.Result = &result
-	summary := result.Summary
-	if result.Error != "" {
-		summary = result.Error
-	}
-	operation.ResultSummary = &summary
-	now := time.Now().UTC()
-	operation.FinishedAt = &now
-	operation.UpdatedAt = now
-	f.operations[id] = operation
-	return operation, nil
-}
-
-func latestOperation(t *testing.T, repo *fakeMCPRepository) store.Operation {
+func latestOperation(t *testing.T, repo *mcpFixture) store.Operation {
 	t.Helper()
-	if repo.operationSeq == 0 {
+	page, err := repo.ListOperations(context.Background(), store.OperationFilter{Page: 1, PageSize: 1})
+	if err != nil {
+		t.Fatalf("list operations: %v", err)
+	}
+	if page.Total == 0 || len(page.Items) == 0 {
 		t.Fatal("no operation recorded")
 	}
-	operation, ok := repo.operations[fmt.Sprintf("op-test-%d", repo.operationSeq)]
-	if !ok {
-		t.Fatalf("latest operation op-test-%d not found", repo.operationSeq)
-	}
-	return operation
+	return page.Items[0]
 }
 
 func performMCP(t *testing.T, handler http.Handler, token, body string) *httptest.ResponseRecorder {

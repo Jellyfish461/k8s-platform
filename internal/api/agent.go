@@ -866,11 +866,10 @@ func (s *server) publishOperationUpdate(ctx context.Context, operationID string)
 	if err != nil || operation.Status == "pending_approval" || operation.Status == "approved" {
 		return
 	}
-	finder, canFind := s.repo.(operationToolCardFinder)
-	if !canFind {
+	if s.opts.OperationToolCards == nil {
 		return
 	}
-	messages, err := finder.ListOperationToolCards(ctx, operation.ID)
+	messages, err := s.opts.OperationToolCards(ctx, operation.ID)
 	if err != nil {
 		return
 	}

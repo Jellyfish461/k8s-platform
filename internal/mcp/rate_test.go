@@ -10,6 +10,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/store"
 )
 
 func TestMCPPerClientRateLimit(t *testing.T) {
@@ -67,8 +68,12 @@ func TestMCPPerClientRateLimit(t *testing.T) {
 	if response.Code != http.StatusOK || strings.Contains(response.Body.String(), "rate_limited") {
 		t.Fatalf("client b response = %d %s", response.Code, response.Body.String())
 	}
-	if repo.operationSeq != 3 {
-		t.Fatalf("audited calls = %d, want 3", repo.operationSeq)
+	page, err := repo.ListOperations(context.Background(), store.OperationFilter{Page: 1, PageSize: 10})
+	if err != nil {
+		t.Fatalf("list operations: %v", err)
+	}
+	if page.Total != 3 {
+		t.Fatalf("audited calls = %d, want 3", page.Total)
 	}
 }
 

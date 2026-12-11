@@ -286,6 +286,8 @@ func run() error {
 		Knowledge:               knowledgeService,
 		InspectionRun:           inspectionScheduler,
 		Executor:                operationexecutor.NewClient(mcpURL, internalToken),
+		OperationEvents:         repository.OperationEvents,
+		OperationToolCards:      repository.ListOperationToolCards,
 		AllowRegistration:       allowRegistration,
 		RegistrationDefaultRole: registrationRole,
 	})

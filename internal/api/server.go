@@ -45,6 +45,8 @@ type Options struct {
 	Knowledge               *knowledge.Service
 	InspectionRun           inspection.Runner
 	Executor                OperationExecutor
+	OperationEvents         func() <-chan string
+	OperationToolCards      func(ctx context.Context, operationID string) ([]store.Message, error)
 	AllowRegistration       bool
 	RegistrationDefaultRole auth.Role
 }
@@ -61,14 +63,6 @@ type server struct {
 	runSubscribers  map[string]map[chan store.StoredRunEvent]struct{}
 	loginLimiter    *attemptLimiter
 	registerLimiter *attemptLimiter
-}
-
-type operationEventSource interface {
-	OperationEvents() <-chan string
-}
-
-type operationToolCardFinder interface {
-	ListOperationToolCards(ctx context.Context, operationID string) ([]store.Message, error)
 }
 
 func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.Engine {
@@ -89,8 +83,8 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 		loginLimiter:    newAttemptLimiter(loginFailureLimit, loginFailureWindow),
 		registerLimiter: newAttemptLimiter(registerAttemptLimit, registerAttemptWindow),
 	}
-	if source, canListen := repo.(operationEventSource); canListen {
-		go s.followOperationUpdates(source.OperationEvents())
+	if opts.OperationEvents != nil {
+		go s.followOperationUpdates(opts.OperationEvents())
 	}
 
 	router := gin.New()

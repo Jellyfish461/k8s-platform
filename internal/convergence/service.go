@@ -12,7 +12,7 @@ import (
 )
 
 type Service struct {
-	repo        store.Repository
+	repo        Repository
 	windows     WindowStore
 	cfg         Config
 	now         func() time.Time
@@ -34,6 +34,22 @@ type Suppressor interface {
 
 type PodResolver interface {
 	ResolvePod(ctx context.Context, targetID, namespace, pod string) (node, workload string, err error)
+}
+
+type Repository interface {
+	IngestAlert(ctx context.Context, alert store.AlertInput) (store.AlertIngest, error)
+	FindRecentSignal(ctx context.Context, fingerprint string, since time.Time) (store.Signal, error)
+	FindActiveSignal(ctx context.Context, fingerprint string) (store.Signal, error)
+	GetIncident(ctx context.Context, id string) (store.IncidentDetail, error)
+	RecordEventOccurrence(ctx context.Context, signalID, rawRef string, rawCount int, lastSeen time.Time, message, signalSeverity, incidentSeverity string) (store.Signal, store.Incident, error)
+	SealIdleIncidents(ctx context.Context, idleBefore time.Time, sealWindow time.Duration) (int, error)
+	CloseResolvedAlertIncidents(ctx context.Context, resolvedBefore time.Time) ([]string, error)
+	GetSignal(ctx context.Context, id string) (store.Signal, error)
+	RecordSignalHit(ctx context.Context, signalID string, lastSeen, windowStart time.Time, signalSeverity, incidentSeverity string) (store.Signal, store.Incident, error)
+	FindGroupIncident(ctx context.Context, alert store.AlertInput, groupKey string, since time.Time) (store.Incident, error)
+	AttachSignalToIncident(ctx context.Context, alert store.AlertInput, incidentID string, observedAt time.Time, incidentSeverity string) (store.Incident, store.Signal, error)
+	FindPreviousIncident(ctx context.Context, alert store.AlertInput, groupKey string) (store.Incident, error)
+	CreateIncidentWithSignal(ctx context.Context, alert store.AlertInput, groupKey string, linkedIncidentIDs []string, observedAt time.Time) (store.Incident, store.Signal, error)
 }
 
 func WithClock(now func() time.Time) Option {
@@ -70,7 +86,7 @@ func WithPodResolver(resolver PodResolver) Option {
 	}
 }
 
-func NewService(repo store.Repository, windows WindowStore, cfg Config, options ...Option) *Service {
+func NewService(repo Repository, windows WindowStore, cfg Config, options ...Option) *Service {
 	service := &Service{
 		repo:    repo,
 		windows: windows,

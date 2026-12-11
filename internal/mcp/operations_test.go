@@ -13,6 +13,7 @@ import (
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/operations"
 	"k8s-platform/internal/store"
+	"k8s-platform/internal/teststore"
 )
 
 type fakeExecutor struct {
@@ -26,12 +27,13 @@ func (f *fakeExecutor) Execute(_ context.Context, request kube.ExecutionRequest)
 	return f.result, f.err
 }
 
-func newWriteMCP(t *testing.T) (http.Handler, *fakeMCPRepository, *fakeTargetProvider, *fakeExecutor, *auth.SessionSigner) {
+func newWriteMCP(t *testing.T) (http.Handler, *mcpFixture, *fakeExecutor, *auth.SessionSigner) {
 	t.Helper()
-	repo := &fakeMCPRepository{operations: map[string]store.Operation{}}
-	targets := &fakeTargetProvider{target: store.Target{
-		ID: "tgt-cluster", Name: "business", Kind: "cluster", KubeconfigPath: "/tmp/business-kubeconfig",
-	}}
+	repository := teststore.Repository(t)
+	if err := repository.EnsureBusinessTarget(context.Background(), "/tmp/business-kubeconfig", "", ""); err != nil {
+		t.Fatalf("ensure business target: %v", err)
+	}
+	repo := &mcpFixture{Postgres: repository}
 	executor := &fakeExecutor{result: kube.ExecutionResult{Summary: "executed"}}
 	sessionSigner, err := auth.NewSessionSigner(strings.Repeat("t", 32), "k8s-platform-test", time.Hour)
 	if err != nil {
@@ -39,9 +41,9 @@ func newWriteMCP(t *testing.T) (http.Handler, *fakeMCPRepository, *fakeTargetPro
 	}
 	handler := NewServer(repo, Options{
 		Version: "test", InternalToken: testInternalToken, SessionSigner: sessionSigner,
-		Targets: targets, Executor: executor,
+		Targets: repository, Executor: executor,
 	})
-	return handler, repo, targets, executor, sessionSigner
+	return handler, repo, executor, sessionSigner
 }
 
 func operationFromMCP(t *testing.T, response *httptest.ResponseRecorder) map[string]any {
@@ -66,7 +68,7 @@ func operationFromMCP(t *testing.T, response *httptest.ResponseRecorder) map[str
 }
 
 func TestMCPWriteToolsAreListedWithDestructiveHint(t *testing.T) {
-	handler, _, _, _, _ := newWriteMCP(t)
+	handler, _, _, _ := newWriteMCP(t)
 	response := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 	var envelope struct {
 		Result struct {
@@ -96,8 +98,8 @@ func TestMCPWriteToolsAreListedWithDestructiveHint(t *testing.T) {
 }
 
 func TestMCPWriteCreatesPendingOperation(t *testing.T) {
-	handler, repo, _, executor, _ := newWriteMCP(t)
-	body := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"scale_workload","arguments":{"target_id":"tgt-cluster","incident_id":"inc-1","namespace":"business","workload":"api","replicas":2}}}`
+	handler, repo, executor, _ := newWriteMCP(t)
+	body := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"scale_workload","arguments":{"target_id":"tgt-business","incident_id":"inc-1","namespace":"business","workload":"api","replicas":2}}}`
 	response := performMCP(t, handler, testInternalToken, body)
 	value := operationFromMCP(t, response)
 	if value["status"] != operations.StatusPendingApproval || value["operation_id"] == "" {
@@ -107,7 +109,7 @@ func TestMCPWriteCreatesPendingOperation(t *testing.T) {
 	if operation.Tool != "scale_workload" || operation.Status != operations.StatusPendingApproval ||
 		!operation.HighRisk || operation.Risk != operations.RiskHigh ||
 		operation.GuardrailStatus != operations.GuardrailPassed ||
-		operation.TargetID != "tgt-cluster" || operation.IncidentID == nil || *operation.IncidentID != "inc-1" {
+		operation.TargetID != "tgt-business" || operation.IncidentID == nil || *operation.IncidentID != "inc-1" {
 		t.Fatalf("pending operation mismatch: %+v", operation)
 	}
 	if len(executor.requests) != 0 {
@@ -116,8 +118,8 @@ func TestMCPWriteCreatesPendingOperation(t *testing.T) {
 }
 
 func TestMCPWhitelistAutoExecutesMatchingWrite(t *testing.T) {
-	handler, repo, _, executor, _ := newWriteMCP(t)
-	repo.settings = store.AutoExecution{
+	handler, repo, executor, _ := newWriteMCP(t)
+	settings := store.AutoExecution{
 		Enabled: true,
 		Whitelist: []store.WhitelistRule{{
 			ID:           "wl-restart-api",
@@ -126,7 +128,10 @@ func TestMCPWhitelistAutoExecutesMatchingWrite(t *testing.T) {
 			Enabled:      true,
 		}},
 	}
-	body := `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"restart_workload","arguments":{"target_id":"tgt-cluster","namespace":"business","workload":"api"}}}`
+	if _, err := repo.SaveAutoExecution(context.Background(), settings); err != nil {
+		t.Fatalf("save auto execution: %v", err)
+	}
+	body := `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"restart_workload","arguments":{"target_id":"tgt-business","namespace":"business","workload":"api"}}}`
 	response := performMCP(t, handler, testInternalToken, body)
 	value := operationFromMCP(t, response)
 	if value["status"] != operations.StatusSucceeded || value["requires_approval"] != false {
@@ -142,8 +147,8 @@ func TestMCPWhitelistAutoExecutesMatchingWrite(t *testing.T) {
 }
 
 func TestMCPWhitelistMismatchStillRequiresApproval(t *testing.T) {
-	handler, repo, _, executor, _ := newWriteMCP(t)
-	repo.settings = store.AutoExecution{
+	handler, repo, executor, _ := newWriteMCP(t)
+	settings := store.AutoExecution{
 		Enabled: true,
 		Whitelist: []store.WhitelistRule{{
 			ID:           "wl-restart-api",
@@ -152,7 +157,10 @@ func TestMCPWhitelistMismatchStillRequiresApproval(t *testing.T) {
 			Enabled:      true,
 		}},
 	}
-	body := `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"restart_workload","arguments":{"target_id":"tgt-cluster","namespace":"business","workload":"web"}}}`
+	if _, err := repo.SaveAutoExecution(context.Background(), settings); err != nil {
+		t.Fatalf("save auto execution: %v", err)
+	}
+	body := `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"restart_workload","arguments":{"target_id":"tgt-business","namespace":"business","workload":"web"}}}`
 	response := performMCP(t, handler, testInternalToken, body)
 	value := operationFromMCP(t, response)
 	if value["status"] != operations.StatusPendingApproval || value["requires_approval"] != true {
@@ -180,7 +188,7 @@ func TestMCPProtectedAndInvalidWritesDoNotCreateOperations(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler, repo, _, _, _ := newWriteMCP(t)
+			handler, repo, _, _ := newWriteMCP(t)
 			body := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"` + tt.tool + `","arguments":` + tt.payload + `}}`
 			response := performMCP(t, handler, testInternalToken, body)
 			var envelope rpcEnvelope
@@ -194,20 +202,24 @@ func TestMCPProtectedAndInvalidWritesDoNotCreateOperations(t *testing.T) {
 			if !result.IsError || !strings.Contains(result.Content[0]["text"].(string), tt.want) {
 				t.Fatalf("unexpected result: %+v", result)
 			}
-			if repo.operationSeq != 0 {
-				t.Fatalf("operation created for rejected call: %+v", repo.operations)
+			page, err := repo.ListOperations(context.Background(), store.OperationFilter{Page: 1, PageSize: 1})
+			if err != nil {
+				t.Fatalf("list operations: %v", err)
+			}
+			if page.Total != 0 {
+				t.Fatalf("operation created for rejected call: %+v", page)
 			}
 		})
 	}
 }
 
 func TestMCPDiagnoseWritePersistsFailedWithoutExecution(t *testing.T) {
-	handler, repo, _, executor, signer := newWriteMCP(t)
+	handler, repo, executor, signer := newWriteMCP(t)
 	token, _, err := signer.Sign(auth.SessionIdentity{ConversationID: "conv-dx", UserID: "user-1", Mode: auth.SessionModeDiagnose})
 	if err != nil {
 		t.Fatalf("sign token: %v", err)
 	}
-	body := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"delete_pod","arguments":{"target_id":"tgt-cluster","namespace":"business","pod":"api-x"}}}`
+	body := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"delete_pod","arguments":{"target_id":"tgt-business","namespace":"business","pod":"api-x"}}}`
 	response := performMCP(t, handler, token, body)
 	value := operationFromMCP(t, response)
 	if value["status"] != operations.StatusFailed {
@@ -226,11 +238,17 @@ func TestMCPDiagnoseWritePersistsFailedWithoutExecution(t *testing.T) {
 }
 
 func TestMCPInternalExecutorRunsApprovedOperation(t *testing.T) {
-	handler, repo, _, executor, _ := newWriteMCP(t)
-	seeded := store.Operation{ID: "op-approved", Tool: "restart_workload", Params: json.RawMessage(`{"namespace":"business","workload":"api"}`), Status: operations.StatusApproved, TargetID: "tgt-cluster"}
-	repo.operations[seeded.ID] = seeded
+	handler, repo, executor, _ := newWriteMCP(t)
+	seeded, err := repo.CreateOperation(context.Background(), store.OperationInput{
+		Tool: "restart_workload", Params: json.RawMessage(`{"namespace":"business","workload":"api"}`),
+		Initiator: "user:test", Status: operations.StatusApproved, Risk: operations.RiskHigh,
+		GuardrailStatus: operations.GuardrailPassed, TargetID: "tgt-business", TargetName: "business",
+	})
+	if err != nil {
+		t.Fatalf("seed approved operation: %v", err)
+	}
 	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/internal/operations/op-approved/execute", nil)
+	request := httptest.NewRequest(http.MethodPost, "/internal/operations/"+seeded.ID+"/execute", nil)
 	request.Header.Set("Authorization", "Bearer "+testInternalToken)
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
@@ -239,18 +257,27 @@ func TestMCPInternalExecutorRunsApprovedOperation(t *testing.T) {
 	if len(executor.requests) != 1 || executor.requests[0].Kubeconfig != "/tmp/business-kubeconfig" {
 		t.Fatalf("executor requests = %+v", executor.requests)
 	}
-	operation := repo.operations[seeded.ID]
+	operation, err := repo.GetOperation(context.Background(), seeded.ID)
+	if err != nil {
+		t.Fatalf("get operation: %v", err)
+	}
 	if operation.Status != operations.StatusSucceeded || operation.Result == nil || operation.Result.Summary != "executed" {
 		t.Fatalf("completed operation mismatch: %+v", operation)
 	}
 }
 
 func TestMCPInternalExecutorRechecksGuardrailBeforeExecution(t *testing.T) {
-	handler, repo, _, executor, _ := newWriteMCP(t)
-	seeded := store.Operation{ID: "op-mutated", Tool: "delete_pod", Params: json.RawMessage(`{"namespace":"kube-system","pod":"dns"}`), Status: operations.StatusApproved, TargetID: "tgt-cluster"}
-	repo.operations[seeded.ID] = seeded
+	handler, repo, executor, _ := newWriteMCP(t)
+	seeded, err := repo.CreateOperation(context.Background(), store.OperationInput{
+		Tool: "delete_pod", Params: json.RawMessage(`{"namespace":"kube-system","pod":"dns"}`),
+		Initiator: "user:test", Status: operations.StatusApproved, Risk: operations.RiskHigh,
+		GuardrailStatus: operations.GuardrailPassed, TargetID: "tgt-business", TargetName: "business",
+	})
+	if err != nil {
+		t.Fatalf("seed approved operation: %v", err)
+	}
 	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/internal/operations/op-mutated/execute", nil)
+	request := httptest.NewRequest(http.MethodPost, "/internal/operations/"+seeded.ID+"/execute", nil)
 	request.Header.Set("Authorization", "Bearer "+testInternalToken)
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
@@ -259,18 +286,27 @@ func TestMCPInternalExecutorRechecksGuardrailBeforeExecution(t *testing.T) {
 	if len(executor.requests) != 0 {
 		t.Fatal("protected namespace reached cluster executor")
 	}
-	operation := repo.operations[seeded.ID]
+	operation, err := repo.GetOperation(context.Background(), seeded.ID)
+	if err != nil {
+		t.Fatalf("get operation: %v", err)
+	}
 	if operation.Status != operations.StatusFailed || operation.Result == nil || operation.Result.Error == "" {
 		t.Fatalf("guardrail failure mismatch: %+v", operation)
 	}
 }
 
 func TestMCPInternalExecutorRejectsRace(t *testing.T) {
-	handler, repo, _, _, _ := newWriteMCP(t)
-	seeded := store.Operation{ID: "op-race", Tool: "restart_workload", Params: json.RawMessage(`{"namespace":"business","workload":"api"}`), Status: operations.StatusExecuting, TargetID: "tgt-cluster"}
-	repo.operations[seeded.ID] = seeded
+	handler, repo, _, _ := newWriteMCP(t)
+	seeded, err := repo.CreateOperation(context.Background(), store.OperationInput{
+		Tool: "restart_workload", Params: json.RawMessage(`{"namespace":"business","workload":"api"}`),
+		Initiator: "user:test", Status: operations.StatusExecuting, Risk: operations.RiskHigh,
+		GuardrailStatus: operations.GuardrailPassed, TargetID: "tgt-business", TargetName: "business",
+	})
+	if err != nil {
+		t.Fatalf("seed executing operation: %v", err)
+	}
 	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/internal/operations/op-race/execute", nil)
+	request := httptest.NewRequest(http.MethodPost, "/internal/operations/"+seeded.ID+"/execute", nil)
 	request.Header.Set("Authorization", "Bearer "+testInternalToken)
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusConflict {

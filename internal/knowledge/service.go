@@ -24,13 +24,24 @@ type Embedder interface {
 	Embed(ctx context.Context, text string) ([]float32, error)
 }
 
+type Store interface {
+	ListKnowledgeEntries(ctx context.Context, filter store.KnowledgeFilter) (store.KnowledgePage, error)
+	GetKnowledgeEntry(ctx context.Context, id string) (store.KnowledgeEntry, error)
+	CreateKnowledgeEntry(ctx context.Context, input store.KnowledgeInput) (store.KnowledgeEntry, error)
+	UpdateKnowledgeEntry(ctx context.Context, id string, input store.KnowledgeInput) (store.KnowledgeEntry, error)
+	DeleteKnowledgeEntry(ctx context.Context, id string) error
+	SearchKnowledge(ctx context.Context, filter store.KnowledgeFilter) (store.KnowledgePage, error)
+	ListKnowledgeEntriesByIDs(ctx context.Context, ids []string) ([]store.KnowledgeEntry, error)
+	SetKnowledgeEmbedding(ctx context.Context, id string, expectedUpdatedAt time.Time, embedding []float32, errorMessage string) (store.KnowledgeEntry, error)
+}
+
 type Service struct {
-	repo           store.Repository
+	repo           Store
 	embedder       Embedder
 	embeddingAwait time.Duration
 }
 
-func NewService(repo store.Repository, embedder Embedder, embeddingAwait time.Duration) *Service {
+func NewService(repo Store, embedder Embedder, embeddingAwait time.Duration) *Service {
 	if embeddingAwait <= 0 {
 		embeddingAwait = 5 * time.Second
 	}

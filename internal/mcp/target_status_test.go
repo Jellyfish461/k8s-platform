@@ -3,39 +3,70 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/middleware"
 	"k8s-platform/internal/store"
+	"k8s-platform/internal/targets"
+	"k8s-platform/internal/teststore"
 )
 
-type fakeTargetStatusProvider struct {
-	statuses map[string]store.TargetStatus
+type fixedCredentials struct {
+	value string
 }
 
-func (p fakeTargetStatusProvider) Status(_ context.Context, id string) (store.TargetStatus, error) {
-	status, ok := p.statuses[id]
-	if !ok {
-		return store.TargetStatus{}, store.ErrNotFound
-	}
-	return status, nil
+func (p fixedCredentials) Credentials(context.Context, store.Target) (middleware.Credentials, error) {
+	return middleware.Credentials{"value": p.value}, nil
+}
+
+type fixedCollector struct {
+	name string
+}
+
+func (c fixedCollector) Name() string { return c.name }
+
+func (c fixedCollector) Collect(_ context.Context, target store.Target, _ middleware.Credentials) ([]store.TargetCheck, map[string]any, error) {
+	return []store.TargetCheck{{Key: target.Type, Label: target.Type, Status: "ok"}},
+		map[string]any{"collector": target.Type}, nil
 }
 
 func TestMCPGetTargetStatusAllMiddlewareTypes(t *testing.T) {
-	repo := &fakeMCPRepository{operations: map[string]store.Operation{}}
-	statuses := make(map[string]store.TargetStatus)
-	for _, middlewareType := range []string{"redis", "kafka", "mysql", "nginx"} {
-		id := "tgt-" + middlewareType
-		statuses[id] = store.TargetStatus{
-			TargetID: id,
-			Status:   "connected",
-			Checks:   []store.TargetCheck{{Key: middlewareType, Label: middlewareType, Status: "ok"}},
-			Details:  map[string]any{"collector": middlewareType},
-		}
+	repository := teststore.Repository(t)
+	collectors := []middleware.Collector{
+		fixedCollector{name: "redis"}, fixedCollector{name: "kafka"},
+		fixedCollector{name: "mysql"}, fixedCollector{name: "nginx"},
 	}
-	signer, err := auth.NewSessionSigner(strings.Repeat("t", 32), "k8s-platform-test", 3600000000000)
+	targetService := targets.NewService(repository, nil, nil, targets.WithMiddleware(
+		middleware.NewManager(fixedCredentials{value: strings.Repeat("s", 32)}, collectors...),
+	))
+	statuses := make(map[string]store.TargetStatus)
+	requests := make(map[string]string)
+	for _, middlewareType := range []string{"redis", "kafka", "mysql", "nginx"} {
+		target, err := targetService.Create(context.Background(), store.TargetInput{
+			Name: "middleware-" + middlewareType, Kind: "middleware", Type: middlewareType,
+			Address: middlewareType + ".middleware", Port: 6379,
+			SecretRef: &store.TargetSecretRef{
+				Namespace: "middleware", Name: "middleware-credentials",
+				Keys: []string{middlewareType + "-password"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("create %s target: %v", middlewareType, err)
+		}
+		status, err := targetService.Status(context.Background(), target.ID)
+		if err != nil {
+			t.Fatalf("%s status: %v", middlewareType, err)
+		}
+		statuses[target.ID] = status
+		requests[target.ID] = fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_target_status","arguments":{"target_id":%q}}}`, target.ID)
+	}
+	repo := &mcpFixture{Postgres: repository}
+	signer, err := auth.NewSessionSigner(strings.Repeat("t", 32), "k8s-platform-test", time.Hour)
 	if err != nil {
 		t.Fatalf("new signer: %v", err)
 	}
@@ -43,13 +74,13 @@ func TestMCPGetTargetStatusAllMiddlewareTypes(t *testing.T) {
 		Version:       "test",
 		InternalToken: testInternalToken,
 		SessionSigner: signer,
-		TargetStatus:  fakeTargetStatusProvider{statuses: statuses},
+		TargetStatus:  targetService,
 	})
 
-	for _, middlewareType := range []string{"redis", "kafka", "mysql", "nginx"} {
-		call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_target_status","arguments":{"target_id":"tgt-`+middlewareType+`"}}}`)
+	for targetID, expected := range statuses {
+		call := performMCP(t, handler, testInternalToken, requests[targetID])
 		if call.Code != http.StatusOK {
-			t.Fatalf("%s call status = %d", middlewareType, call.Code)
+			t.Fatalf("%s call status = %d", expected.TargetID, call.Code)
 		}
 		var response rpcEnvelope
 		if err := json.Unmarshal(call.Body.Bytes(), &response); err != nil {
@@ -60,7 +91,7 @@ func TestMCPGetTargetStatusAllMiddlewareTypes(t *testing.T) {
 			t.Fatalf("decode tool result: %v", err)
 		}
 		if result.IsError {
-			t.Fatalf("%s returned tool error: %+v", middlewareType, result.Content)
+			t.Fatalf("%s returned tool error: %+v", expected.TargetID, result.Content)
 		}
 		raw, _ := json.Marshal(result.StructuredContent)
 		var structured struct {
@@ -72,26 +103,28 @@ func TestMCPGetTargetStatusAllMiddlewareTypes(t *testing.T) {
 		}
 		status := structured.Data
 		if structured.OperationID == "" {
-			t.Fatalf("%s missing operation id: %+v", middlewareType, structured)
+			t.Fatalf("%s missing operation id: %+v", expected.TargetID, structured)
 		}
-		if status.TargetID != "tgt-"+middlewareType || status.Status != "connected" || status.Checks[0].Key != middlewareType {
-			t.Fatalf("%s status mismatch: %+v", middlewareType, status)
+		if status.TargetID != expected.TargetID || status.Status != "connected" || status.Checks[0].Key != expected.Checks[0].Key {
+			t.Fatalf("%s status mismatch: got %+v, want %+v", expected.TargetID, status, expected)
 		}
 		operation := latestOperation(t, repo)
 		if operation.Tool != "get_target_status" || operation.Status != "succeeded" {
-			t.Fatalf("%s audit mismatch: %+v", middlewareType, operation)
+			t.Fatalf("%s audit mismatch: %+v", expected.TargetID, operation)
 		}
 	}
 }
 
 func TestMCPGetTargetStatusErrors(t *testing.T) {
-	repo := &fakeMCPRepository{operations: map[string]store.Operation{}}
-	signer, _ := auth.NewSessionSigner(strings.Repeat("t", 32), "k8s-platform-test", 3600000000000)
+	repository := teststore.Repository(t)
+	repo := &mcpFixture{Postgres: repository}
+	targetService := targets.NewService(repository, nil, nil)
+	signer, _ := auth.NewSessionSigner(strings.Repeat("t", 32), "k8s-platform-test", time.Hour)
 	handler := NewServer(repo, Options{
 		Version:       "test",
 		InternalToken: testInternalToken,
 		SessionSigner: signer,
-		TargetStatus:  fakeTargetStatusProvider{},
+		TargetStatus:  targetService,
 	})
 	calls := []string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_target_status","arguments":{}}}`,

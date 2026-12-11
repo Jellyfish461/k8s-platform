@@ -1121,6 +1121,12 @@ func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time)
 		Converger:     converger,
 		Targets:       targetService,
 		Observability: observability,
+		OperationEvents: func() <-chan string {
+			return repo.OperationEvents()
+		},
+		OperationToolCards: func(ctx context.Context, operationID string) ([]store.Message, error) {
+			return repo.ListOperationToolCards(ctx, operationID)
+		},
 	})
 	return &testHarness{
 		router:        router,

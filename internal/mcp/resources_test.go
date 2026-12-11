@@ -10,7 +10,7 @@ import (
 
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/kube"
-	"k8s-platform/internal/store"
+	"k8s-platform/internal/teststore"
 )
 
 type fakeResourceProvider struct {
@@ -35,12 +35,13 @@ func (f *fakeResourceProvider) DescribeResource(_ context.Context, kubeconfigPat
 	}, nil
 }
 
-func newResourceMCP(t *testing.T) (http.Handler, *fakeMCPRepository, *fakeTargetProvider, *fakeResourceProvider, *auth.SessionSigner) {
+func newResourceMCP(t *testing.T) (http.Handler, *mcpFixture, *fakeResourceProvider, *auth.SessionSigner) {
 	t.Helper()
-	repo := &fakeMCPRepository{operations: map[string]store.Operation{}}
-	targets := &fakeTargetProvider{target: store.Target{
-		ID: "tgt-test-cluster", Name: "business", Kind: "cluster", KubeconfigPath: "/tmp/kubeconfig",
-	}}
+	repository := teststore.Repository(t)
+	if err := repository.EnsureBusinessTarget(context.Background(), "/tmp/business-kubeconfig", "", ""); err != nil {
+		t.Fatalf("ensure business target: %v", err)
+	}
+	repo := &mcpFixture{Postgres: repository}
 	resources := &fakeResourceProvider{}
 	signer, err := auth.NewSessionSigner(strings.Repeat("t", 32), "k8s-platform-test", time.Hour)
 	if err != nil {
@@ -50,14 +51,14 @@ func newResourceMCP(t *testing.T) (http.Handler, *fakeMCPRepository, *fakeTarget
 		Version:       "test",
 		InternalToken: testInternalToken,
 		SessionSigner: signer,
-		Targets:       targets,
+		Targets:       repository,
 		Resources:     resources,
 	})
-	return handler, repo, targets, resources, signer
+	return handler, repo, resources, signer
 }
 
 func TestMCPResourceToolsListAndCallAudit(t *testing.T) {
-	handler, repo, _, resources, _ := newResourceMCP(t)
+	handler, repo, resources, _ := newResourceMCP(t)
 
 	list := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 	var listResult struct {
@@ -76,7 +77,7 @@ func TestMCPResourceToolsListAndCallAudit(t *testing.T) {
 		t.Fatalf("resource tools missing: %+v", listResult.Tools)
 	}
 
-	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_resource","arguments":{"target_id":"tgt-test-cluster","incident_id":"inc-test-1","namespace":"business","kind":"pod","name":"checkout-api-1"}}}`)
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_resource","arguments":{"target_id":"tgt-business","incident_id":"inc-test-1","namespace":"business","kind":"pod","name":"checkout-api-1"}}}`)
 	if call.Code != http.StatusOK {
 		t.Fatalf("get_resource status = %d", call.Code)
 	}
@@ -99,7 +100,7 @@ func TestMCPResourceToolsListAndCallAudit(t *testing.T) {
 	if audited.Data.Kind != "Pod" || audited.OperationID == "" {
 		t.Fatalf("unexpected structured result: %+v", audited)
 	}
-	if !resources.getCalled || resources.kubeconfig != "/tmp/kubeconfig" {
+	if !resources.getCalled || resources.kubeconfig != "/tmp/business-kubeconfig" {
 		t.Fatalf("resource provider was not called correctly: %+v", resources)
 	}
 	operation := latestOperation(t, repo)
@@ -121,7 +122,7 @@ func TestMCPResourceToolsListAndCallAudit(t *testing.T) {
 }
 
 func TestMCPDiagnoseModeRejectsWriteTool(t *testing.T) {
-	handler, repo, _, _, signer := newResourceMCP(t)
+	handler, repo, _, signer := newResourceMCP(t)
 	token, _, err := signer.Sign(auth.SessionIdentity{
 		ConversationID: "conv-diagnose", UserID: "viewer-1", Mode: auth.SessionModeDiagnose,
 	})
