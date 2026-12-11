@@ -222,6 +222,7 @@ func (s *Scheduler) findingAlert(report store.InspectionReport, check store.Insp
 		TargetID:    report.TargetID,
 		Labels: map[string]string{
 			"check":       check.Key,
+			"check_item":  check.Key,
 			"target_id":   report.TargetID,
 			"target_type": report.TargetType,
 			"severity":    severity,

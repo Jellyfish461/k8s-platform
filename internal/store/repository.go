@@ -5,19 +5,30 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"k8s-platform/internal/auth"
 )
 
 var (
-	ErrNotFound     = errors.New("store: not found")
-	ErrConflict     = errors.New("store: conflict")
-	ErrSelfApproval = errors.New("store: initiator cannot approve own operation")
-	ErrReasonNeeded = errors.New("store: rejection reason is required")
+	ErrNotFound           = errors.New("store: not found")
+	ErrConflict           = errors.New("store: conflict")
+	ErrSelfApproval       = errors.New("store: initiator cannot approve own operation")
+	ErrReasonNeeded       = errors.New("store: rejection reason is required")
+	ErrEmailTaken         = errors.New("store: email already registered")
+	ErrRegistrationClosed = errors.New("store: registration is closed")
+	ErrLastAdmin          = errors.New("store: cannot remove the last administrator")
 )
 
 type Repository interface {
 	FindUserByEmail(ctx context.Context, email string) (User, error)
 	FindUserByID(ctx context.Context, id string) (User, error)
-	UpsertAdmin(ctx context.Context, email, displayName, passwordHash string) (User, error)
+	EnsureAdmin(ctx context.Context, email, displayName, passwordHash string) (User, error)
+	CountUsers(ctx context.Context) (int, error)
+	RegisterUser(ctx context.Context, input RegisterUserInput, allowRegistration bool, defaultRole auth.Role) (User, bool, error)
+	CreateUser(ctx context.Context, input RegisterUserInput, role auth.Role) (User, error)
+	ListUsers(ctx context.Context, page, pageSize int) (UserPage, error)
+	UpdateUserRole(ctx context.Context, id string, role auth.Role) (User, error)
+	ResetUserPassword(ctx context.Context, id, passwordHash string) (User, error)
 
 	IngestAlert(ctx context.Context, alert AlertInput) (AlertIngest, error)
 	FindRecentSignal(ctx context.Context, fingerprint string, since time.Time) (Signal, error)
@@ -42,7 +53,7 @@ type Repository interface {
 	UpdateKnowledgeEntry(ctx context.Context, id string, input KnowledgeInput) (KnowledgeEntry, error)
 	DeleteKnowledgeEntry(ctx context.Context, id string) error
 	SearchKnowledge(ctx context.Context, filter KnowledgeFilter) (KnowledgePage, error)
-	SetKnowledgeEmbedding(ctx context.Context, id string, embedding []float32, errorMessage string) (KnowledgeEntry, error)
+	SetKnowledgeEmbedding(ctx context.Context, id string, expectedUpdatedAt time.Time, embedding []float32, errorMessage string) (KnowledgeEntry, error)
 	ListKnowledgeEntriesByIDs(ctx context.Context, ids []string) ([]KnowledgeEntry, error)
 
 	ListOperations(ctx context.Context, filter OperationFilter) (OperationPage, error)

@@ -95,9 +95,6 @@ func NewServer(repo Repository, opts Options) http.Handler {
 	if opts.RateLimiter == nil {
 		opts.RateLimiter = newLocalRateLimiter()
 	}
-	if opts.RateLimiter == nil {
-		opts.RateLimiter = newLocalRateLimiter()
-	}
 	s := &Server{repo: repo, opts: opts, log: opts.Logger}
 
 	mux := http.NewServeMux()

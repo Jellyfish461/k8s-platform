@@ -30,7 +30,7 @@ PLATFORM_CONVERGENCE_DEFAULT_SEVERITY=warning
 ```sh
 PLATFORM_INSPECTION_SCHEDULE=*/5 * * * *
 PLATFORM_INSPECTION_RETENTION=720h
-PLATFORM_INSPECTION_THRESHOLDS={"redis.memory_used_ratio":{"Warn":80,"Crit":90},"redis.connected_clients":{"Warn":200,"Crit":500},"kafka.consumer_group_lag":{"Warn":1000,"Crit":10000},"mysql.slow_query_count":{"Warn":10,"Crit":50}}
+PLATFORM_INSPECTION_THRESHOLDS={"redis.memory_used_ratio":{"Warn":80,"Crit":90},"redis.connected_clients":{"Warn":200,"Crit":500},"kafka.consumer_group_lag":{"Warn":1000,"Crit":10000},"kafka.under_replicated_partitions":{"Warn":1,"Crit":3},"mysql.slow_query_count":{"Warn":10,"Crit":50},"mysql.connected_threads":{"Warn":150,"Crit":300}}
 ```
 
 Redis 只保存可重建的去重 / 成组窗口；信号与故障事实始终以 PostgreSQL 为准。
@@ -57,7 +57,9 @@ PLATFORM_LOKI_URL=
 
 ## 完整形态
 
-`docker-compose.yml` 包含 `platform`、`mcp-server`、`agent`、`postgres`、`redis` 五个服务。PostgreSQL 与 Redis 不暴露宿主端口；只有 `platform` 的 `8080` 对外。
+`docker-compose.yml` 包含 `web`、`platform`、`mcp-server`、`agent`、`postgres`、`redis` 六个服务。PostgreSQL、Redis、`platform`、`mcp-server`、`agent` 不发布宿主端口；只有 `web` 的 `8080` 对外。`web` 是 Nginx 托管的纯前端，同源反代 `/api` 与 `/healthz`，并关闭 SSE 缓冲。
+
+首次打开 `http://<ops-ip>:8080` 时，页面会引导创建首位管理员。`deploy/.env` 中的 `PLATFORM_ADMIN_EMAIL` / `PLATFORM_ADMIN_PASSWORD` 是可选的兼容 seed：两者都为空时不会预置账号；非空时只在该邮箱不存在时创建，不会在重启时重置已有密码。后续自助注册由 `PLATFORM_ALLOW_REGISTRATION` 控制，默认关闭；管理员可在设置页调整成员角色。
 
 `platform` 是数据库 schema 的唯一迁移者；`mcp-server` 使用
 `MCP_DATABASE_URL`（compose 内指向 `postgres:5432`）连接同一个数据库，但
@@ -80,8 +82,9 @@ curl -fsS http://127.0.0.1:8080/healthz
 - `Dockerfile.platform`
 - `Dockerfile.mcp-server`
 - `Dockerfile.agent`
+- `Dockerfile.web`
 
-三个镜像均从仓库根目录构建，使用多阶段构建与非 root 运行用户。
+四个镜像均从仓库根目录构建。Go / Agent 镜像使用多阶段构建与非 root 运行用户；Web 镜像由 Nginx 托管静态资源。
 
 ## 部署到运维机
 
@@ -91,7 +94,33 @@ curl -fsS http://127.0.0.1:8080/healthz
 make deploy OPS_HOST=k8s-ops OPS_DIR=/home/<ops-user>/k8s-platform
 ```
 
-该命令只更新 compose 服务，不修改业务集群，也不接触中间件凭据。
+`make deploy` 拉取已发布镜像并更新 compose 服务。若要从当前源码在运维机构建（首次部署或未发布镜像时）：
+
+```sh
+make deploy-build OPS_HOST=k8s-ops OPS_DIR=/home/<ops-user>/k8s-platform
+```
+
+两个命令都只更新 compose 服务，不修改业务集群，也不接触中间件凭据。
+
+运维机磁盘紧张或无法直连 Go 模块代理时，可在开发机构建后传输镜像（`k8s-dev` 与 `k8s-ops` 同为 amd64）：
+
+```sh
+docker build --build-arg GOPROXY=https://goproxy.cn,direct -f deploy/Dockerfile.platform -t k8s-platform/platform:local .
+docker build --build-arg GOPROXY=https://goproxy.cn,direct -f deploy/Dockerfile.mcp-server -t k8s-platform/mcp-server:local .
+docker build -f deploy/Dockerfile.agent -t k8s-platform/agent:local .
+docker build -f deploy/Dockerfile.web -t k8s-platform/web:local .
+docker save k8s-platform/platform:local k8s-platform/mcp-server:local \
+  k8s-platform/agent:local k8s-platform/web:local | ssh k8s-ops docker load
+```
+
+随后把运维机 `deploy/.env` 中 `PLATFORM_IMAGE` / `MCP_SERVER_IMAGE` / `AGENT_IMAGE` / `WEB_IMAGE` 指向 `:local` 镜像，再执行 `docker compose up -d --remove-orphans`。
+
+部署后做黑盒验收：
+
+```sh
+BASE_URL=http://<ops>:8080 SMOKE_EMAIL=<admin> SMOKE_PASSWORD=<password> sh scripts/smoke-auth.sh
+make web-acceptance   # 全新 volume + 真实 web 镜像，验证注册/登录/RBAC/SPA
+```
 
 运维机首次准备：
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"k8s-platform/internal/auth"
@@ -343,7 +344,7 @@ func (p *Postgres) TransitionOperation(
 
 func (p *Postgres) notifyOperation(ctx context.Context, id string) error {
 	if _, err := p.db.ExecContext(ctx, `SELECT pg_notify('operations_updates', $1)`, id); err != nil {
-		return fmt.Errorf("notify operation update: %w", err)
+		slog.Warn("notify operation update failed", "operation", id, "error", err)
 	}
 	return nil
 }

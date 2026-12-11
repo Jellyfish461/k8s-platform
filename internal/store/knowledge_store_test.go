@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -73,8 +74,22 @@ func TestKnowledgeStoreMigrationHybridAndSeedIdempotence(t *testing.T) {
 	}
 	semanticVector := make([]float32, 1024)
 	semanticVector[0] = 1
-	if _, err := repository.SetKnowledgeEmbedding(ctx, created.ID, semanticVector, ""); err != nil {
+	if _, err := repository.SetKnowledgeEmbedding(ctx, created.ID, created.UpdatedAt, semanticVector, ""); err != nil {
 		t.Fatalf("set semantic embedding: %v", err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	updated, err := repository.UpdateKnowledgeEntry(ctx, created.ID, KnowledgeInput{
+		Type: "sop", Title: "Kafka 排查（修订）", Body: "修订后的正文",
+		Tags: []string{"Kafka"}, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("update entry for stale embedding test: %v", err)
+	}
+	if _, err := repository.SetKnowledgeEmbedding(ctx, created.ID, created.UpdatedAt, semanticVector, ""); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale embedding error = %v, want ErrConflict", err)
+	}
+	if _, err := repository.SetKnowledgeEmbedding(ctx, created.ID, updated.UpdatedAt, semanticVector, ""); err != nil {
+		t.Fatalf("set current embedding: %v", err)
 	}
 
 	keyword := KnowledgeInput{

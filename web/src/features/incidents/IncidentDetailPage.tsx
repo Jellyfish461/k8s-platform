@@ -30,7 +30,7 @@ import {
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import dayjs from "dayjs";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 
 import { api } from "@/api/endpoints";
@@ -1337,6 +1337,20 @@ export function IncidentDetailPage() {
     enabled: pendingOperationIds.length > 0,
     refetchInterval: 3_000,
   });
+  const settledOperations = useRef(new Set<string>());
+  useEffect(() => {
+    const live = pendingOperationsQuery.data;
+    if (!live?.length) return;
+    const finished = live.filter(
+      (operation) =>
+        operation.status !== "pending_approval" &&
+        operation.status !== "executing" &&
+        !settledOperations.current.has(operation.id),
+    );
+    if (!finished.length) return;
+    finished.forEach((operation) => settledOperations.current.add(operation.id));
+    window.setTimeout(refreshDetail, 150);
+  }, [pendingOperationsQuery.data, refreshDetail]);
   const detail = useMemo(() => {
     const base = detailQuery.data;
     if (!base || !pendingOperationsQuery.data) return base;

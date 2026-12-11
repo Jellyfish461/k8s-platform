@@ -5,7 +5,7 @@ enabled: true
 priority: 95
 match:
   all:
-    - target_type: [middleware]
+    - target_type: [kafka]
     - check_item: [kafka.consumer_group_lag]
 cause: Kafka 消费者处理能力不足或消费组暂停
 confidence: 0.88

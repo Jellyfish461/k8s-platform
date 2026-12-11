@@ -9,6 +9,7 @@ import { IncidentListPage } from "@/features/incidents/IncidentListPage";
 import { InspectionDetailPage } from "@/features/inspections/InspectionDetailPage";
 import { InspectionListPage } from "@/features/inspections/InspectionListPage";
 import { KnowledgePage } from "@/features/knowledge/KnowledgePage";
+import { GuidePage } from "@/features/guide/GuidePage";
 import { SettingsPage } from "@/features/settings/SettingsPage";
 import { TargetsPage } from "@/features/targets/TargetsPage";
 
@@ -53,6 +54,7 @@ export function App() {
             element={<InspectionDetailPage />}
           />
           <Route path="/knowledge" element={<KnowledgePage />} />
+          <Route path="/guide" element={<GuidePage />} />
           <Route path="/targets" element={<TargetsPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>

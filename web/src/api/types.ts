@@ -4,8 +4,14 @@ type Schemas = components["schemas"];
 
 export type User = Schemas["User"];
 export type Role = User["role"];
+export type UserPage = Schemas["UserPage"];
 export type LoginRequest = Schemas["LoginRequest"];
 export type LoginResponse = Schemas["LoginResponse"];
+export type AuthBootstrap = Schemas["AuthBootstrap"];
+export type RegisterRequest = Schemas["RegisterRequest"];
+export type RoleUpdateRequest = Schemas["RoleUpdateRequest"];
+export type CreateUserRequest = Schemas["CreateUserRequest"];
+export type ResetPasswordRequest = Schemas["ResetPasswordRequest"];
 
 export type Incident = Schemas["Incident"];
 export type IncidentPage = Schemas["IncidentPage"];

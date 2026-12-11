@@ -2,6 +2,7 @@ import { request } from "@/api/client";
 import type {
   AgentRun,
   ApprovalDecisionRequest,
+  AuthBootstrap,
   AutoExecutionSettingRequest,
   CloseIncidentRequest,
   CreateDiagnosisRequest,
@@ -22,6 +23,10 @@ import type {
   MessagePage,
   Operation,
   OperationPage,
+  RegisterRequest,
+  CreateUserRequest,
+  ResetPasswordRequest,
+  Role,
   Setting,
   SignalPage,
   Target,
@@ -29,6 +34,8 @@ import type {
   TargetPage,
   TargetStatus,
   TargetWrite,
+  User,
+  UserPage,
   Conversation,
   ConversationPage,
 } from "@/api/types";
@@ -84,6 +91,46 @@ export type IncidentMetricsQuery = NonNullable<
 >;
 
 export const api = {
+  getAuthBootstrap() {
+    return request<AuthBootstrap>("/auth/bootstrap", {}, "getAuthBootstrap");
+  },
+
+  register(body: RegisterRequest) {
+    return request<{ token: string; expires_at: string; user: User }>(
+      "/auth/register",
+      { method: "POST", body: JSON.stringify(body) },
+      "register",
+    );
+  },
+
+  listUsers(query?: { page?: number; page_size?: number }) {
+    return request<UserPage>(`/users${qs(query)}`, {}, "listUsers");
+  },
+
+  createUser(body: CreateUserRequest) {
+    return request<User>(
+      "/users",
+      { method: "POST", body: JSON.stringify(body) },
+      "createUser",
+    );
+  },
+
+  updateUserRole(userId: string, role: Role) {
+    return request<User>(
+      `/users/${encodeURIComponent(userId)}/role`,
+      { method: "PATCH", body: JSON.stringify({ role }) },
+      "updateUserRole",
+    );
+  },
+
+  resetUserPassword(userId: string, body: ResetPasswordRequest) {
+    return request<User>(
+      `/users/${encodeURIComponent(userId)}/password`,
+      { method: "POST", body: JSON.stringify(body) },
+      "resetUserPassword",
+    );
+  },
+
   listIncidents(query?: IncidentListQuery) {
     return request<IncidentPage>(`/incidents${qs(query)}`, {}, "listIncidents");
   },

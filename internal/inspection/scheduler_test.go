@@ -39,6 +39,24 @@ func TestRegistryThresholdDecisions(t *testing.T) {
 	}
 }
 
+func TestMySQLChecksExposeConnectionThreshold(t *testing.T) {
+	collector := &fakeCollector{checks: []store.TargetCheck{
+		{Key: "connected_threads", Value: 320},
+	}, details: map[string]any{"top_statements": []map[string]any{}}}
+	registry := NewRegistry(collector)
+
+	checks, err := registry.Evaluate(context.Background(), store.Target{ID: "tgt-mysql", Type: "mysql"}, DefaultConfig())
+	if err != nil {
+		t.Fatalf("evaluate mysql checks: %v", err)
+	}
+	if len(checks) != 2 {
+		t.Fatalf("mysql check count = %d, want 2", len(checks))
+	}
+	if checks[1].Key != "mysql.connected_threads" || checks[1].Status != "crit" || checks[1].Observed == nil || *checks[1].Observed != 320 {
+		t.Fatalf("mysql connection check = %+v, want critical at 320", checks[1])
+	}
+}
+
 func TestSchedulerRunOncePersistsReportAndFinding(t *testing.T) {
 	repo := newFakeInspectionRepository()
 	collector := &fakeCollector{checks: []store.TargetCheck{
@@ -60,6 +78,9 @@ func TestSchedulerRunOncePersistsReportAndFinding(t *testing.T) {
 	}
 	if ingestor.alerts[0].Kind != "finding" || ingestor.alerts[0].Source != "inspection" {
 		t.Fatalf("finding input = %+v", ingestor.alerts[0])
+	}
+	if labels := ingestor.alerts[0].Labels; labels["check_item"] != "kafka.consumer_group_lag" || labels["target_type"] != "kafka" {
+		t.Fatalf("finding labels must match rule vocabulary: %+v", labels)
 	}
 	if repo.finished[reports[0].ID] != 1 {
 		t.Fatalf("report was not finished")

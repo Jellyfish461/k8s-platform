@@ -298,6 +298,7 @@ func (p *Postgres) DeleteKnowledgeEntry(ctx context.Context, id string) error {
 func (p *Postgres) SetKnowledgeEmbedding(
 	ctx context.Context,
 	id string,
+	expectedUpdatedAt time.Time,
 	embedding []float32,
 	errorMessage string,
 ) (KnowledgeEntry, error) {
@@ -314,13 +315,16 @@ func (p *Postgres) SetKnowledgeEmbedding(
 			embedding_error = nullif($4, ''),
 			embedding_updated_at = CASE WHEN $3 = 'ready' THEN now() ELSE embedding_updated_at END,
 			updated_at = now()
-			WHERE id = $1
-	`, id, vector, status, errorMessage)
+			WHERE id = $1 AND updated_at = $5
+	`, id, vector, status, errorMessage, expectedUpdatedAt)
 	if err != nil {
 		return KnowledgeEntry{}, err
 	}
 	if affected, err := result.RowsAffected(); err == nil && affected == 0 {
-		return KnowledgeEntry{}, ErrNotFound
+		if _, getErr := p.GetKnowledgeEntry(ctx, id); errors.Is(getErr, ErrNotFound) {
+			return KnowledgeEntry{}, ErrNotFound
+		}
+		return KnowledgeEntry{}, ErrConflict
 	}
 	return p.GetKnowledgeEntry(ctx, id)
 }

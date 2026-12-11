@@ -3,6 +3,7 @@ import {
   AuditOutlined,
   BookOutlined,
   ClusterOutlined,
+  CompassOutlined,
   ExperimentOutlined,
   FileSearchOutlined,
   LogoutOutlined,
@@ -12,7 +13,7 @@ import {
 } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
 import { Dropdown, Input, Tooltip } from "antd";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   NavLink,
   Outlet,
@@ -22,8 +23,8 @@ import {
 
 import { api } from "@/api/endpoints";
 import { useMockSettings } from "@/api/mock/MockProvider";
-import { MockControls } from "@/components/MockControls";
 import { hasRole, useAuth } from "@/auth/AuthProvider";
+import { environmentLabel, mockEnabled } from "@/env";
 import { useChatUi } from "@/features/chat/ChatContext";
 import type { Role } from "@/api/types";
 
@@ -32,6 +33,12 @@ const roleLabels: Record<Role, string> = {
   approver: "审批者",
   viewer: "只读",
 };
+
+const LazyMockControls = lazy(() =>
+  import("@/components/MockControls").then((module) => ({
+    default: module.MockControls,
+  })),
+);
 
 interface NavEntry {
   path: string;
@@ -53,6 +60,7 @@ const navigation: NavEntry[] = [
   { path: "/inspections", label: "巡检报告", icon: FileSearchOutlined },
   { path: "/knowledge", label: "知识库", icon: BookOutlined },
   { path: "/targets", label: "目标管理", icon: ClusterOutlined },
+  { path: "/guide", label: "使用指南", icon: CompassOutlined },
   {
     path: "/settings",
     label: "设置",
@@ -67,6 +75,7 @@ const pageNames: Record<string, string> = {
   inspections: "巡检报告",
   knowledge: "知识库",
   targets: "目标管理",
+  guide: "使用指南",
   settings: "设置",
 };
 
@@ -80,7 +89,7 @@ function pageMeta(pathname: string): { title: string; sub: string } {
   if (parts.length > 1 && root === "inspections") {
     return { title: base, sub: `报告 ${parts[1]}` };
   }
-  return { title: base, sub: "k8s-business · 演示环境" };
+  return { title: base, sub: environmentLabel };
 }
 
 export function AppShell() {
@@ -191,7 +200,7 @@ export function AppShell() {
         <div className="sidebar-foot">
           <div className="environment-chip">
             <span className="dot dot--live" />
-            <span>演示数据 · 无集群依赖</span>
+            <span>{environmentLabel}</span>
           </div>
           <div className="user-chip">
             <span className="user-avatar">
@@ -251,17 +260,19 @@ export function AppShell() {
             onChange={(event) => setQuery(event.target.value)}
             onPressEnter={submitSearch}
           />
-          <Tooltip title="Mock 与演示状态">
-            <button
-              className="topbar-button"
-              onClick={() => setMockOpen(true)}
-              type="button"
-            >
-              <ExperimentOutlined />
-              <span>演示控制</span>
-              {allMocked ? <span className="topbar-live-dot" /> : null}
-            </button>
-          </Tooltip>
+          {mockEnabled ? (
+            <Tooltip title="Mock 与演示状态">
+              <button
+                className="topbar-button"
+                onClick={() => setMockOpen(true)}
+                type="button"
+              >
+                <ExperimentOutlined />
+                <span>演示控制</span>
+                {allMocked ? <span className="topbar-live-dot" /> : null}
+              </button>
+            </Tooltip>
+          ) : null}
           <button
             className="topbar-button chat-trigger"
             onClick={() => openChat(context)}
@@ -277,7 +288,11 @@ export function AppShell() {
         </main>
       </div>
 
-      <MockControls open={mockOpen} onClose={() => setMockOpen(false)} />
+      {mockEnabled ? (
+        <Suspense fallback={null}>
+          <LazyMockControls open={mockOpen} onClose={() => setMockOpen(false)} />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

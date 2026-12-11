@@ -27,6 +27,7 @@ func DefaultConfig() Config {
 			"kafka.consumer_group_lag":          {Warn: 1000, Crit: 10000},
 			"kafka.under_replicated_partitions": {Warn: 1, Crit: 3},
 			"mysql.slow_query_count":            {Warn: 10, Crit: 50},
+			"mysql.connected_threads":           {Warn: 150, Crit: 300},
 			"nginx.config":                      {Warn: 0, Crit: 0},
 		},
 	}

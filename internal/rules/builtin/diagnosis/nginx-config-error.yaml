@@ -5,7 +5,7 @@ enabled: true
 priority: 96
 match:
   all:
-    - target_type: [middleware]
+    - target_type: [nginx]
     - check_item: [nginx.config]
 cause: Nginx 配置语法错误、证书/文件缺失或引用了不存在的 upstream
 confidence: 0.94

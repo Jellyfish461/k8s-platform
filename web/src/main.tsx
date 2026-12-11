@@ -9,6 +9,7 @@ import "@/features/approvals/approvals.css";
 import "@/features/incidents/incidents.css";
 import "@/features/inspections/inspections.css";
 import "@/features/knowledge/knowledge.css";
+import "@/features/guide/guide.css";
 import "@/features/settings/settings.css";
 import "@/features/targets/targets.css";
 import "@/styles/refine.css";
@@ -23,6 +24,7 @@ import { BrowserRouter } from "react-router-dom";
 import { App } from "@/app/App";
 import { AuthProvider } from "@/auth/AuthProvider";
 import { MockProvider } from "@/api/mock/MockProvider";
+import { mockEnabled } from "@/env";
 import { theme } from "@/theme";
 
 const queryClient = new QueryClient({
@@ -36,7 +38,7 @@ const queryClient = new QueryClient({
 });
 
 async function enableMocking() {
-  if (import.meta.env.VITE_DISABLE_MOCKS === "true") return;
+  if (!mockEnabled) return;
   const { worker } = await import("@/api/mock/browser");
   await worker.start({
     onUnhandledRequest: "bypass",

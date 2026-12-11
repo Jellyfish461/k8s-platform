@@ -2,7 +2,7 @@
 
 这些剧本对应 `docs/DESIGN.md` 的里程碑。公共前置状态：
 
-1. 运维栈五个 compose 服务全部 healthy，登录 admin/approver/viewer 三个角色可用。
+1. 运维栈六个 compose 服务全部 healthy，登录 admin/approver/viewer 三个角色可用；纯新部署先注册首位管理员，再在设置页创建审批者账号。
 2. `kubectl --context k8s-business get nodes` 三个节点 Ready。
 3. Prometheus、Loki、Alertmanager、Kafka、MySQL、Redis、Nginx 和迷你订单系统可访问。
 4. 平台数据库已完成迁移，`make seed-rules` 已执行。
@@ -36,7 +36,7 @@
 **前置**：ticket 21 的四类中间件目标已创建且 Secret 引用正确；巡检调度启用。
 
 1. 打开巡检列表，手动触发或等待下一次 Redis / Kafka 巡检。
-2. 打开报告，确认 Redis 内存和连接数、Kafka 消费延迟和未同步副本分区、MySQL 慢查询、Nginx 配置校验共 6 类检查项。
+2. 打开报告，确认 Redis 内存和连接数、Kafka 消费延迟和未同步副本分区、MySQL 慢查询与连接数、Nginx 配置校验共 7 类检查项。
 3. 若状态为 `ok`，在授权变更窗口内把 Redis 内存或 Kafka lag 调到 warn 阈值以上，等待下一次巡检。
 4. 巡检变 `warn` / `crit` 后，回到故障页确认已合成 Finding 并进入收敛管线。
 5. 验收：Finding 信号可追溯到报告与检查项；Kafka lag / Redis 内存 / MySQL 慢查询 / Nginx 配置规则命中并给出根因候选。

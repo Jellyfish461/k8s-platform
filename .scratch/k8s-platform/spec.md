@@ -74,7 +74,7 @@ Status: ready-for-agent
 **形态与边界**
 - 按生产形态设计，单集群、单租户、三角色（admin / approver / viewer）实现；多集群在目标模型层支持但只接一个；不做多租户、HA、SSO。
 - 所有写入操作默认审批，白名单自动执行默认关闭（ADR-0001）。
-- 三个部署单元：`platform`（Go，API + 收敛 + 规则 + 巡检调度 + 会话持久化）、`mcp-server`（Go，工具 + 护栏 + 审批判定 + 执行器）、`agent`（TypeScript，pi SDK）；一个 Go module、一个 TS 包（ADR-0002、ADR-0005）。
+- 四个部署单元：`platform`（Go，API + 收敛 + 规则 + 巡检调度 + 会话持久化）、`mcp-server`（Go，工具 + 护栏 + 审批判定 + 执行器）、`agent`（TypeScript，pi SDK）、`web`（React SPA）；一个 Go module、一个 TS 包、一个 Web 包（ADR-0002、ADR-0005）。
 - 管理面独立于业务集群，以 kubeconfig 访问集群；护栏在代码中实施而非 RBAC（ADR-0003、ADR-0004）。
 - 平台不存储指标与日志：按需查 Prometheus / Loki；只持久化信号、故障、诊断、操作、审批、巡检、知识、规则、会话。
 
@@ -109,7 +109,7 @@ Status: ready-for-agent
 - 中间件凭据只在业务集群 Secret，目标记 secretRef，连接时现取；平台凭据全在运维机 `.env`。
 
 **契约与前端**
-- OpenAPI 3 是前后端唯一契约；TS 类型生成并在 CI 校验漂移；前端 React 18 + Vite + TS + Ant Design 5 + TanStack Query，聊天用 Ant Design X；5 页 + 全局聊天侧栏。
+- OpenAPI 3 是前后端唯一契约；TS 类型生成并在 CI 校验漂移；前端 React 18 + Vite + TS + Ant Design 5 + TanStack Query，聊天用 Ant Design X；6 页 + 全局聊天侧栏（新增“使用指南”页）。
 - **网页先行**：OpenAPI 一次性覆盖全部资源与 SSE 事件 schema（ticket 09）；前端对着 OpenAPI 生成的 mock（Prism / MSW，每接口 mock / 真实开关）先做到完整（ticket 09b），后端 tickets 完成时把对应页面从 mock 切到真实；聊天 / 一键诊断的运行态以 pi 的真实事件为准，组件在 09b 做好、15 / 19 只换事件源。网页线 01 → 08 → 09 → 09b 不依赖任何 VM。
 - 查询对象是故障（主）与操作；信号只通过故障取。
 

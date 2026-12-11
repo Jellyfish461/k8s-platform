@@ -97,6 +97,10 @@ func IdentityFrom(c *gin.Context) (Identity, bool) {
 	return identity, ok
 }
 
+func SetIdentity(c *gin.Context, identity Identity) {
+	c.Set(identityContextKey, identity)
+}
+
 func abortUnauthorized(c *gin.Context) {
 	c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 		"error": gin.H{

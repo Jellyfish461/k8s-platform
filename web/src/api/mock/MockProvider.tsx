@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import { operations, type OperationId } from "@/api/generated/operations";
+import { mockEnabled } from "@/env";
 
 export type MockDataState = "normal" | "empty" | "loading" | "error";
 
@@ -46,13 +47,19 @@ export const REAL_SLICE_OPERATIONS: OperationId[] = [
   "listInspectionReports",
   "getInspectionReport",
 ];
-const defaultSettings: MockSettings = {
-  disabled: REAL_SLICE_OPERATIONS,
-  state: "normal",
-};
+const defaultSettings: MockSettings = mockEnabled
+  ? {
+      disabled: REAL_SLICE_OPERATIONS,
+      state: "normal",
+    }
+  : {
+      disabled: operations.map((operation) => operation.operationId),
+      state: "normal",
+    };
 const MockContext = createContext<MockContextValue | null>(null);
 
 function readSettings(): MockSettings {
+  if (!mockEnabled) return defaultSettings;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaultSettings;

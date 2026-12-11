@@ -439,6 +439,21 @@
   color: var(--teal);
 }
 
+.member-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.member-cell strong {
+  font-size: 13px;
+}
+
+.member-cell span {
+  color: var(--ink-faint);
+  font-size: 11px;
+}
+
 @media (max-width: 1120px) {
   .settings-layout {
     grid-template-columns: minmax(0, 1fr) 260px;

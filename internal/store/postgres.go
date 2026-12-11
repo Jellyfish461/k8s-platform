@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
@@ -151,16 +152,12 @@ func (p *Postgres) findUser(ctx context.Context, query string, arg any) (User, e
 	return user, nil
 }
 
-func (p *Postgres) UpsertAdmin(ctx context.Context, email, displayName, passwordHash string) (User, error) {
+func (p *Postgres) EnsureAdmin(ctx context.Context, email, displayName, passwordHash string) (User, error) {
 	var user User
 	err := p.db.QueryRowContext(ctx, `
 		INSERT INTO users (email, display_name, role, password_hash)
 		VALUES (lower($1), $2, 'admin', $3)
-		ON CONFLICT (email) DO UPDATE
-		SET display_name = EXCLUDED.display_name,
-		    role = 'admin',
-		    password_hash = EXCLUDED.password_hash,
-		    updated_at = now()
+		ON CONFLICT (email) DO NOTHING
 		RETURNING id, email, display_name, role, password_hash, created_at
 	`, email, displayName, passwordHash).Scan(
 		&user.ID,
@@ -170,8 +167,210 @@ func (p *Postgres) UpsertAdmin(ctx context.Context, email, displayName, password
 		&user.PasswordHash,
 		&user.CreatedAt,
 	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p.FindUserByEmail(ctx, email)
+	}
 	if err != nil {
 		return User{}, fmt.Errorf("seed admin: %w", err)
+	}
+	return user, nil
+}
+
+func (p *Postgres) CountUsers(ctx context.Context) (int, error) {
+	var count int
+	if err := p.db.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count users: %w", err)
+	}
+	return count, nil
+}
+
+func (p *Postgres) RegisterUser(
+	ctx context.Context,
+	input RegisterUserInput,
+	allowRegistration bool,
+	defaultRole auth.Role,
+) (User, bool, error) {
+	if !defaultRole.Valid() || defaultRole == auth.RoleAdmin {
+		return User{}, false, fmt.Errorf("invalid registration role %q", defaultRole)
+	}
+	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		return User{}, false, fmt.Errorf("begin registration: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(91337001)`); err != nil {
+		return User{}, false, fmt.Errorf("lock registration: %w", err)
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&count); err != nil {
+		return User{}, false, fmt.Errorf("count users: %w", err)
+	}
+	firstUser := count == 0
+	if !firstUser && !allowRegistration {
+		return User{}, false, ErrRegistrationClosed
+	}
+	role := defaultRole
+	if firstUser {
+		role = auth.RoleAdmin
+	}
+
+	var user User
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO users (email, display_name, role, password_hash)
+		VALUES (lower($1), $2, $3, $4)
+		RETURNING id, email, display_name, role, password_hash, created_at
+	`, input.Email, input.DisplayName, role, input.PasswordHash).Scan(
+		&user.ID,
+		&user.Email,
+		&user.DisplayName,
+		&user.Role,
+		&user.PasswordHash,
+		&user.CreatedAt,
+	)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return User{}, false, ErrEmailTaken
+		}
+		return User{}, false, fmt.Errorf("register user: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, false, fmt.Errorf("commit registration: %w", err)
+	}
+	return user, firstUser, nil
+}
+
+func (p *Postgres) ListUsers(ctx context.Context, page, pageSize int) (UserPage, error) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+	var total int
+	if err := p.db.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&total); err != nil {
+		return UserPage{}, fmt.Errorf("count users: %w", err)
+	}
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT id, email, display_name, role, password_hash, created_at
+		FROM users
+		ORDER BY created_at ASC, id ASC
+		LIMIT $1 OFFSET $2
+	`, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return UserPage{}, fmt.Errorf("list users: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	items := make([]User, 0)
+	for rows.Next() {
+		var user User
+		if err := rows.Scan(&user.ID, &user.Email, &user.DisplayName, &user.Role, &user.PasswordHash, &user.CreatedAt); err != nil {
+			return UserPage{}, fmt.Errorf("scan user: %w", err)
+		}
+		items = append(items, user)
+	}
+	if err := rows.Err(); err != nil {
+		return UserPage{}, fmt.Errorf("list users: %w", err)
+	}
+	return UserPage{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
+}
+
+func (p *Postgres) CreateUser(ctx context.Context, input RegisterUserInput, role auth.Role) (User, error) {
+	if !role.Valid() {
+		return User{}, fmt.Errorf("invalid role %q", role)
+	}
+	var user User
+	err := p.db.QueryRowContext(ctx, `
+		INSERT INTO users (email, display_name, role, password_hash)
+		VALUES (lower($1), $2, $3, $4)
+		RETURNING id, email, display_name, role, password_hash, created_at
+	`, input.Email, input.DisplayName, role, input.PasswordHash).Scan(
+		&user.ID,
+		&user.Email,
+		&user.DisplayName,
+		&user.Role,
+		&user.PasswordHash,
+		&user.CreatedAt,
+	)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return User{}, ErrEmailTaken
+		}
+		return User{}, fmt.Errorf("create user: %w", err)
+	}
+	return user, nil
+}
+
+func (p *Postgres) UpdateUserRole(ctx context.Context, id string, role auth.Role) (User, error) {
+	if !role.Valid() {
+		return User{}, fmt.Errorf("invalid role %q", role)
+	}
+	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		return User{}, fmt.Errorf("begin role update: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var current auth.Role
+	if err := tx.QueryRowContext(ctx, `SELECT role FROM users WHERE id = $1 FOR UPDATE`, id).Scan(&current); errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	} else if err != nil {
+		return User{}, fmt.Errorf("lock user: %w", err)
+	}
+	if current == auth.RoleAdmin && role != auth.RoleAdmin {
+		var admins int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE role = 'admin'`).Scan(&admins); err != nil {
+			return User{}, fmt.Errorf("count administrators: %w", err)
+		}
+		if admins <= 1 {
+			return User{}, ErrLastAdmin
+		}
+	}
+	var user User
+	if err := tx.QueryRowContext(ctx, `
+		UPDATE users SET role = $2, updated_at = now()
+		WHERE id = $1
+		RETURNING id, email, display_name, role, password_hash, created_at
+	`, id, role).Scan(
+		&user.ID,
+		&user.Email,
+		&user.DisplayName,
+		&user.Role,
+		&user.PasswordHash,
+		&user.CreatedAt,
+	); err != nil {
+		return User{}, fmt.Errorf("update user role: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, fmt.Errorf("commit role update: %w", err)
+	}
+	return user, nil
+}
+
+func (p *Postgres) ResetUserPassword(ctx context.Context, id, passwordHash string) (User, error) {
+	var user User
+	err := p.db.QueryRowContext(ctx, `
+		UPDATE users SET password_hash = $2, updated_at = now()
+		WHERE id = $1
+		RETURNING id, email, display_name, role, password_hash, created_at
+	`, id, passwordHash).Scan(
+		&user.ID,
+		&user.Email,
+		&user.DisplayName,
+		&user.Role,
+		&user.PasswordHash,
+		&user.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("reset user password: %w", err)
 	}
 	return user, nil
 }

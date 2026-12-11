@@ -33,30 +33,34 @@ type OperationExecutor interface {
 }
 
 type Options struct {
-	Version       string
-	CORSOrigins   []string
-	InternalToken string
-	SessionSigner *auth.SessionSigner
-	AgentClient   agentclient.Client
-	Converger     *convergence.Service
-	Targets       *targets.Service
-	Observability IncidentObservability
-	Inspections   store.InspectionRepository
-	Knowledge     *knowledge.Service
-	InspectionRun inspection.Runner
-	Executor      OperationExecutor
+	Version                 string
+	CORSOrigins             []string
+	InternalToken           string
+	SessionSigner           *auth.SessionSigner
+	AgentClient             agentclient.Client
+	Converger               *convergence.Service
+	Targets                 *targets.Service
+	Observability           IncidentObservability
+	Inspections             store.InspectionRepository
+	Knowledge               *knowledge.Service
+	InspectionRun           inspection.Runner
+	Executor                OperationExecutor
+	AllowRegistration       bool
+	RegistrationDefaultRole auth.Role
 }
 
 type server struct {
-	repo           store.Repository
-	signer         *auth.Signer
-	converger      *convergence.Service
-	inspections    store.InspectionRepository
-	knowledge      *knowledge.Service
-	inspectionRun  inspection.Runner
-	opts           Options
-	runMu          sync.Mutex
-	runSubscribers map[string]map[chan store.StoredRunEvent]struct{}
+	repo            store.Repository
+	signer          *auth.Signer
+	converger       *convergence.Service
+	inspections     store.InspectionRepository
+	knowledge       *knowledge.Service
+	inspectionRun   inspection.Runner
+	opts            Options
+	runMu           sync.Mutex
+	runSubscribers  map[string]map[chan store.StoredRunEvent]struct{}
+	loginLimiter    *attemptLimiter
+	registerLimiter *attemptLimiter
 }
 
 type operationEventSource interface {
@@ -71,14 +75,19 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 	if opts.Version == "" {
 		opts.Version = "dev"
 	}
+	if !opts.RegistrationDefaultRole.Valid() || opts.RegistrationDefaultRole == auth.RoleAdmin {
+		opts.RegistrationDefaultRole = auth.RoleViewer
+	}
 	s := &server{
-		repo:          repo,
-		signer:        signer,
-		converger:     opts.Converger,
-		inspections:   opts.Inspections,
-		knowledge:     opts.Knowledge,
-		inspectionRun: opts.InspectionRun,
-		opts:          opts,
+		repo:            repo,
+		signer:          signer,
+		converger:       opts.Converger,
+		inspections:     opts.Inspections,
+		knowledge:       opts.Knowledge,
+		inspectionRun:   opts.InspectionRun,
+		opts:            opts,
+		loginLimiter:    newAttemptLimiter(loginFailureLimit, loginFailureWindow),
+		registerLimiter: newAttemptLimiter(registerAttemptLimit, registerAttemptWindow),
 	}
 	if source, canListen := repo.(operationEventSource); canListen {
 		go s.followOperationUpdates(source.OperationEvents())
@@ -93,6 +102,8 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 
 	api := router.Group("/api/v1")
 	api.POST("/auth/login", s.login)
+	api.POST("/auth/register", s.register)
+	api.GET("/auth/bootstrap", s.authBootstrap)
 	api.POST("/webhooks/alertmanager", s.alertmanagerWebhook)
 
 	internal := api.Group("/internal")
@@ -102,8 +113,13 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 
 	authenticated := api.Group("")
 	authenticated.Use(auth.RequireBearer(signer))
+	authenticated.Use(s.refreshIdentity)
 	authenticated.GET("/auth/me", s.me)
 	authenticated.POST("/auth/logout", s.logout)
+	authenticated.GET("/users", auth.RequireRoles(auth.RoleAdmin), s.listUsers)
+	authenticated.POST("/users", auth.RequireRoles(auth.RoleAdmin), s.createUser)
+	authenticated.PATCH("/users/:userId/role", auth.RequireRoles(auth.RoleAdmin), s.updateUserRole)
+	authenticated.POST("/users/:userId/password", auth.RequireRoles(auth.RoleAdmin), s.resetUserPassword)
 	authenticated.GET("/incidents", s.listIncidents)
 	authenticated.GET("/incidents/:id", s.getIncident)
 	authenticated.GET("/incidents/:id/logs", s.getIncidentLogs)
@@ -145,70 +161,32 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 	return router
 }
 
+func (s *server) refreshIdentity(c *gin.Context) {
+	identity, ok := auth.IdentityFrom(c)
+	if !ok {
+		writeError(c, http.StatusUnauthorized, "unauthorized", "请先登录或重新登录")
+		c.Abort()
+		return
+	}
+	user, err := s.repo.FindUserByID(c.Request.Context(), identity.UserID)
+	if err != nil {
+		writeError(c, http.StatusUnauthorized, "unauthorized", "用户不存在或已停用")
+		c.Abort()
+		return
+	}
+	identity.Email = user.Email
+	identity.Name = user.DisplayName
+	identity.Role = user.Role
+	auth.SetIdentity(c, identity)
+	c.Next()
+}
+
 func (s *server) health(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"status":  "ok",
 		"service": "platform",
 		"version": s.opts.Version,
 	})
-}
-
-type loginRequest struct {
-	Email    string `json:"email" binding:"required,email"`
-	Password string `json:"password" binding:"required"`
-}
-
-func (s *server) login(c *gin.Context) {
-	var request loginRequest
-	if err := c.ShouldBindJSON(&request); err != nil {
-		writeError(c, http.StatusBadRequest, "invalid_request", "请输入有效的邮箱和密码")
-		return
-	}
-
-	user, err := s.repo.FindUserByEmail(c.Request.Context(), strings.TrimSpace(request.Email))
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(c, http.StatusUnauthorized, "invalid_credentials", "邮箱或密码不正确")
-		return
-	}
-	if err != nil {
-		writeError(c, http.StatusInternalServerError, "login_failed", "登录服务暂不可用")
-		return
-	}
-	if !auth.VerifyPassword(user.PasswordHash, request.Password) {
-		writeError(c, http.StatusUnauthorized, "invalid_credentials", "邮箱或密码不正确")
-		return
-	}
-
-	token, expiresAt, err := s.signer.Sign(auth.Identity{
-		UserID: user.ID,
-		Email:  user.Email,
-		Name:   user.DisplayName,
-		Role:   user.Role,
-	})
-	if err != nil {
-		writeError(c, http.StatusInternalServerError, "token_failed", "登录凭据签发失败")
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"token":      token,
-		"expires_at": expiresAt.UTC().Format(time.RFC3339),
-		"user":       userResponse(user),
-	})
-}
-
-func (s *server) me(c *gin.Context) {
-	identity, _ := auth.IdentityFrom(c)
-	user, err := s.repo.FindUserByID(c.Request.Context(), identity.UserID)
-	if err != nil {
-		writeError(c, http.StatusUnauthorized, "unauthorized", "用户不存在或已停用")
-		return
-	}
-	c.JSON(http.StatusOK, userResponse(user))
-}
-
-func (s *server) logout(c *gin.Context) {
-	c.Status(http.StatusNoContent)
 }
 
 func (s *server) listOperations(c *gin.Context) {
@@ -354,16 +332,6 @@ func (s *server) putAutoExecution(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, saved)
-}
-
-func userResponse(user store.User) gin.H {
-	return gin.H{
-		"id":           user.ID,
-		"email":        user.Email,
-		"display_name": user.DisplayName,
-		"role":         user.Role,
-		"created_at":   user.CreatedAt,
-	}
 }
 
 func pagination(c *gin.Context) (int, int) {

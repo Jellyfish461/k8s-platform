@@ -1261,6 +1261,19 @@ func (f *fakeRepository) UpsertAdmin(_ context.Context, email, displayName, pass
 	return user, nil
 }
 
+func (f *fakeRepository) CreateUser(_ context.Context, input store.RegisterUserInput, role auth.Role) (store.User, error) {
+	email := strings.ToLower(input.Email)
+	for key := range f.usersByEmail {
+		if strings.EqualFold(key, email) {
+			return store.User{}, store.ErrEmailTaken
+		}
+	}
+	user := store.User{ID: fmt.Sprintf("usr-%d", len(f.usersByID)+1), Email: email, DisplayName: input.DisplayName, Role: role, PasswordHash: input.PasswordHash}
+	f.usersByEmail[user.Email] = user
+	f.usersByID[user.ID] = user
+	return user, nil
+}
+
 func (f *fakeRepository) ListOperations(_ context.Context, filter store.OperationFilter) (store.OperationPage, error) {
 	result := make([]store.Operation, 0)
 	for _, operation := range f.operations {

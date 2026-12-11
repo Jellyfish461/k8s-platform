@@ -17,7 +17,6 @@ random_hex() {
 pg_password=$(random_hex)
 redis_password=$(random_hex)
 jwt_secret=$(random_hex)
-admin_password=$(random_hex)
 mcp_internal_token=$(random_hex)
 mcp_session_secret=$(random_hex)
 agent_internal_token=$(random_hex)
@@ -26,7 +25,6 @@ sed \
   -e "s|__PG_PASSWORD__|$pg_password|g" \
   -e "s|__REDIS_PASSWORD__|$redis_password|g" \
   -e "s|__JWT_SECRET__|$jwt_secret|g" \
-  -e "s|__ADMIN_PASSWORD__|$admin_password|g" \
   -e "s|__MCP_INTERNAL_TOKEN__|$mcp_internal_token|g" \
   -e "s|__MCP_SESSION_JWT_SECRET__|$mcp_session_secret|g" \
   -e "s|__AGENT_INTERNAL_TOKEN__|$agent_internal_token|g" \
@@ -36,5 +34,6 @@ sed \
 
 chmod 600 "$env_file"
 echo "created deploy/.env with generated platform credentials"
+echo "open the web entry and create the first administrator account"
 echo "set DEEPSEEK_API_KEY and EMBEDDING_API_KEY locally before enabling Agent diagnosis"
 echo "set PLATFORM_KUBECONFIG_PATH to the business kubeconfig before compose up"

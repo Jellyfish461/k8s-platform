@@ -481,6 +481,15 @@
   gap: 10px;
 }
 
+.login-loading {
+  min-height: 280px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--ink-soft);
+}
+
 .filter-field {
   min-width: 128px;
   flex: 0 1 auto;

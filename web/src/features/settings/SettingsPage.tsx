@@ -3,6 +3,8 @@ import {
   DeleteOutlined,
   EditOutlined,
   InfoCircleOutlined,
+  KeyOutlined,
+  MailOutlined,
   LockOutlined,
   PlusOutlined,
   ReloadOutlined,
@@ -10,6 +12,7 @@ import {
   SaveOutlined,
   SettingOutlined,
   UndoOutlined,
+  UserOutlined,
   WarningOutlined,
 } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -20,6 +23,7 @@ import {
   Input,
   Modal,
   Popconfirm,
+  Select,
   Switch,
   Table,
   message,
@@ -28,7 +32,8 @@ import { useEffect, useMemo, useState } from "react";
 
 import { ApiError } from "@/api/client";
 import { api } from "@/api/endpoints";
-import type { Setting } from "@/api/types";
+import type { Role, Setting, User } from "@/api/types";
+import type { CreateUserRequest, ResetPasswordRequest } from "@/api/types";
 import {
   EmptyState,
   ErrorState,
@@ -48,6 +53,16 @@ interface WhitelistDraft {
   param_pattern?: string;
   description?: string;
   enabled: boolean;
+}
+
+interface MemberDraft extends Omit<CreateUserRequest, "display_name"> {
+  display_name?: string;
+  confirm: string;
+}
+
+interface PasswordDraft {
+  password: string;
+  confirm: string;
 }
 
 function snapshot(enabled: boolean, whitelist: WhitelistEntry[]): string {
@@ -73,6 +88,8 @@ export function SettingsPage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const [form] = Form.useForm<WhitelistDraft>();
+  const [memberForm] = Form.useForm<MemberDraft>();
+  const [passwordForm] = Form.useForm<PasswordDraft>();
   const [enabled, setEnabled] = useState(false);
   const [whitelist, setWhitelist] = useState<WhitelistEntry[]>([]);
   const [baseline, setBaseline] = useState("");
@@ -80,10 +97,69 @@ export function SettingsPage() {
   const [editing, setEditing] = useState<WhitelistEntry | null>(null);
   const [editorError, setEditorError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [memberModalOpen, setMemberModalOpen] = useState(false);
+  const [passwordTarget, setPasswordTarget] = useState<User | null>(null);
 
   const settingQuery = useQuery({
     queryKey: ["settings", "auto-execution"],
     queryFn: () => api.getAutoExecutionSetting(),
+  });
+
+  const usersQuery = useQuery({
+    queryKey: ["users", "settings"],
+    queryFn: () => api.listUsers({ page: 1, page_size: 100 }),
+  });
+
+  const roleMutation = useMutation({
+    mutationFn: ({ id, role }: { id: string; role: Role }) =>
+      api.updateUserRole(id, role),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["users"] });
+      message.success("成员角色已更新");
+    },
+    onError: (error) => {
+      message.error(
+        error instanceof ApiError ? error.message : "角色更新失败，请稍后重试。",
+      );
+    },
+  });
+
+  const createMemberMutation = useMutation({
+    mutationFn: (values: MemberDraft) => {
+      const payload: CreateUserRequest = {
+        email: values.email.trim(),
+        display_name: values.display_name?.trim() || values.email.split("@")[0],
+        password: values.password,
+        role: values.role,
+      };
+      return api.createUser(payload);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["users"] });
+      message.success("成员已创建");
+      setMemberModalOpen(false);
+      memberForm.resetFields();
+    },
+    onError: (error) => {
+      message.error(
+        error instanceof ApiError ? error.message : "成员创建失败，请稍后重试。",
+      );
+    },
+  });
+
+  const resetPasswordMutation = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: ResetPasswordRequest }) =>
+      api.resetUserPassword(id, body),
+    onSuccess: () => {
+      message.success("口令已重置");
+      setPasswordTarget(null);
+      passwordForm.resetFields();
+    },
+    onError: (error) => {
+      message.error(
+        error instanceof ApiError ? error.message : "口令重置失败，请稍后重试。",
+      );
+    },
   });
 
   useEffect(() => {
@@ -425,6 +501,260 @@ export function SettingsPage() {
                 />
               )}
             </section>
+
+            <section className="surface settings-whitelist">
+              <div className="section-head">
+                <div>
+                  <div className="section-title">
+                    <UserOutlined />
+                    团队成员
+                    <span className="settings-count">
+                      {usersQuery.data?.total ?? 0}
+                    </span>
+                  </div>
+                </div>
+                <div className="settings-section-head-actions">
+                  <HelpHint title="团队成员">
+                    管理员可创建成员、重置口令或调整角色。自助注册默认关闭；
+                    至少需要保留一名管理员。
+                  </HelpHint>
+                  <Button
+                    icon={<PlusOutlined />}
+                    onClick={() => {
+                      memberForm.resetFields();
+                      memberForm.setFieldsValue({ role: "viewer" });
+                      setMemberModalOpen(true);
+                    }}
+                  >
+                    创建成员
+                  </Button>
+                  <Button
+                    icon={<ReloadOutlined />}
+                    onClick={() => void usersQuery.refetch()}
+                    loading={usersQuery.isFetching}
+                  >
+                    刷新
+                  </Button>
+                </div>
+              </div>
+
+              {usersQuery.isError ? (
+                <Alert
+                  type="error"
+                  showIcon
+                  message="成员列表暂时不可用"
+                  description={
+                    usersQuery.error instanceof ApiError
+                      ? usersQuery.error.message
+                      : "请检查后端是否就绪。"
+                  }
+                />
+              ) : (
+                <Table<User>
+                  className="settings-table"
+                  rowKey="id"
+                  dataSource={usersQuery.data?.items ?? []}
+                  loading={usersQuery.isLoading}
+                  pagination={false}
+                  size="small"
+                  scroll={{ x: 640 }}
+                  columns={[
+                    {
+                      title: "成员",
+                      dataIndex: "display_name",
+                      render: (value: string, entry) => (
+                        <div className="member-cell">
+                          <strong>{value || entry.email}</strong>
+                          <span>
+                            {entry.email}
+                            {entry.id === user?.id ? " · 当前账号" : ""}
+                          </span>
+                        </div>
+                      ),
+                    },
+                    {
+                      title: "角色",
+                      dataIndex: "role",
+                      width: 150,
+                      render: (role: Role, entry) => (
+                        <Select
+                          size="small"
+                          value={role}
+                          disabled={roleMutation.isPending}
+                          onChange={(value: Role) =>
+                            roleMutation.mutate({ id: entry.id, role: value })
+                          }
+                          options={[
+                            { value: "admin", label: "管理员" },
+                            { value: "approver", label: "审批者" },
+                            { value: "viewer", label: "只读" },
+                          ]}
+                        />
+                      ),
+                    },
+                    {
+                      title: "加入时间",
+                      dataIndex: "created_at",
+                      width: 150,
+                      render: (value: string) => (
+                        <span className="mono-meta">{exactTime(value)}</span>
+                      ),
+                    },
+                    {
+                      title: "",
+                      key: "member-actions",
+                      width: 78,
+                      render: (_, entry) => (
+                        <Button
+                          type="text"
+                          size="small"
+                          icon={<KeyOutlined />}
+                          aria-label={`重置 ${entry.display_name || entry.email} 的口令`}
+                          onClick={() => {
+                            passwordForm.resetFields();
+                            setPasswordTarget(entry);
+                          }}
+                        />
+                      ),
+                    },
+                  ]}
+                />
+              )}
+            </section>
+
+            <Modal
+              title="创建成员"
+              open={memberModalOpen}
+              onCancel={() => setMemberModalOpen(false)}
+              confirmLoading={createMemberMutation.isPending}
+              okText="创建"
+              cancelText="取消"
+              onOk={() => memberForm.submit()}
+              forceRender
+              destroyOnClose={false}
+            >
+              <Form<MemberDraft>
+                form={memberForm}
+                layout="vertical"
+                initialValues={{ role: "viewer" }}
+                onFinish={(values) => createMemberMutation.mutate(values)}
+              >
+                <Form.Item
+                  name="display_name"
+                  label="显示名"
+                  rules={[{ max: 80, message: "显示名不能超过 80 个字符" }]}
+                >
+                  <Input prefix={<UserOutlined />} placeholder="例如：值班同学" />
+                </Form.Item>
+                <Form.Item
+                  name="email"
+                  label="邮箱"
+                  rules={[
+                    { required: true, message: "请输入邮箱" },
+                    { type: "email", message: "邮箱格式不正确" },
+                  ]}
+                >
+                  <Input prefix={<MailOutlined />} placeholder="member@example.com" />
+                </Form.Item>
+                <Form.Item
+                  name="role"
+                  label="角色"
+                  rules={[{ required: true, message: "请选择角色" }]}
+                >
+                  <Select
+                    options={[
+                      { value: "admin", label: "管理员" },
+                      { value: "approver", label: "审批者" },
+                      { value: "viewer", label: "只读" },
+                    ]}
+                  />
+                </Form.Item>
+                <Form.Item
+                  name="password"
+                  label="初始口令"
+                  rules={[
+                    { required: true, message: "请输入初始口令" },
+                    { min: 10, message: "口令至少 10 位" },
+                    { max: 128, message: "口令不能超过 128 位" },
+                  ]}
+                >
+                  <Input.Password placeholder="至少 10 位" />
+                </Form.Item>
+                <Form.Item
+                  name="confirm"
+                  label="确认口令"
+                  dependencies={["password"]}
+                  rules={[
+                    { required: true, message: "请再次输入口令" },
+                    ({ getFieldValue }) => ({
+                      validator(_, value) {
+                        if (!value || getFieldValue("password") === value) {
+                          return Promise.resolve();
+                        }
+                        return Promise.reject(new Error("两次输入的口令不一致"));
+                      },
+                    }),
+                  ]}
+                >
+                  <Input.Password placeholder="再次输入口令" />
+                </Form.Item>
+              </Form>
+            </Modal>
+
+            <Modal
+              title={`重置口令 · ${passwordTarget?.display_name || passwordTarget?.email || ""}`}
+              open={Boolean(passwordTarget)}
+              onCancel={() => setPasswordTarget(null)}
+              confirmLoading={resetPasswordMutation.isPending}
+              okText="重置"
+              cancelText="取消"
+              onOk={() => passwordForm.submit()}
+              forceRender
+              destroyOnClose={false}
+            >
+              <Form<PasswordDraft>
+                form={passwordForm}
+                layout="vertical"
+                onFinish={(values) => {
+                  if (passwordTarget) {
+                    resetPasswordMutation.mutate({
+                      id: passwordTarget.id,
+                      body: { password: values.password },
+                    });
+                  }
+                }}
+              >
+                <Form.Item
+                  name="password"
+                  label="新口令"
+                  rules={[
+                    { required: true, message: "请输入新口令" },
+                    { min: 10, message: "口令至少 10 位" },
+                    { max: 128, message: "口令不能超过 128 位" },
+                  ]}
+                >
+                  <Input.Password placeholder="至少 10 位" />
+                </Form.Item>
+                <Form.Item
+                  name="confirm"
+                  label="确认口令"
+                  dependencies={["password"]}
+                  rules={[
+                    { required: true, message: "请再次输入口令" },
+                    ({ getFieldValue }) => ({
+                      validator(_, value) {
+                        if (!value || getFieldValue("password") === value) {
+                          return Promise.resolve();
+                        }
+                        return Promise.reject(new Error("两次输入的口令不一致"));
+                      },
+                    }),
+                  ]}
+                >
+                  <Input.Password placeholder="再次输入口令" />
+                </Form.Item>
+              </Form>
+            </Modal>
 
             <div className={`settings-savebar${dirty ? " is-dirty" : ""}`}>
               <div className="settings-savebar-copy">

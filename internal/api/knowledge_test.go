@@ -126,12 +126,15 @@ func (f *fakeRepository) SearchKnowledge(_ context.Context, filter store.Knowled
 	return page, nil
 }
 
-func (f *fakeRepository) SetKnowledgeEmbedding(_ context.Context, id string, embedding []float32, errorMessage string) (store.KnowledgeEntry, error) {
+func (f *fakeRepository) SetKnowledgeEmbedding(_ context.Context, id string, expectedUpdatedAt time.Time, embedding []float32, errorMessage string) (store.KnowledgeEntry, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	entry, found := f.knowledge[id]
 	if !found {
 		return store.KnowledgeEntry{}, store.ErrNotFound
+	}
+	if !entry.UpdatedAt.Equal(expectedUpdatedAt) {
+		return store.KnowledgeEntry{}, store.ErrConflict
 	}
 	if errorMessage != "" {
 		entry.EmbeddingStatus, entry.EmbeddingError = "failed", errorMessage

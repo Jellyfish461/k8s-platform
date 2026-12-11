@@ -22,7 +22,7 @@
 | 机器 | 角色 | 规格 | 跑什么 | 代码 |
 |---|---|---|---|---|
 | WSL2 distro `k8s-dev`（本机） | 开发机 | — | 编辑 / 编译 / 测试；`make dev`；kubectl / helm | **仓库唯一所在地** `~/k8s-platform` |
-| `k8s-ops`（第 4 台 VM） | 运维机：演示 / “生产” | 2C/4G | docker-compose：`platform` + `mcp-server` + `agent` + 平台自有的 PG + Redis | 无，只拉镜像 |
+| `k8s-ops`（第 4 台 VM） | 运维机：演示 / “生产” | 2C/4G | docker-compose：`web` + `platform` + `mcp-server` + `agent` + 平台自有的 PG + Redis | 默认只拉镜像；`make deploy-build` 是显式授权的就地构建例外 |
 | `k8s-master` | 业务集群控制面 | 2C/4G | K3s server，taint 不调度业务 | 无 |
 | `k8s-worker1` / `k8s-worker2` | 业务集群工作节点 | 2C/8G ×2 | 全部工作负载 | 无 |
 
@@ -37,7 +37,7 @@ flowchart LR
     wsl["WSL2 k8s-dev\n开发机：代码 / make dev"]
   end
   subgraph lan["VMware 桥接网段"]
-    ops["k8s-ops 运维机\nplatform + mcp-server + agent + PG + Redis"]
+    ops["k8s-ops 运维机\nweb + platform + mcp-server + agent + PG + Redis"]
     m["k8s-master"]
     w1["k8s-worker1"]
     w2["k8s-worker2"]
@@ -53,6 +53,7 @@ flowchart LR
 
 - 本项目的 WSL2 distro 是**新建的 `k8s-dev`**，不得修改 `warden-dev` 的任何内容；Go / kubectl / helm / Node / pnpm / gh 只装在 `k8s-dev`。
 - Docker Desktop 的 WSL integration 对两个 distro 是**同一个 daemon**：本项目 compose 项目名固定为 `k8s-platform`，本地 PG / Redis 使用**非默认宿主端口**（15432 / 16379），避免与 warden 项目的容器冲突；Docker Desktop 的 WSL integration 只对 `k8s-dev` 开启（如已对 `warden-dev` 开启则不动它）。
+- 例外：`scripts/acceptance-web-fresh.sh` 的一次性验收栈使用 `k8s-platform-fresh-<pid>` 隔离卷和网络，脚本退出时删除整栈；常规本地 / 运维栈仍固定为 `k8s-platform`。
 - 四台 VM 命名固定为 `k8s-master` / `k8s-worker1` / `k8s-worker2` / `k8s-ops`；创建前检查 VMware 现有 VM 与 DHCP 已分配地址，**不得改动任何既有 VM**；kubeconfig context 命名 `k8s-business`。
 - 不复用 warden 的任何凭据、仓库、镜像仓库命名空间。
 
@@ -60,7 +61,7 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-  u["用户（浏览器）"] -->|REST / SSE| web["React SPA\n5 页 + 全局聊天侧栏"]
+  u["用户（浏览器）"] -->|REST / SSE| web["React SPA（Nginx 托管）\n故障 / 巡检 / 知识 / 目标 / 指南 / 设置 + 全局聊天"]
   web --> api["platform（Go）\nGin API · 收敛 · 巡检调度 · 规则引擎 · 审批 UI\n会话 / 消息持久化"]
   api <--> pg[("PostgreSQL（平台自有）")]
   api <--> rd[("Redis（平台自有，易失）")]
@@ -76,7 +77,7 @@ flowchart TB
   k8s -->|informer: Warning 事件| api
 ```
 
-- **一个仓库，三个部署单元**：`cmd/platform`、`cmd/mcp-server`（Go，共享 `internal/` 领域包）、`agent/`（TypeScript，pi SDK）。**platform 的 Go 代码里没有任何 LLM 代码。**
+- **一个仓库，四个部署单元**：`cmd/platform`、`cmd/mcp-server`（Go，共享 `internal/` 领域包）、`agent/`（TypeScript，pi SDK）、`web/`（React SPA，生产由 Nginx 托管）。**platform 的 Go 代码里没有任何 LLM 代码。**
 - **agent 服务是 MCP Host + Client，mcp-server 是 MCP Server**；内置 Agent 通过 MCP 调用工具而不是进程内直调（ADR-0002）。LLM 从不直接触碰集群：pi 内置工具全部关闭，LLM 只有 `mcp__platform__*`。
 - **执行器在 mcp-server**：审批在 platform 的 UI 完成，批准后 platform 调 mcp-server 内部接口触发执行，执行前再过一次护栏。
 - 管理面独立于业务集群部署（ADR-0003）；护栏在代码中实施（ADR-0004）。
@@ -93,7 +94,7 @@ k8s-platform/
 ├── web/                 React 18 + Vite + TS + Ant Design 5 + TanStack Query + openapi-typescript；聊天用 Ant Design X
                          mock 从 OpenAPI 生成（Prism / MSW），每接口带 mock / 真实开关
 ├── migrations/          goose
-├── deploy/              Dockerfile ×3、docker-compose.yml（运维机）、docker-compose.dev.yml（WSL2）、.env.example
+├── deploy/              Dockerfile ×4、docker-compose.yml（运维机）、docker-compose.dev.yml（WSL2）、.env.example
 ├── env/                 业务集群定义：Helm values、business 清单、PrometheusRule、Alertmanager 配置、chaos/
 └── demo/order-system/   迷你订单系统，独立 Go module
 ```
@@ -115,7 +116,7 @@ k8s-platform/
 | **知识条目** KnowledgeEntry | type: sop / case；title；body；tags；embedding(1024)；incident_ref | 案例由已关闭故障一键沉淀 |
 | **规则** Rule（含抑制规则） | YAML：match → cause / confidence / steps / remediation / kb_refs | 存 PG，migration 从文件 seed |
 | **会话** Conversation / Message / **Agent 运行** AgentRun | user；页面上下文；mode: chat / diagnose；messages；run 事件 | 发起者上下文；运行事件流持久化 |
-| **用户** User | role: admin / approver / viewer | JWT（用户）与**会话 token**（platform 签发给 agent → mcp-server 的短期 JWT：conversation_id / user_id / mode）是两套凭据 |
+| **用户** User | role: admin / approver / viewer | 空平台首个注册账号自动为 admin，之后是否开放自助注册由 `PLATFORM_ALLOW_REGISTRATION` 决定（ADR-0006）；JWT（用户）与**会话 token**（platform 签发给 agent → mcp-server 的短期 JWT：conversation_id / user_id / mode）是两套凭据 |
 
 ### 5.1 收敛参数（默认，可配置）
 
@@ -172,7 +173,7 @@ Pod 映射到节点；解析结果在进程内缓存 2 分钟。上游信号恢�
 
 ## 8. 巡检
 
-进程内调度（cron）+ Redis leader 锁；每种巡检是注册在代码里的检查项，排期在配置：Redis 内存与连接、Kafka 消费延迟与未同步副本分区、MySQL 慢查询、Nginx `nginx -t`（经 client-go exec）。结果写巡检报告；越阈值合成为巡检发现注入收敛管道。
+进程内调度（cron）+ Redis leader 锁；每种巡检是注册在代码里的检查项，排期在配置：Redis 内存与连接、Kafka 消费延迟与未同步副本分区、MySQL 慢查询与连接数、Nginx `nginx -t`（经 client-go exec）。结果写巡检报告；越阈值合成为巡检发现注入收敛管道。
 
 ## 9. 知识库
 
@@ -188,6 +189,7 @@ SOP + 案例两种知识条目；混合检索（PG 全文 + pgvector）；Agent 
 - 集群：kubeconfig 文件放运维机，compose 挂载；目标（cluster）指向该路径。
 - 中间件：唯一真源是业务集群 Secret，目标只记 `secretRef`，连接时经 client-go 现取；平台 PG / `.env` 不存中间件密码。
 - 平台自身：PG / Redis DSN、LLM key、embedding key、`platform ↔ mcp-server` 内部 token、用户 JWT 密钥、会话 token 签名密钥、`platform ↔ agent` 内部 token，全部在运维机 `.env`，永不入库。
+- 平台账号：首个管理员由首次注册创建（ADR-0006），密码只存 bcrypt 哈希；`PLATFORM_ADMIN_*` 只是可选种子，不会在重启时重置密码。
 
 ## 12. 开发环境与循环
 
@@ -203,7 +205,7 @@ SOP + 案例两种知识条目；混合检索（PG 全文 + pgvector）；Agent 
 |---|---|
 | 0 环境 | WSL `kubectl get nodes` 通；Prometheus UI 从运维机可开；Alertmanager 能 POST 到运维机临时接收器与 WSL2 |
 | 1 骨架 + 契约 | `make dev` 全栈起、登录成功、空故障页渲染；CI 绿 |
-| 1b Web 全量（mock） | 五页 + 聊天侧栏对着 OpenAPI 生成的 mock 完整可点、三态齐全、录屏；**网页线（01 → 08 → 09 → 09b）不依赖任何 VM**，后端 tickets 完成时把对应页面从 mock 切到真实 |
+| 1b Web 全量（mock） | 6 页 + 聊天侧栏对着 OpenAPI 生成的 mock 完整可点、三态齐全、录屏；**网页线（01 → 08 → 09 → 09b）不依赖任何 VM**，后端 tickets 完成时把对应页面从 mock 切到真实 |
 | 2 信号 → 故障 → Agent | **演示 #1**：弄崩 Pod → 告警 → 故障带规则诊断 → 聊天问“现在有什么故障” → Agent 调工具后中文回答 |
 | 3 可观测查询门面 | **演示 #2**：一键诊断，Agent 查日志说出 Pod 为何重启 |
 | 4 订单系统 + 目标 + 巡检 | **演示 #3**：worker 缩到 0 → 巡检发现消费延迟 → 故障 → 报告 |

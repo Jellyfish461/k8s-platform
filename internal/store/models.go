@@ -25,6 +25,19 @@ type UserSummary struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+type RegisterUserInput struct {
+	Email        string
+	DisplayName  string
+	PasswordHash string
+}
+
+type UserPage struct {
+	Items    []User `json:"items"`
+	Total    int    `json:"total"`
+	Page     int    `json:"page"`
+	PageSize int    `json:"page_size"`
+}
+
 type OperationResult struct {
 	Summary    string         `json:"summary"`
 	Detail     map[string]any `json:"detail,omitempty"`

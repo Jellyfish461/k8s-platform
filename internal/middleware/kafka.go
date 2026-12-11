@@ -48,7 +48,10 @@ func (c *KafkaCollector) Collect(ctx context.Context, target store.Target, _ Cre
 					continue
 				}
 				newest, err := client.GetOffset(topic, partition, sarama.OffsetNewest)
-				if err != nil || newest < 0 {
+				if err != nil {
+					return nil, nil, fmt.Errorf("读取 topic %s/%d 最新偏移量: %w", topic, partition, err)
+				}
+				if newest < 0 {
 					continue
 				}
 				if lag := newest - block.Offset; lag > 0 {
@@ -62,18 +65,22 @@ func (c *KafkaCollector) Collect(ctx context.Context, target store.Target, _ Cre
 
 	underReplicatedPartitions := 0
 	topicNames := make([]string, 0)
-	topics, listErr := admin.ListTopics()
-	if listErr == nil {
-		for name := range topics {
-			topicNames = append(topicNames, name)
+	topics, err := admin.ListTopics()
+	if err != nil {
+		return nil, nil, fmt.Errorf("读取 Kafka topic: %w", err)
+	}
+	for name := range topics {
+		topicNames = append(topicNames, name)
+	}
+	if len(topicNames) > 0 {
+		topicMetadata, err := admin.DescribeTopics(topicNames)
+		if err != nil {
+			return nil, nil, fmt.Errorf("读取 Kafka topic 元数据: %w", err)
 		}
-		topicMetadata, describeErr := admin.DescribeTopics(topicNames)
-		if describeErr == nil {
-			for _, topic := range topicMetadata {
-				for _, partition := range topic.Partitions {
-					if len(partition.Isr) < len(partition.Replicas) {
-						underReplicatedPartitions++
-					}
+		for _, topic := range topicMetadata {
+			for _, partition := range topic.Partitions {
+				if len(partition.Isr) < len(partition.Replicas) {
+					underReplicatedPartitions++
 				}
 			}
 		}

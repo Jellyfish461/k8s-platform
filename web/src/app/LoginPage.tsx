@@ -2,24 +2,38 @@ import {
   ArrowRightOutlined,
   LockOutlined,
   MailOutlined,
-  SafetyCertificateOutlined,
+  UserOutlined,
 } from "@ant-design/icons";
-import { Alert, Button, Form, Input } from "antd";
+import { useQuery } from "@tanstack/react-query";
+import { Alert, Button, Form, Input, Segmented, Spin } from "antd";
 import { useEffect, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
+import { api } from "@/api/endpoints";
 import {
   REAL_SLICE_OPERATIONS,
   useMockSettings,
 } from "@/api/mock/MockProvider";
+import type { RegisterRequest, Role } from "@/api/types";
 import { useAuth } from "@/auth/AuthProvider";
-import type { Role } from "@/api/types";
+import { mockEnabled } from "@/env";
+
+import { AuthLayout } from "./AuthLayout";
 
 interface LoginValues {
   email: string;
   password: string;
 }
+
+interface RegisterValues {
+  display_name?: string;
+  email: string;
+  password: string;
+  confirm: string;
+}
+
+type AuthMode = "login" | "register";
 
 const demoAccounts: {
   email: string;
@@ -53,140 +67,198 @@ const roleLabels: Record<Role, string> = {
   viewer: "只读",
 };
 
+function authErrorMessage(reason: unknown, fallback: string) {
+  if (reason instanceof ApiError) {
+    if (reason.status === 403 && reason.code === "registration_closed") {
+      return "平台已关闭自助注册，请联系管理员创建账号。";
+    }
+    if (reason.status === 409 && reason.code === "email_taken") {
+      return "该邮箱已注册，请直接登录。";
+    }
+    return reason.message;
+  }
+  return fallback;
+}
+
 export function LoginPage() {
-  const { user, login } = useAuth();
+  const { user, login, register } = useAuth();
   const { isMocked, setAllMocked, setMocked } = useMockSettings();
   const navigate = useNavigate();
   const location = useLocation();
-  const [form] = Form.useForm<LoginValues>();
+  const [loginForm] = Form.useForm<LoginValues>();
+  const [registerForm] = Form.useForm<RegisterValues>();
+  const [mode, setMode] = useState<AuthMode>("login");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const mockAuth = isMocked("login");
+  const mockAuth = mockEnabled && isMocked("login");
+
+  const bootstrapQuery = useQuery({
+    queryKey: ["auth", "bootstrap"],
+    queryFn: () => api.getAuthBootstrap(),
+    enabled: !mockAuth,
+    retry: 0,
+    staleTime: 5_000,
+  });
+  const bootstrap = bootstrapQuery.data;
+  const firstRun = !mockAuth && Boolean(bootstrap && !bootstrap.initialized);
+  const registrationOpen = mockAuth || Boolean(bootstrap?.registration_open);
 
   useEffect(() => {
-    form.setFieldsValue(
-      mockAuth
-        ? { email: "admin@kubesignal.local", password: "demo-pass" }
-        : { email: "", password: "" },
-    );
-    setError(null);
-  }, [form, mockAuth]);
+    if (mockAuth) {
+      setMode("login");
+      loginForm.setFieldsValue({
+        email: "admin@kubesignal.local",
+        password: "demo-pass",
+      });
+      return;
+    }
+    if (bootstrap?.initialized) {
+      setMode((current) =>
+        !bootstrap.registration_open && current === "register"
+          ? "login"
+          : current,
+      );
+    } else if (bootstrap) {
+      setMode("register");
+    }
+  }, [bootstrap, loginForm, mockAuth]);
 
   if (user) return <Navigate to="/incidents" replace />;
 
   const from =
     (location.state as { from?: string } | null)?.from ?? "/incidents";
 
-  const submit = async (values: LoginValues) => {
+  const submitLogin = async (values: LoginValues) => {
     setSubmitting(true);
     setError(null);
     try {
-      await login(values.email, values.password);
+      await login(values.email.trim(), values.password);
       navigate(from, { replace: true });
     } catch (reason) {
-      setError(
-        reason instanceof ApiError
-          ? reason.message
-          : "登录失败，请稍后重试。",
-      );
+      setError(authErrorMessage(reason, "登录失败，请稍后重试。"));
     } finally {
       setSubmitting(false);
     }
   };
 
-  const fill = (email: string) => {
-    form.setFieldsValue({ email, password: "demo-pass" });
+  const submitRegister = async (values: RegisterValues) => {
+    setSubmitting(true);
+    setError(null);
+    const payload: RegisterRequest = {
+      email: values.email.trim(),
+      password: values.password,
+    };
+    if (values.display_name?.trim()) {
+      payload.display_name = values.display_name.trim();
+    }
+    try {
+      await register(payload);
+      navigate("/guide?welcome=1", { replace: true });
+    } catch (reason) {
+      setError(authErrorMessage(reason, "注册失败，请稍后重试。"));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const fillDemo = (email: string) => {
+    loginForm.setFieldsValue({ email, password: "demo-pass" });
     setError(null);
   };
 
   const switchToMock = () => {
     setAllMocked(true);
+    setError(null);
   };
 
   const switchToReal = () => {
     for (const operation of REAL_SLICE_OPERATIONS) {
       setMocked(operation, false);
     }
+    setError(null);
   };
 
+  const changeMode = (next: AuthMode) => {
+    setMode(next);
+    setError(null);
+    registerForm.resetFields();
+  };
+
+  if (!mockAuth && bootstrapQuery.isLoading) {
+    return (
+      <AuthLayout>
+        <div className="login-loading" aria-live="polite">
+          <Spin size="small" />
+          <span>正在读取平台初始化状态</span>
+        </div>
+      </AuthLayout>
+    );
+  }
+
+  const title = firstRun
+    ? "创建管理员账号"
+    : mode === "login"
+      ? "登录 KubeSignal"
+      : "注册平台账号";
+
   return (
-    <div className="login-page">
-      <section className="login-hero">
-        <div className="login-brand">
-          <span className="brand-mark brand-mark--login" aria-hidden />
-          <span>
-            <span className="login-brand-name">KubeSignal</span>
-            <span className="login-brand-sub">云原生运维智能诊断与自治平台</span>
-          </span>
-        </div>
-
-        <div className="login-statement">
-          <div className="login-kicker">SIGNAL → INCIDENT → ACTION</div>
-          <h1>
-            从一条告警，
-            <br />
-            到一次可审计的处置。
-          </h1>
-          <p>
-            收敛告警与事件，规则诊断与 Agent 诊断并列呈现。所有写入经护栏与审批，
-            Agent 只负责提出建议，人负责最后一步。
-          </p>
-        </div>
-
-        <div className="login-rail" aria-hidden>
-          <div className="login-rail-line" />
-          {[
-            ["01", "信号收敛", "Alertmanager · Event · Finding"],
-            ["02", "双层诊断", "规则引擎 + 只读 Agent 工具"],
-            ["03", "审批执行", "护栏硬约束 · 全程留痕"],
-          ].map(([index, title, copy]) => (
-            <div className="login-rail-item" key={index}>
-              <span className="login-rail-index">{index}</span>
-              <span>
-                <strong>{title}</strong>
-                <em>{copy}</em>
-              </span>
-            </div>
-          ))}
-        </div>
-
-        <div className="login-footnote">
-          <SafetyCertificateOutlined />
-          <span>受保护命名空间 kube-system / monitoring 的写入由工具层硬拒绝</span>
-        </div>
-      </section>
-
-      <section className="login-panel">
-        <div className="login-card">
-          <div className="login-card-head">
-            <div>
-              <div className="login-kicker">工作台入口</div>
-              <h2>登录 KubeSignal</h2>
-            </div>
-            <span className="status-pill" data-tone="ok">
-              <span className="dot dot--live" />
-              {mockAuth ? "MOCK 就绪" : "真实后端"}
-            </span>
+    <AuthLayout>
+      <div className="login-card-head">
+        <div>
+          <div className="login-kicker">
+            {firstRun ? "首次部署" : "工作台入口"}
           </div>
+          <h2>{title}</h2>
+        </div>
+        <span className="status-pill" data-tone="ok">
+          <span className="dot dot--live" />
+          {mockAuth ? "MOCK 就绪" : firstRun ? "等待初始化" : "平台就绪"}
+        </span>
+      </div>
 
-          {error ? (
-            <Alert
-              type="error"
-              showIcon
-              message={error}
-              style={{ marginBottom: 16 }}
-            />
-          ) : null}
+      {bootstrapQuery.isError && !mockAuth ? (
+        <Alert
+          type="warning"
+          showIcon
+          message="暂时无法读取平台初始化状态"
+          description="如果平台刚启动，请稍后重试；已有账号可直接登录。"
+          style={{ marginBottom: 16 }}
+        />
+      ) : null}
 
+      {error ? (
+        <Alert
+          type="error"
+          showIcon
+          message={error}
+          style={{ marginBottom: 16 }}
+        />
+      ) : null}
+
+      {!firstRun && registrationOpen ? (
+        <Segmented
+          block
+          value={mode}
+          onChange={(value) => changeMode(value as AuthMode)}
+          options={[
+            { label: "登录", value: "login" },
+            { label: "注册", value: "register" },
+          ]}
+          style={{ marginBottom: 20 }}
+        />
+      ) : null}
+
+      {mode === "login" && !firstRun ? (
+        <>
           <Form<LoginValues>
-            key={mockAuth ? "mock" : "real"}
-            form={form}
+            key={mockAuth ? "mock-login" : "login"}
+            form={loginForm}
             layout="vertical"
             initialValues={{
               email: mockAuth ? "admin@kubesignal.local" : "",
               password: mockAuth ? "demo-pass" : "",
             }}
-            onFinish={submit}
+            onFinish={submitLogin}
             requiredMark={false}
           >
             <Form.Item
@@ -201,9 +273,7 @@ export function LoginPage() {
                 size="large"
                 prefix={<MailOutlined />}
                 autoComplete="username"
-                placeholder={
-                  mockAuth ? "admin@kubesignal.local" : "PLATFORM_ADMIN_EMAIL"
-                }
+                placeholder="you@example.com"
               />
             </Form.Item>
             <Form.Item
@@ -215,7 +285,7 @@ export function LoginPage() {
                 size="large"
                 prefix={<LockOutlined />}
                 autoComplete="current-password"
-                placeholder={mockAuth ? "demo-pass" : "PLATFORM_ADMIN_PASSWORD"}
+                placeholder="输入登录密码"
               />
             </Form.Item>
             <Button
@@ -231,6 +301,19 @@ export function LoginPage() {
             </Button>
           </Form>
 
+          {registrationOpen ? (
+            <p className="login-caption">
+              还没有账号？
+              <Button type="link" size="small" onClick={() => changeMode("register")}>
+                注册平台账号
+              </Button>
+            </p>
+          ) : (
+            <p className="login-caption">
+              账号由平台管理员创建。忘记密码请联系管理员重置。
+            </p>
+          )}
+
           {mockAuth ? (
             <>
               <div className="login-divider">
@@ -242,7 +325,7 @@ export function LoginPage() {
                     key={account.email}
                     type="button"
                     className="demo-account"
-                    onClick={() => fill(account.email)}
+                    onClick={() => fillDemo(account.email)}
                   >
                     <span className="demo-avatar">
                       {account.name.slice(0, 1)}
@@ -261,22 +344,118 @@ export function LoginPage() {
               <p className="login-caption">
                 统一演示密码 <code>demo-pass</code>；凭据仅存在于 mock 层。
                 <Button type="link" size="small" onClick={switchToReal}>
-                  连接真实后端
+                  关闭 Mock
                 </Button>
               </p>
             </>
-          ) : (
+          ) : mockEnabled ? (
             <p className="login-caption">
-              账号来自本机 <code>deploy/.env</code> 的{" "}
-              <code>PLATFORM_ADMIN_EMAIL</code> /{" "}
-              <code>PLATFORM_ADMIN_PASSWORD</code>。
+              开发环境可使用 OpenAPI mock。
               <Button type="link" size="small" onClick={switchToMock}>
                 使用 Mock 演示账号
               </Button>
             </p>
-          )}
-        </div>
-      </section>
-    </div>
+          ) : null}
+        </>
+      ) : (
+        <>
+          <Form<RegisterValues>
+            form={registerForm}
+            layout="vertical"
+            onFinish={submitRegister}
+            requiredMark={false}
+          >
+            <Form.Item
+              name="display_name"
+              label="显示名（可选）"
+              rules={[{ max: 80, message: "显示名不能超过 80 个字符" }]}
+            >
+              <Input
+                size="large"
+                prefix={<UserOutlined />}
+                autoComplete="name"
+                placeholder="例如：值班同学"
+              />
+            </Form.Item>
+            <Form.Item
+              name="email"
+              label="邮箱"
+              rules={[
+                { required: true, message: "请输入邮箱" },
+                { type: "email", message: "邮箱格式不正确" },
+              ]}
+            >
+              <Input
+                size="large"
+                prefix={<MailOutlined />}
+                autoComplete="username"
+                placeholder="you@example.com"
+              />
+            </Form.Item>
+            <Form.Item
+              name="password"
+              label="密码"
+              rules={[
+                { required: true, message: "请输入密码" },
+                { min: 10, message: "密码至少 10 位" },
+                { max: 128, message: "密码不能超过 128 位" },
+              ]}
+            >
+              <Input.Password
+                size="large"
+                prefix={<LockOutlined />}
+                autoComplete="new-password"
+                placeholder="至少 10 位"
+              />
+            </Form.Item>
+            <Form.Item
+              name="confirm"
+              label="确认密码"
+              dependencies={["password"]}
+              rules={[
+                { required: true, message: "请再次输入密码" },
+                ({ getFieldValue }) => ({
+                  validator(_, value) {
+                    if (!value || getFieldValue("password") === value) {
+                      return Promise.resolve();
+                    }
+                    return Promise.reject(new Error("两次输入的密码不一致"));
+                  },
+                }),
+              ]}
+            >
+              <Input.Password
+                size="large"
+                prefix={<LockOutlined />}
+                autoComplete="new-password"
+                placeholder="再次输入密码"
+              />
+            </Form.Item>
+            <Button
+              type="primary"
+              size="large"
+              htmlType="submit"
+              block
+              loading={submitting}
+              icon={<ArrowRightOutlined />}
+              iconPosition="end"
+            >
+              {firstRun ? "创建管理员并进入" : "注册并进入"}
+            </Button>
+          </Form>
+
+          <p className="login-caption">
+            {firstRun
+              ? "首位注册者将成为平台管理员；注册后可在“使用指南”查看下一步。"
+              : "新账号默认为只读角色，管理员可在设置页调整角色。"}
+            {!firstRun && bootstrap?.initialized ? (
+              <Button type="link" size="small" onClick={() => changeMode("login")}>
+                已有账号，去登录
+              </Button>
+            ) : null}
+          </p>
+        </>
+      )}
+    </AuthLayout>
   );
 }

@@ -5,7 +5,7 @@ enabled: true
 priority: 92
 match:
   all:
-    - target_type: [middleware]
+    - target_type: [redis]
     - check_item: [redis.memory_used_ratio]
 cause: Redis 键规模增长、TTL 缺失或 maxmemory 设置不足
 confidence: 0.9

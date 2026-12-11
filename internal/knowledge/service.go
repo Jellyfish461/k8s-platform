@@ -132,7 +132,7 @@ func (s *Service) generateEmbeddingAsync(entry store.KnowledgeEntry) store.Knowl
 	if s.embedder == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), s.embeddingAwait)
 		defer cancel()
-		_, _ = s.repo.SetKnowledgeEmbedding(ctx, entry.ID, nil, "embedding endpoint is not configured")
+		_, _ = s.repo.SetKnowledgeEmbedding(ctx, entry.ID, entry.UpdatedAt, nil, "embedding endpoint is not configured")
 		return entry
 	}
 	go func() {
@@ -140,10 +140,10 @@ func (s *Service) generateEmbeddingAsync(entry store.KnowledgeEntry) store.Knowl
 		defer cancel()
 		embedding, err := s.embedder.Embed(ctx, searchInput(entry.Title+"\n"+entry.Summary+"\n"+entry.Body+"\n"+strings.Join(entry.Tags, " ")))
 		if err != nil {
-			_, _ = s.repo.SetKnowledgeEmbedding(ctx, entry.ID, nil, "embedding endpoint unavailable")
+			_, _ = s.repo.SetKnowledgeEmbedding(ctx, entry.ID, entry.UpdatedAt, nil, "embedding endpoint unavailable")
 			return
 		}
-		_, _ = s.repo.SetKnowledgeEmbedding(ctx, entry.ID, embedding, "")
+		_, _ = s.repo.SetKnowledgeEmbedding(ctx, entry.ID, entry.UpdatedAt, embedding, "")
 	}()
 	return entry
 }

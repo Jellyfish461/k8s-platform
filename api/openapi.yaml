@@ -95,6 +95,52 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
+  /api/v1/auth/bootstrap:
+    get:
+      tags: [Auth]
+      operationId: getAuthBootstrap
+      summary: 读取平台初始化与注册状态
+      security: []
+      responses:
+        "200":
+          description: 初始化状态
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthBootstrap"
+
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      operationId: register
+      summary: 注册平台账号；首位注册者成为管理员
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "201":
+          description: 注册成功并直接登录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: 邮箱已注册
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
   /api/v1/auth/me:
     get:
       tags: [Auth]
@@ -140,6 +186,108 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+
+    post:
+      tags: [Users]
+      operationId: createUser
+      summary: 创建成员账号（仅 admin）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateUserRequest"
+      responses:
+        "201":
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: 邮箱已注册
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/users/{userId}/role:
+    parameters:
+      - name: userId
+        in: path
+        required: true
+        schema:
+          type: string
+    patch:
+      tags: [Users]
+      operationId: updateUserRole
+      summary: 更新成员角色（仅 admin）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RoleUpdateRequest"
+      responses:
+        "200":
+          description: 更新后的用户
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: 不能移除最后一名管理员
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/users/{userId}/password:
+    parameters:
+      - name: userId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Users]
+      operationId: resetUserPassword
+      summary: 重置成员口令（仅 admin）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetPasswordRequest"
+      responses:
+        "200":
+          description: 重置成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /api/v1/incidents:
     get:
@@ -1338,6 +1486,12 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
     TooManyRequests:
       description: 并发或频率超限
+      headers:
+        Retry-After:
+          description: 距离下次可尝试的秒数。
+          schema:
+            type: integer
+            minimum: 1
       content:
         application/json:
           schema:
@@ -1524,6 +1678,75 @@ components:
         page_size:
           type: integer
           minimum: 1
+
+    AuthBootstrap:
+      type: object
+      required:
+        [initialized, registration_open, first_registration_admin, registration_default_role]
+      properties:
+        initialized:
+          type: boolean
+          description: 是否已经存在至少一个平台账号。
+        registration_open:
+          type: boolean
+          description: 当前是否允许通过页面注册。
+        first_registration_admin:
+          type: boolean
+          description: 下一次注册是否会创建首位管理员。
+        registration_default_role:
+          $ref: "#/components/schemas/Role"
+
+    RegisterRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+          maxLength: 80
+        password:
+          type: string
+          format: password
+          minLength: 10
+          maxLength: 128
+
+    RoleUpdateRequest:
+      type: object
+      required: [role]
+      properties:
+        role:
+          $ref: "#/components/schemas/Role"
+
+    CreateUserRequest:
+      type: object
+      required: [email, display_name, password, role]
+      properties:
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        password:
+          type: string
+          format: password
+          minLength: 10
+          maxLength: 128
+        role:
+          $ref: "#/components/schemas/Role"
+
+    ResetPasswordRequest:
+      type: object
+      required: [password]
+      properties:
+        password:
+          type: string
+          format: password
+          minLength: 10
+          maxLength: 128
 
     LoginRequest:
       type: object

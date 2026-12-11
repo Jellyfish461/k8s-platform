@@ -33,15 +33,19 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.platform
+      args:
+        GOPROXY: ${GO_DOCKER_PROXY:-https://goproxy.cn,direct}
     environment:
       PLATFORM_VERSION: ${PLATFORM_VERSION:-dev}
       PLATFORM_JWT_ISSUER: ${PLATFORM_JWT_ISSUER:-k8s-platform}
       PLATFORM_TOKEN_TTL: ${PLATFORM_TOKEN_TTL:-8h}
       PLATFORM_JWT_SECRET: ${PLATFORM_JWT_SECRET:?set PLATFORM_JWT_SECRET in deploy/.env}
-      PLATFORM_ADMIN_EMAIL: ${PLATFORM_ADMIN_EMAIL:?set PLATFORM_ADMIN_EMAIL in deploy/.env}
+      PLATFORM_ADMIN_EMAIL: ${PLATFORM_ADMIN_EMAIL:-}
       PLATFORM_ADMIN_NAME: ${PLATFORM_ADMIN_NAME:-平台管理员}
-      PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:?set PLATFORM_ADMIN_PASSWORD in deploy/.env}
-      PLATFORM_CORS_ORIGINS: ${PLATFORM_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-}
+      PLATFORM_ALLOW_REGISTRATION: ${PLATFORM_ALLOW_REGISTRATION:-false}
+      PLATFORM_REGISTRATION_DEFAULT_ROLE: ${PLATFORM_REGISTRATION_DEFAULT_ROLE:-viewer}
+      PLATFORM_CORS_ORIGINS: ${PLATFORM_CORS_ORIGINS:-}
       PLATFORM_DATABASE_URL: postgres://${PLATFORM_PG_USER}:${PLATFORM_PG_PASSWORD}@postgres:5432/${PLATFORM_PG_DATABASE}?sslmode=disable
       PLATFORM_REDIS_URL: redis://:${PLATFORM_REDIS_PASSWORD}@redis:6379/0
       PLATFORM_HTTP_ADDR: :8080
@@ -66,8 +70,8 @@ services:
       PLATFORM_MCP_URL: http://mcp-server:8081
     volumes:
         - ${PLATFORM_KUBECONFIG_PATH:?set PLATFORM_KUBECONFIG_PATH in deploy/.env}:/run/secrets/kubeconfig:ro
-    ports:
-      - "8080:8080"
+    expose:
+      - "8080"
     depends_on:
       postgres:
         condition: service_healthy
@@ -80,11 +84,33 @@ services:
       retries: 20
     restart: unless-stopped
 
+  web:
+    image: ${WEB_IMAGE:-k8s-platform/web:dev}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+      args:
+        VITE_DISABLE_MOCKS: "true"
+        VITE_ENVIRONMENT_LABEL: ${PLATFORM_ENVIRONMENT_LABEL:-k8s-business · 受管集群}
+    ports:
+      - "${PLATFORM_WEB_PORT:-8080}:80"
+    depends_on:
+      platform:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
   mcp-server:
     image: ${MCP_SERVER_IMAGE:-k8s-platform/mcp-server:dev}
     build:
       context: ..
       dockerfile: deploy/Dockerfile.mcp-server
+      args:
+        GOPROXY: ${GO_DOCKER_PROXY:-https://goproxy.cn,direct}
     environment:
       MCP_VERSION: ${MCP_VERSION:-dev}
       MCP_HTTP_ADDR: :8081

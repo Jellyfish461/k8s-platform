@@ -13,6 +13,8 @@ import type {
   Target,
   TargetWrite,
   User,
+  CreateUserRequest,
+  ResetPasswordRequest,
 } from "@/api/types";
 import { readMockSettingsForWorker, type MockDataState } from "@/api/mock/MockProvider";
 import {
@@ -41,6 +43,7 @@ interface RequestState {
 }
 
 export const mockRunContexts = new Map<string, CreateRunRequest>();
+const mockUserPasswords = new Map<string, string>();
 
 function currentSettings(): { disabled: OperationId[]; mode: MockDataState } {
   const settings = readMockSettingsForWorker();
@@ -274,13 +277,59 @@ export const handlers = [
     });
   }),
 
+  http.get("*/api/v1/auth/bootstrap", async () => {
+    const result = await gate("getAuthBootstrap", true);
+    if (result) return result;
+    return HttpResponse.json({
+      initialized: demoUsers.length > 0,
+      registration_open: true,
+      first_registration_admin: demoUsers.length === 0,
+      registration_default_role: "viewer",
+    });
+  }),
+
+  http.post("*/api/v1/auth/register", async ({ request }) => {
+    const result = await gate("register", true);
+    if (result) return result;
+    const body = (await request.json()) as CreateUserRequest;
+    const email = body.email?.trim().toLowerCase();
+    if (
+      !email ||
+      !body.password ||
+      body.password.length < 10 ||
+      demoUsers.some((candidate) => candidate.email.toLowerCase() === email)
+    ) {
+      return error(409, "email_taken", "该邮箱已注册。");
+    }
+    const displayName = body.display_name?.trim() || email.split("@")[0];
+    const user: User = {
+      id: nextId("usr"),
+      email,
+      display_name: displayName,
+      role: "viewer",
+      created_at: new Date().toISOString(),
+    };
+    demoUsers.push(user);
+    mockUserPasswords.set(user.id, body.password);
+    return HttpResponse.json(
+      {
+        token: `mock-${user.id}`,
+        expires_at: new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString(),
+        user,
+      },
+      { status: 201 },
+    );
+  }),
+
   http.post("*/api/v1/auth/login", async ({ request }) => {
     const result = await gate("login", true);
     if (result) return result;
     const body = (await request.json()) as { email?: string; password?: string };
     const user = demoUsers.find(
       (candidate) =>
-        candidate.email === body.email && body.password === "demo-pass",
+        candidate.email === body.email &&
+        (body.password === "demo-pass" ||
+          (candidate.id && mockUserPasswords.get(candidate.id) === body.password)),
     );
     if (!user) {
       return error(401, "invalid_credentials", "邮箱或密码不正确。");
@@ -312,6 +361,79 @@ export const handlers = [
     if (isResponse(user)) return user;
     if (user.role !== "admin") return forbidden();
     return HttpResponse.json(page(demoUsers, 1, 50));
+  }),
+
+  http.post("*/api/v1/users", async ({ request }) => {
+    const result = await gate("createUser");
+    if (result) return result;
+    const user = requireUser(request);
+    if (isResponse(user)) return user;
+    if (user.role !== "admin") return forbidden();
+    const body = (await request.json()) as CreateUserRequest;
+    const email = body.email?.trim().toLowerCase();
+    const displayName = body.display_name?.trim();
+    if (
+      !email ||
+      !displayName ||
+      displayName.length > 80 ||
+      !body.password ||
+      body.password.length < 10 ||
+      !["admin", "approver", "viewer"].includes(body.role)
+    ) {
+      return error(400, "invalid_request", "请输入成员邮箱、显示名、口令和角色。");
+    }
+    if (demoUsers.some((candidate) => candidate.email.toLowerCase() === email)) {
+      return error(409, "email_taken", "该邮箱已注册。");
+    }
+    const created: User = {
+      id: nextId("usr"),
+      email,
+      display_name: displayName,
+      role: body.role,
+      created_at: new Date().toISOString(),
+    };
+    demoUsers.push(created);
+    mockUserPasswords.set(created.id, body.password);
+    return HttpResponse.json(created, { status: 201 });
+  }),
+
+  http.patch("*/api/v1/users/:userId/role", async ({ request, params }) => {
+    const result = await gate("updateUserRole");
+    if (result) return result;
+    const current = requireUser(request);
+    if (isResponse(current)) return current;
+    if (current.role !== "admin") return forbidden();
+    const body = (await request.json()) as { role?: User["role"] };
+    const target = demoUsers.find((candidate) => candidate.id === params.userId);
+    if (!target) return error(404, "not_found", "用户不存在。");
+    if (!["admin", "approver", "viewer"].includes(body.role ?? "")) {
+      return error(400, "invalid_request", "角色取值不合法。");
+    }
+    if (
+      target.role === "admin" &&
+      body.role !== "admin" &&
+      demoUsers.filter((candidate) => candidate.role === "admin").length === 1
+    ) {
+      return error(409, "last_admin", "至少需要保留一名管理员。");
+    }
+    target.role = body.role!;
+    return HttpResponse.json(target);
+  }),
+
+  http.post("*/api/v1/users/:userId/password", async ({ request, params }) => {
+    const result = await gate("resetUserPassword");
+    if (result) return result;
+    const current = requireUser(request);
+    if (isResponse(current)) return current;
+    if (current.role !== "admin") return forbidden();
+    const body = (await request.json()) as ResetPasswordRequest;
+    if (!body.password || body.password.length < 10) {
+      return error(400, "invalid_request", "新口令至少 10 位。");
+    }
+    const target = demoUsers.find((candidate) => candidate.id === params.userId);
+    if (!target) return error(404, "not_found", "用户不存在。");
+    mockUserPasswords.set(target.id, body.password);
+    return HttpResponse.json(target);
   }),
 
   http.get("*/api/v1/incidents", async ({ request }) => {

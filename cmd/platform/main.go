@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -88,15 +89,17 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	adminEmail, err := requiredEnv("PLATFORM_ADMIN_EMAIL")
-	if err != nil {
-		return err
-	}
-	adminPassword, err := requiredEnv("PLATFORM_ADMIN_PASSWORD")
-	if err != nil {
-		return err
-	}
+	adminEmail := env("PLATFORM_ADMIN_EMAIL", "")
+	adminPassword := env("PLATFORM_ADMIN_PASSWORD", "")
 	adminName := env("PLATFORM_ADMIN_NAME", "平台管理员")
+	allowRegistration, err := strconv.ParseBool(env("PLATFORM_ALLOW_REGISTRATION", "false"))
+	if err != nil {
+		return fmt.Errorf("parse PLATFORM_ALLOW_REGISTRATION: %w", err)
+	}
+	registrationRole := auth.Role(env("PLATFORM_REGISTRATION_DEFAULT_ROLE", string(auth.RoleViewer)))
+	if !registrationRole.Valid() || registrationRole == auth.RoleAdmin {
+		return fmt.Errorf("PLATFORM_REGISTRATION_DEFAULT_ROLE must be approver or viewer")
+	}
 
 	tokenTTL, err := time.ParseDuration(env("PLATFORM_TOKEN_TTL", "8h"))
 	if err != nil {
@@ -168,12 +171,17 @@ func run() error {
 	}
 	knowledgeService := knowledge.NewService(repository, embedder, 5*time.Second)
 
-	passwordHash, err := auth.HashPassword(adminPassword)
-	if err != nil {
-		return fmt.Errorf("hash admin password: %w", err)
-	}
-	if _, err := repository.UpsertAdmin(ctx, adminEmail, adminName, passwordHash); err != nil {
-		return err
+	if adminEmail != "" && adminPassword != "" {
+		passwordHash, err := auth.HashPassword(adminPassword)
+		if err != nil {
+			return fmt.Errorf("hash admin password: %w", err)
+		}
+		if _, err := repository.EnsureAdmin(ctx, adminEmail, adminName, passwordHash); err != nil {
+			return err
+		}
+		slog.Info("administrator seed ensured", "email", adminEmail)
+	} else {
+		slog.Info("administrator seed skipped; the first registration creates the administrator")
 	}
 
 	clientFactory := kube.NewClientFactory()
@@ -266,18 +274,20 @@ func run() error {
 
 	version := env("PLATFORM_VERSION", "dev")
 	router := api.NewServer(repository, signer, api.Options{
-		Version:       version,
-		CORSOrigins:   splitCSV(env("PLATFORM_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")),
-		InternalToken: internalToken,
-		SessionSigner: sessionSigner,
-		AgentClient:   agentclient.NewHTTPClient(agentURL, agentInternalToken),
-		Converger:     converger,
-		Targets:       targetService,
-		Observability: observability,
-		Inspections:   repository,
-		Knowledge:     knowledgeService,
-		InspectionRun: inspectionScheduler,
-		Executor:      operationexecutor.NewClient(mcpURL, internalToken),
+		Version:                 version,
+		CORSOrigins:             splitCSV(env("PLATFORM_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")),
+		InternalToken:           internalToken,
+		SessionSigner:           sessionSigner,
+		AgentClient:             agentclient.NewHTTPClient(agentURL, agentInternalToken),
+		Converger:               converger,
+		Targets:                 targetService,
+		Observability:           observability,
+		Inspections:             repository,
+		Knowledge:               knowledgeService,
+		InspectionRun:           inspectionScheduler,
+		Executor:                operationexecutor.NewClient(mcpURL, internalToken),
+		AllowRegistration:       allowRegistration,
+		RegistrationDefaultRole: registrationRole,
 	})
 	server := &http.Server{
 		Addr:              env("PLATFORM_HTTP_ADDR", ":8080"),

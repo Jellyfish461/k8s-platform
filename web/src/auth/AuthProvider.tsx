@@ -10,12 +10,13 @@ import {
 } from "react";
 
 import { API_BASE, ApiError, request, setToken, clearToken, getToken } from "@/api/client";
-import type { LoginResponse, User } from "@/api/types";
+import type { LoginResponse, RegisterRequest, User } from "@/api/types";
 
 interface AuthContextValue {
   user: User | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<User>;
+  register: (input: RegisterRequest) => Promise<User>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
 }
@@ -61,6 +62,20 @@ export function AuthProvider({ children }: PropsWithChildren) {
     return response.user;
   }, []);
 
+  const register = useCallback(async (input: RegisterRequest) => {
+    const response = await request<LoginResponse>(
+      "/auth/register",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      "register",
+    );
+    setToken(response.token);
+    setUser(response.user);
+    return response.user;
+  }, []);
+
   const logout = useCallback(async () => {
     try {
       await request<void>("/auth/logout", { method: "POST" }, "logout");
@@ -72,8 +87,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }, []);
 
   const value = useMemo(
-    () => ({ user, loading, login, logout, refresh }),
-    [user, loading, login, logout, refresh],
+    () => ({ user, loading, login, register, logout, refresh }),
+    [user, loading, login, register, logout, refresh],
   );
 
   if (loading) {

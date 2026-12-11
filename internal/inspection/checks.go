@@ -150,11 +150,17 @@ func mysqlChecks(
 	threshold := cfg.Threshold("mysql.slow_query_count")
 	status, summary := thresholdDecision(count, threshold, "条", "平均耗时超过 1 秒的语句")
 	detail := fmt.Sprintf("top_statements %d", len(statements))
+	connections := rawValue(raw, "connected_threads")
+	connectionThreshold := cfg.Threshold("mysql.connected_threads")
+	connectionStatus, connectionSummary := thresholdDecision(connections, connectionThreshold, "个", "当前连接数")
+	connectionDetail := fmt.Sprintf("threads_connected %.0f", connections)
 	if collectErr != nil {
 		status, summary, detail = collectorFailure(collectErr)
+		connectionStatus, connectionSummary, connectionDetail = collectorFailure(collectErr)
 	}
 	return []store.InspectionCheck{
 		inspectionCheck("mysql.slow_query_count", "MySQL 慢查询", "mysql_slow_query_count", status, summary, detail, &count, &threshold.Crit, "条", map[string]any{"top_statements": statements}),
+		inspectionCheck("mysql.connected_threads", "MySQL 连接数", "mysql_connected_threads", connectionStatus, connectionSummary, connectionDetail, &connections, &connectionThreshold.Crit, "个", details),
 	}, nil
 }
 
