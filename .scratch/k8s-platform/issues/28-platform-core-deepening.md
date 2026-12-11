@@ -24,13 +24,13 @@
 
 ### 阶段 0 · 测试基建（不改生产行为）
 
-- [ ] 各包共用的真实 PostgreSQL（含 pgvector）夹具落地：同一个包复用一个容器；每个测试拿到干净的库；可用环境变量指向现成的 PG；现有两种起法（直接起容器、按环境变量取连接串）合并成这一个入口，原先没有连接串就跳过的测试改走它
-- [ ] 跳过策略：CI 环境里容器起不来即失败；本地没有 Docker 才跳过，并在输出里说明原因；CI 的 Go 测试输出里这些测试显示为已执行
-- [ ] 时钟可注入：去重、成组、封口这些窗口在测试里靠推进时钟越过，不靠真实等待
-- [ ] 样板测试：操作与故障里今天没有任何真实 adapter 覆盖的规则，先在真实 PG 上各有断言——发起者不能审批自己、拒绝必须带理由、并发下同一次状态迁移只有一个成功、封口、自动关闭、手动关闭、成组的四个维度（group_key、namespace、workload、node）与“取最近活跃故障”
-- [ ] Redis 的 adapter（收敛窗口、leader 锁、按客户端限流）各有一条打真实 Redis 的测试，含限流器在 Redis 不可用时放行的那条路径
-- [ ] CI 的 Go 作业具备跑 agent 的条件（Node 22、agent 依赖、构建产物）
-- [ ] 生产行为不变；`make lint`、`make test`、`make build` 全绿
+- [x] 各包共用的真实 PostgreSQL（含 pgvector）夹具落地：同一个包复用一个容器；每个测试拿到干净的库；可用环境变量指向现成的 PG；现有两种起法（直接起容器、按环境变量取连接串）合并成这一个入口，原先没有连接串就跳过的测试改走它
+- [x] 跳过策略：CI 环境里容器起不来即失败；本地没有 Docker 才跳过，并在输出里说明原因；CI 的 Go 测试输出里这些测试显示为已执行
+- [x] 时钟可注入：去重、成组、封口这些窗口在测试里靠推进时钟越过，不靠真实等待
+- [x] 样板测试：操作与故障里今天没有任何真实 adapter 覆盖的规则，先在真实 PG 上各有断言——发起者不能审批自己、拒绝必须带理由、并发下同一次状态迁移只有一个成功、封口、自动关闭、手动关闭、成组的四个维度（group_key、namespace、workload、node）与“取最近活跃故障”
+- [x] Redis 的 adapter（收敛窗口、leader 锁、按客户端限流）各有一条打真实 Redis 的测试，含限流器在 Redis 不可用时放行的那条路径
+- [x] CI 的 Go 作业具备跑 agent 的条件（Node 22、agent 依赖、构建产物）
+- [x] 生产行为不变；`make lint`、`make test`、`make build` 全绿
 
 ### 阶段 1 · 两条缝打到真实 adapter，手写 fake 删除
 
@@ -189,3 +189,4 @@
 
 - 2026-12-11 20:56 +08:00: 由 2026-12-11 的架构走读（七个 Strong 候选、候选 7、八个较小候选、死 interface）与同一批未提交改动的 code review 综合而成；按用户决定合并为一张工单，测试缝取更严的做法（Go 测试直接拉起真实 agent）。走读证据（文件与行号）与评审原文在仓库之外，不在这里重复；通过点只写外部可观察的结果。
 - 2026-12-11 21:15 +08:00: claimed by Codex at 2026-12-11 21:15 +08:00. 用户确认：管理员创建/重置账号；三项 auth 操作补 mock handler；`deploy-build` 记录为例外；指南页计入 6 页；一次性验收栈项目名记录为例外；工单五项默认决定全部接受；已授权提交、CI 与阶段 9 虚拟机验收。
+- 2026-12-11 22:00 +08:00: Stage 0 complete. Main fixture commit `e100893`; lint fix `bd99e11`; CI Redis auth fixture fix `03428dc`. Local `make lint`, `make test`, and `make build` passed. CI run [48796603556](https://github.com/Jellyfish461/k8s-platform/actions/runs/48796603556) is green; `go test -race ./...` reports real-fixture packages executed with no SKIP, including `internal/store`, `internal/convergence`, `internal/inspection`, `internal/mcp`, `internal/middleware`, and `internal/api`. Tests: `TestOperationApprovalInvariantsAgainstPostgres`, `TestConcurrentOperationTransitionHasOneWinner`, `TestResolvedAlertIncidentClosesAutomatically`, `TestFindGroupIncidentPrefersMostRecentActive`, `TestIncidentLifecycleAndGroupingAgainstPostgres`, `TestIncidentGroupDimensionsAgainstPostgres`, `TestRedisWindowStoreRoundTrip`, `TestConvergenceWindowsAndRecurrenceAgainstRealPostgres`, `TestSchedulerRedisLockAgainstRealRedis`, `TestRedisRateLimiterAgainstRealRedis`, `TestRateLimitFailureFailsOpen`, `TestRedisCollectorRealConnection`.
