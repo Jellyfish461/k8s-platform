@@ -699,16 +699,3 @@ func decodeRPC(t *testing.T, response *httptest.ResponseRecorder) rpcEnvelope {
 	}
 	return envelope
 }
-
-func containsString(values []string, target string) bool {
-	for _, value := range values {
-		if value == target {
-			return true
-		}
-	}
-	return false
-}
-
-func mcpStringPointer(value string) *string {
-	return &value
-}
