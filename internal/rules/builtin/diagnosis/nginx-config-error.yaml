@@ -1,0 +1,22 @@
+id: nginx-config-error
+name: Nginx 配置校验失败
+description: 巡检执行 nginx -t 失败，说明配置无法安全加载。
+enabled: true
+priority: 96
+match:
+  all:
+    - target_type: [middleware]
+    - check_item: [nginx.config]
+cause: Nginx 配置语法错误、证书/文件缺失或引用了不存在的 upstream
+confidence: 0.94
+summary: Nginx 配置校验失败，reload 或重启会导致入口不可用。
+steps:
+  - title: 查看 nginx -t 输出
+    detail: 定位第一个语法错误、缺失文件或无效 upstream。
+  - title: 对比最近配置变更
+    detail: 回查 ConfigMap 或挂载文件版本，确认变更是否引入错误。
+remediation:
+  - title: 修复并先校验再发布
+    description: 修正语法或缺失引用后先执行 nginx -t，再执行安全 reload。
+kb_refs:
+  - SOP-Nginx-Config

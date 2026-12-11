@@ -855,6 +855,72 @@ func (s *server) publishRunEvent(event store.StoredRunEvent) {
 	}
 }
 
+func (s *server) followOperationUpdates(events <-chan string) {
+	for operationID := range events {
+		s.publishOperationUpdate(context.Background(), operationID)
+	}
+}
+
+func (s *server) publishOperationUpdate(ctx context.Context, operationID string) {
+	operation, err := s.repo.GetOperation(ctx, operationID)
+	if err != nil || operation.Status == "pending_approval" || operation.Status == "approved" {
+		return
+	}
+	finder, canFind := s.repo.(operationToolCardFinder)
+	if !canFind {
+		return
+	}
+	messages, err := finder.ListOperationToolCards(ctx, operation.ID)
+	if err != nil {
+		return
+	}
+	for _, message := range messages {
+		if message.ToolCall == nil {
+			continue
+		}
+		card := *message.ToolCall
+		card.OperationID = operation.ID
+		card.Status = operationToolStatus(operation.Status)
+		card.ResultSummary = ""
+		card.Error = ""
+		if operation.Result != nil {
+			card.ResultSummary = operation.Result.Summary
+			card.Error = operation.Result.Error
+		}
+		if _, err := s.repo.UpsertToolCard(ctx, message.RunID, card); err != nil {
+			continue
+		}
+		payload := map[string]any{
+			"tool_call_id":      card.ID,
+			"tool":              card.Tool,
+			"params":            card.Args,
+			"status":            card.Status,
+			"summary":           card.ResultSummary,
+			"error":             card.Error,
+			"operation_id":      operation.ID,
+			"started_at":        operation.StartedAt,
+			"finished_at":       operation.FinishedAt,
+			"requires_approval": card.RequiresApproval,
+		}
+		s.persistAndPublish(ctx, message.RunID, "tool.finished", mustJSON(payload))
+	}
+}
+
+func operationToolStatus(status string) string {
+	switch status {
+	case "executing":
+		return "executing"
+	case "succeeded":
+		return "succeeded"
+	case "failed":
+		return "failed"
+	case "rejected":
+		return "rejected"
+	default:
+		return "waiting_approval"
+	}
+}
+
 func (s *server) subscribeRun(runID string) <-chan store.StoredRunEvent {
 	events := make(chan store.StoredRunEvent, 128)
 	s.runMu.Lock()

@@ -59,6 +59,14 @@ type server struct {
 	runSubscribers map[string]map[chan store.StoredRunEvent]struct{}
 }
 
+type operationEventSource interface {
+	OperationEvents() <-chan string
+}
+
+type operationToolCardFinder interface {
+	ListOperationToolCards(ctx context.Context, operationID string) ([]store.Message, error)
+}
+
 func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.Engine {
 	if opts.Version == "" {
 		opts.Version = "dev"
@@ -71,6 +79,9 @@ func NewServer(repo store.Repository, signer *auth.Signer, opts Options) *gin.En
 		knowledge:     opts.Knowledge,
 		inspectionRun: opts.InspectionRun,
 		opts:          opts,
+	}
+	if source, canListen := repo.(operationEventSource); canListen {
+		go s.followOperationUpdates(source.OperationEvents())
 	}
 
 	router := gin.New()
@@ -323,6 +334,7 @@ func (s *server) getAutoExecution(c *gin.Context) {
 }
 
 func (s *server) putAutoExecution(c *gin.Context) {
+	identity, _ := auth.IdentityFrom(c)
 	var settings store.AutoExecution
 	if err := c.ShouldBindJSON(&settings); err != nil {
 		writeError(c, http.StatusBadRequest, "invalid_request", "自治设置格式不正确")
@@ -330,6 +342,11 @@ func (s *server) putAutoExecution(c *gin.Context) {
 	}
 	if settings.Whitelist == nil {
 		settings.Whitelist = []store.WhitelistRule{}
+	}
+	settings, validationErr := normalizeAutoExecution(identity, settings)
+	if validationErr != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", validationErr.Error())
+		return
 	}
 	saved, err := s.repo.SaveAutoExecution(c.Request.Context(), settings)
 	if err != nil {

@@ -1,0 +1,24 @@
+id: kafka-consumer-lag
+name: Kafka 消费延迟
+description: 巡检发现 Kafka 消费组总延迟超过阈值。
+enabled: true
+priority: 95
+match:
+  all:
+    - target_type: [middleware]
+    - check_item: [kafka.consumer_group_lag]
+cause: Kafka 消费者处理能力不足或消费组暂停
+confidence: 0.88
+summary: Kafka 消费延迟持续增长，下游订单/事件处理已经落后。
+steps:
+  - title: 查看消费组延迟
+    detail: 按消费组和分区核对 offset lag，确认是否集中在一个分区或消费者。
+  - title: 检查消费者健康与吞吐
+    detail: 查看 consumer Pod 状态、GC、下游数据库延迟和批处理耗时。
+remediation:
+  - title: 恢复消费者处理能力
+    description: 修复消费者阻塞、下游慢查询或资源瓶颈后观察 lag 回落。
+  - title: 临时扩容消费能力
+    description: 在分区数允许的范围内增加消费者副本，并持续观察处理延迟。
+kb_refs:
+  - SOP-Kafka-Lag

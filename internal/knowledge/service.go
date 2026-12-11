@@ -57,7 +57,7 @@ func (s *Service) Create(ctx context.Context, input store.KnowledgeInput) (store
 	if err != nil {
 		return store.KnowledgeEntry{}, err
 	}
-	return s.generateEmbedding(ctx, entry)
+	return s.generateEmbeddingAsync(entry), nil
 }
 
 func (s *Service) Update(ctx context.Context, id string, input store.KnowledgeInput) (store.KnowledgeEntry, error) {
@@ -68,7 +68,7 @@ func (s *Service) Update(ctx context.Context, id string, input store.KnowledgeIn
 	if err != nil {
 		return store.KnowledgeEntry{}, err
 	}
-	return s.generateEmbedding(ctx, entry)
+	return s.generateEmbeddingAsync(entry), nil
 }
 
 func (s *Service) Delete(ctx context.Context, id string) error {
@@ -128,17 +128,24 @@ func (s *Service) CreateCaseDraft(
 	return s.Create(ctx, request)
 }
 
-func (s *Service) generateEmbedding(ctx context.Context, entry store.KnowledgeEntry) (store.KnowledgeEntry, error) {
+func (s *Service) generateEmbeddingAsync(entry store.KnowledgeEntry) store.KnowledgeEntry {
 	if s.embedder == nil {
-		return s.repo.SetKnowledgeEmbedding(ctx, entry.ID, nil, "embedding endpoint is not configured")
+		ctx, cancel := context.WithTimeout(context.Background(), s.embeddingAwait)
+		defer cancel()
+		_, _ = s.repo.SetKnowledgeEmbedding(ctx, entry.ID, nil, "embedding endpoint is not configured")
+		return entry
 	}
-	embedCtx, cancel := context.WithTimeout(ctx, s.embeddingAwait)
-	embedding, err := s.embedder.Embed(embedCtx, searchInput(entry.Title+"\n"+entry.Summary+"\n"+entry.Body+"\n"+strings.Join(entry.Tags, " ")))
-	cancel()
-	if err != nil {
-		return s.repo.SetKnowledgeEmbedding(ctx, entry.ID, nil, "embedding endpoint unavailable")
-	}
-	return s.repo.SetKnowledgeEmbedding(ctx, entry.ID, embedding, "")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), s.embeddingAwait)
+		defer cancel()
+		embedding, err := s.embedder.Embed(ctx, searchInput(entry.Title+"\n"+entry.Summary+"\n"+entry.Body+"\n"+strings.Join(entry.Tags, " ")))
+		if err != nil {
+			_, _ = s.repo.SetKnowledgeEmbedding(ctx, entry.ID, nil, "embedding endpoint unavailable")
+			return
+		}
+		_, _ = s.repo.SetKnowledgeEmbedding(ctx, entry.ID, embedding, "")
+	}()
+	return entry
 }
 
 func searchInput(text string) string {

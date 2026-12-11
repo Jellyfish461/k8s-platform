@@ -154,11 +154,8 @@ func TestKnowledgeAPICRUDAndRuleMetadata(t *testing.T) {
 	if err := json.Unmarshal(created.Body.Bytes(), &entry); err != nil {
 		t.Fatalf("decode created entry: %v", err)
 	}
-	if entry.EmbeddingStatus != "ready" || entry.CreatedBy == nil || entry.CreatedBy.Role != auth.RoleAdmin {
+	if entry.EmbeddingStatus != "pending" || entry.CreatedBy == nil || entry.CreatedBy.Role != auth.RoleAdmin {
 		t.Fatalf("unexpected created entry: %+v", entry)
-	}
-	if len(embedder.requests) != 1 {
-		t.Fatalf("embedding requests = %d, want 1", len(embedder.requests))
 	}
 	createdID := entry.ID
 
@@ -169,8 +166,19 @@ func TestKnowledgeAPICRUDAndRuleMetadata(t *testing.T) {
 	if err := json.Unmarshal(updated.Body.Bytes(), &entry); err != nil {
 		t.Fatalf("decode updated entry: %v", err)
 	}
-	if entry.Title != "Kafka 消费延迟 SOP" || entry.EmbeddingStatus != "ready" {
+	if entry.Title != "Kafka 消费延迟 SOP" || entry.EmbeddingStatus != "pending" {
 		t.Fatalf("unexpected updated entry: %+v", entry)
+	}
+	updateRequests := time.Now().Add(time.Second)
+	for time.Now().Before(updateRequests) && len(embedder.requests) < 2 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(embedder.requests) != 2 {
+		t.Fatalf("embedding requests = %d, want 2", len(embedder.requests))
+	}
+	ready := waitForEmbedding(t, router, token, createdID)
+	if ready.EmbeddingStatus != "ready" || len(embedder.requests) != 2 {
+		t.Fatalf("async embedding status = %+v, requests = %d", ready.EmbeddingStatus, len(embedder.requests))
 	}
 
 	referenced := performRequest(router, http.MethodGet, "/api/v1/knowledge/SOP-CrashLoop", token, "")
@@ -270,4 +278,21 @@ func TestKnowledgeCaseDraftFromClosedIncident(t *testing.T) {
 		!strings.Contains(entry.Body, "## 信号") || !strings.Contains(entry.Body, "inc-test-1") {
 		t.Fatalf("unexpected case draft: %+v", entry)
 	}
+}
+
+func waitForEmbedding(t *testing.T, router *gin.Engine, token, id string) store.KnowledgeEntry {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		response := performRequest(router, http.MethodGet, "/api/v1/knowledge/"+id, token, "")
+		if response.Code == http.StatusOK {
+			var entry store.KnowledgeEntry
+			if err := json.Unmarshal(response.Body.Bytes(), &entry); err == nil && entry.EmbeddingStatus == "ready" {
+				return entry
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("embedding did not become ready")
+	return store.KnowledgeEntry{}
 }

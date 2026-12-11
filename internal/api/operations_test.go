@@ -28,7 +28,9 @@ func (f *recordingExecutor) ExecuteOperation(_ context.Context, operationID stri
 	if err != nil {
 		return store.Operation{}, err
 	}
-	return f.repo.SetOperationResult(context.Background(), operationID, operations.StatusSucceeded, store.OperationResult{Summary: "executed"})
+	executed, err := f.repo.SetOperationResult(context.Background(), operationID, operations.StatusSucceeded, store.OperationResult{Summary: "executed"})
+	f.repo.emitOperationEvent(operationID)
+	return executed, err
 }
 
 func newOperationAPITest(t *testing.T) (*gin.Engine, *fakeRepository, *auth.Signer, *recordingExecutor) {
@@ -63,6 +65,22 @@ func TestApproveOperationTriggersExecutor(t *testing.T) {
 	if repo.operations["op-agent"].Approval == nil || repo.operations["op-agent"].Approval.Decision != "approved" {
 		t.Fatalf("approval metadata missing: %+v", repo.operations["op-agent"])
 	}
+	deadline := time.Now().Add(time.Second)
+	notified := false
+	for time.Now().Before(deadline) {
+		repo.mu.Lock()
+		events := repo.runEvents["run-agent"]
+		notified = len(events) > 0 && events[len(events)-1].Type == "tool.finished"
+		card := repo.messages[0].ToolCall
+		repo.mu.Unlock()
+		if notified && card != nil && card.Status == operations.StatusSucceeded {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !notified {
+		t.Fatal("PG operation notification did not publish tool.finished")
+	}
 }
 
 func TestRejectOperationRequiresReasonAndSkipsExecutor(t *testing.T) {
@@ -78,6 +96,36 @@ func TestRejectOperationRequiresReasonAndSkipsExecutor(t *testing.T) {
 	}
 	if len(executor.ids) != 0 {
 		t.Fatal("rejection must not execute")
+	}
+}
+
+func TestAutoExecutionSettingsContractAndValidation(t *testing.T) {
+	router, repo, _, _ := newOperationAPITest(t)
+	token := loginToken(t, router, "admin@example.invalid", "correct-password")
+	body := `{
+		"auto_execution_enabled": true,
+		"whitelist": [{"tool":"restart_workload","param_pattern":"namespace=business;workload=api","enabled":true}]
+	}`
+	response := performRequest(router, http.MethodPut, "/api/v1/settings/auto-execution", token, body)
+	if response.Code != http.StatusOK {
+		t.Fatalf("save settings status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var saved store.AutoExecution
+	if err := json.Unmarshal(response.Body.Bytes(), &saved); err != nil {
+		t.Fatalf("decode settings: %v", err)
+	}
+	if !saved.Enabled || len(saved.Whitelist) != 1 || saved.Whitelist[0].ID == "" ||
+		saved.Whitelist[0].ParamPattern != "namespace=business;workload=api" ||
+		!saved.Whitelist[0].Enabled || saved.UpdatedBy == nil {
+		t.Fatalf("saved settings = %+v", saved)
+	}
+	if len(repo.settings.Whitelist) != 1 {
+		t.Fatalf("stored settings = %+v", repo.settings)
+	}
+
+	invalid := performRequest(router, http.MethodPut, "/api/v1/settings/auto-execution", token, `{"auto_execution_enabled":true,"whitelist":[]}`)
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("invalid settings status = %d, body = %s", invalid.Code, invalid.Body.String())
 	}
 }
 

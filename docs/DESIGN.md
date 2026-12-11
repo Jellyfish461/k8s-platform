@@ -140,12 +140,12 @@ k8s-platform/
 - **内部 API（platform → agent）**：`POST /runs`（mode、会话 id、上下文、会话 token、prompt）、`GET /runs/{id}/events`（SSE）、`POST /runs/{id}/abort`。pi 事件（`text_delta`、工具执行开始 / 结束、`agent_settled`）映射为 SSE；platform 转发给浏览器并持久化。
 - **LLM 供应商**：pi 的 provider 配置，DeepSeek 为自定义 OpenAI 兼容 provider，key 走环境变量。**Embedding 不经 pi**：SiliconFlow `BAAI/bge-m3`（1024 维，OpenAI 兼容），备用 Ollama `bge-m3`。
 - **MCP 接入**：agent 服务用 `createMcpExtension()` + `pi.registerMcpServer("platform", { url, headers: Bearer 会话 token, exposure: "direct" })`；mcp-server 校验会话 token，把发起者记为 `agent:<conversation_id>`；agent 服务不持有长期内部凭据。
-- **MCP 传输与审计**：mcp-server 在 `POST /mcp` 暴露 MCP Streamable HTTP；内部调用用 `MCP_INTERNAL_TOKEN`（发起者 `system`），Agent 调用用 platform 签发的短期会话 token（发起者 `agent:<conversation_id>`）。每次 `tools/call` 先写一条 `executing` 操作，再按结果补成 `succeeded` / `failed`；会话 token 默认 30 分钟过期，签名密钥与 platform 共享。
+- **MCP 传输与审计**：mcp-server 在 `POST /mcp` 暴露 MCP Streamable HTTP；内部调用用 `MCP_INTERNAL_TOKEN`（发起者 `system`），Agent 调用用 platform 签发的短期会话 token（发起者 `agent:<conversation_id>`）。每次 `tools/call` 先写一条 `executing` 操作，再按结果补成 `succeeded` / `failed`；会话 token 默认 30 分钟过期，签名密钥与 platform 共享。`tools/call` 按发起者做每分钟限流（默认 60，`MCP_RATE_LIMIT_RPM` 可调），超限返回结构化 `rate_limited` 错误且不写操作审计。
 - **两种运行模式**：`chat`（自由问答，全部工具，写入照常进审批）；`diagnose`（一键诊断，只给只读工具，产出 JSON 契约写回为 Agent 诊断；处置只是提议，用户点“发起处置”才创建操作）。
 - **工具策略双重实施**：diagnose 模式下 agent 服务把写入工具设为 `hidden`；mcp-server 也根据会话 token 的 `mode` 拒绝写入工具。
 - **一键诊断 prompt 五段**：角色 → 平台规则 → 上下文（信号、规则诊断、时间线、目标 / 命名空间、`kb_refs` 的 SOP 正文截断）→ 工具由 MCP 提供 → 输出契约 `{root_causes[], steps_taken[], remediation[], summary}`；`message_end` 取最终文本解析，失败重试一次，之前的工具调用全部记为 steps_taken。
 - **循环边界（agent 服务实施）**：每轮 ≤ 20 次工具调用、≤ 3 分钟，超限 `abort()`；每用户并发 1、全局并发 4 由 platform 控制。
-- **审批流**：写入工具调用 → mcp-server 判定高危 → 创建 pending_approval 操作并**立即返回** `{operation_id, status}` → 审批队列 → 批准则 platform 触发 mcp-server 执行 → 结果写回 → Agent 调 `get_operation` 获取；拒绝带理由。
+- **审批流**：写入工具调用 → mcp-server 判定高危 → 创建 pending_approval 操作并**立即返回** `{operation_id, status}` → 审批队列 → 批准则 platform 触发 mcp-server 执行 → 结果写回 → Agent 调 `get_operation` 获取；拒绝带理由。管理员显式开启自动执行后，命中低风险白名单（工具 + `key=value;key=value` 参数模式）的 chat 写入会直接执行并标记 `auto=true`；不匹配仍进入审批，受保护命名空间和诊断模式拒绝永远优先。
 - **护栏**：受保护命名空间 `kube-system`、`monitoring` 硬编码；写入工具对受保护命名空间一律拒绝，审批不可绕过，执行前二次校验；每条护栏规则有测试。
 - **UI**：React 聊天侧栏（Ant Design X），带页面上下文（在故障页附该故障、在目标页附该目标）；工具卡片显示名称 / 参数 / 状态 / 结果摘要，审批中显示“等待审批”，批准后自动变“已执行”。
 
@@ -172,7 +172,7 @@ Pod 映射到节点；解析结果在进程内缓存 2 分钟。上游信号恢�
 
 ## 8. 巡检
 
-进程内调度（cron）+ Redis leader 锁；每种巡检是注册在代码里的检查项，排期在配置：Redis 内存与连接、Kafka 消费延迟、MySQL 慢查询、Nginx `nginx -t`（经 client-go exec）。结果写巡检报告；越阈值合成为巡检发现注入收敛管道。
+进程内调度（cron）+ Redis leader 锁；每种巡检是注册在代码里的检查项，排期在配置：Redis 内存与连接、Kafka 消费延迟与未同步副本分区、MySQL 慢查询、Nginx `nginx -t`（经 client-go exec）。结果写巡检报告；越阈值合成为巡检发现注入收敛管道。
 
 ## 9. 知识库
 

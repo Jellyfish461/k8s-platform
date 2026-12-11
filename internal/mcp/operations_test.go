@@ -115,6 +115,58 @@ func TestMCPWriteCreatesPendingOperation(t *testing.T) {
 	}
 }
 
+func TestMCPWhitelistAutoExecutesMatchingWrite(t *testing.T) {
+	handler, repo, _, executor, _ := newWriteMCP(t)
+	repo.settings = store.AutoExecution{
+		Enabled: true,
+		Whitelist: []store.WhitelistRule{{
+			ID:           "wl-restart-api",
+			Tool:         "restart_workload",
+			ParamPattern: "namespace=business;workload=api",
+			Enabled:      true,
+		}},
+	}
+	body := `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"restart_workload","arguments":{"target_id":"tgt-cluster","namespace":"business","workload":"api"}}}`
+	response := performMCP(t, handler, testInternalToken, body)
+	value := operationFromMCP(t, response)
+	if value["status"] != operations.StatusSucceeded || value["requires_approval"] != false {
+		t.Fatalf("auto response = %+v", value)
+	}
+	operation := latestOperation(t, repo)
+	if !operation.Auto || operation.Status != operations.StatusSucceeded || operation.Approval != nil {
+		t.Fatalf("auto operation = %+v", operation)
+	}
+	if len(executor.requests) != 1 {
+		t.Fatalf("executor requests = %d, want 1", len(executor.requests))
+	}
+}
+
+func TestMCPWhitelistMismatchStillRequiresApproval(t *testing.T) {
+	handler, repo, _, executor, _ := newWriteMCP(t)
+	repo.settings = store.AutoExecution{
+		Enabled: true,
+		Whitelist: []store.WhitelistRule{{
+			ID:           "wl-restart-api",
+			Tool:         "restart_workload",
+			ParamPattern: "namespace=business;workload=api",
+			Enabled:      true,
+		}},
+	}
+	body := `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"restart_workload","arguments":{"target_id":"tgt-cluster","namespace":"business","workload":"web"}}}`
+	response := performMCP(t, handler, testInternalToken, body)
+	value := operationFromMCP(t, response)
+	if value["status"] != operations.StatusPendingApproval || value["requires_approval"] != true {
+		t.Fatalf("pending response = %+v", value)
+	}
+	operation := latestOperation(t, repo)
+	if operation.Auto || operation.Status != operations.StatusPendingApproval {
+		t.Fatalf("pending operation = %+v", operation)
+	}
+	if len(executor.requests) != 0 {
+		t.Fatal("mismatched whitelist operation executed")
+	}
+}
+
 func TestMCPProtectedAndInvalidWritesDoNotCreateOperations(t *testing.T) {
 	tests := []struct {
 		name    string

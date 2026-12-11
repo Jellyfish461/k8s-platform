@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -128,6 +129,33 @@ func (s *server) resolveOperationTarget(ctx context.Context, targetID string) (s
 		return store.Target{}, fmt.Errorf("目标不是 Kubernetes 集群")
 	}
 	return target, nil
+}
+
+func normalizeAutoExecution(identity auth.Identity, settings store.AutoExecution) (store.AutoExecution, error) {
+	now := time.Now().UTC()
+	for index := range settings.Whitelist {
+		rule := &settings.Whitelist[index]
+		if strings.TrimSpace(rule.ID) == "" {
+			rule.ID = fmt.Sprintf("wl-%d", now.UnixNano()+int64(index))
+		}
+		rule.ID = strings.TrimSpace(rule.ID)
+		rule.Tool = strings.TrimSpace(rule.Tool)
+		rule.ParamPattern = strings.TrimSpace(rule.ParamPattern)
+		if rule.CreatedAt == nil {
+			createdAt := now
+			rule.CreatedAt = &createdAt
+		}
+	}
+	settings.UpdatedBy = &store.UserSummary{
+		ID:          identity.UserID,
+		Email:       identity.Email,
+		DisplayName: identity.Name,
+		Role:        identity.Role,
+	}
+	if err := operations.ValidateAutoExecution(settings.Enabled, settings.AutoRules()); err != nil {
+		return store.AutoExecution{}, err
+	}
+	return settings, nil
 }
 
 func firstNonEmpty(values ...string) string {

@@ -22,7 +22,7 @@ import { Link, useLocation } from "react-router-dom";
 import remarkGfm from "remark-gfm";
 
 import { api } from "@/api/endpoints";
-import type { Message, PageContext } from "@/api/types";
+import type { Message, PageContext, ToolCallStatus } from "@/api/types";
 import { hasRole, useAuth } from "@/auth/AuthProvider";
 import { HelpHint } from "@/components/Primitives";
 import { ToolCallCard, toolCallToCard } from "@/components/ToolCallCard";
@@ -72,6 +72,24 @@ function phaseLabel(phase: string): string {
   }
 }
 
+function liveToolStatus(
+  current: ToolCallStatus,
+  operationStatus: string,
+): ToolCallStatus {
+  switch (operationStatus) {
+    case "executing":
+      return "executing";
+    case "succeeded":
+      return "succeeded";
+    case "failed":
+      return "failed";
+    case "rejected":
+      return "rejected";
+    default:
+      return current;
+  }
+}
+
 function MessageView({
   message,
   userName,
@@ -86,6 +104,34 @@ function MessageView({
     if (message.tool_call) list.push(toolCallToCard(message.tool_call));
     return list;
   }, [message]);
+
+  const waitingId = useMemo(
+    () =>
+      cards.find((card) => card.operationId && card.status === "waiting_approval")
+        ?.operationId,
+    [cards],
+  );
+  const operationQuery = useQuery({
+    queryKey: ["operation", waitingId],
+    queryFn: () => api.getOperation(waitingId!),
+    enabled: Boolean(waitingId && linkOperations),
+    refetchInterval: 3_000,
+  });
+  const operation = waitingId ? operationQuery.data : undefined;
+  const cardsWithLiveStatus = useMemo(
+    () =>
+      cards.map((card) =>
+        operation && card.operationId === operation.id
+          ? {
+              ...card,
+              status: liveToolStatus(card.status, operation.status),
+              summary: operation.result?.summary ?? card.summary,
+              error: operation.result?.error ?? card.error,
+            }
+          : card,
+      ),
+    [cards, operation],
+  );
 
   const isUser = message.role === "user";
   return (
@@ -118,7 +164,7 @@ function MessageView({
       </div>
       {cards.length ? (
         <div className="chat-message-tools">
-          {cards.map((call) => (
+          {cardsWithLiveStatus.map((call) => (
             <ToolCallCard
               key={call.id}
               call={call}

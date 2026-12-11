@@ -1,133 +1,79 @@
-# 演示脚本
+# 五个演示剧本
 
-本文件给出可复现的演示路径。演示 0 只依赖前端 mock；演示 1–5 需要 tickets 02–07 的真实集群环境。
+这些剧本对应 `docs/DESIGN.md` 的里程碑。公共前置状态：
 
-## 0. 纯前端演示（mock）
+1. 运维栈五个 compose 服务全部 healthy，登录 admin/approver/viewer 三个角色可用。
+2. `kubectl --context k8s-business get nodes` 三个节点 Ready。
+3. Prometheus、Loki、Alertmanager、Kafka、MySQL、Redis、Nginx 和迷你订单系统可访问。
+4. 平台数据库已完成迁移，`make seed-rules` 已执行。
+5. 不在终端展开 Secret 或 `.env`；所有集群写入通过平台审批或明确授权的演示变更窗口。
 
-**目标**：不创建任何 VM、不连接真实集群，完整走一遍「故障 → 信号 → 规则诊断 / Agent 诊断 → 处置提议 → 审批 → 巡检 / 知识 / 目标 → 聊天」。
+总览动图：![五个演示总览](img/demo-overview.gif)。
 
-### 启动
+## Demo 1 — 信号 → 故障 → Agent
 
-```bash
-wsl.exe -d k8s-dev --exec bash -lc 'cd ~/k8s-platform/web && pnpm install'
-wsl.exe -d k8s-dev --exec bash -lc 'cd ~/k8s-platform/web && pnpm dev --host 0.0.0.0'
-```
+**前置**：业务 `business/podinfo` Running；Alertmanager webhook 指向 platform；`make dev` 或运维栈可用。
 
-浏览器打开 Vite 输出的地址（默认 `http://localhost:5173`；若 WSL 仍为 NAT，使用 WSL 地址并保持 `--host 0.0.0.0`）。页面默认启用 MSW，不需要后端、数据库或 Redis。
+1. 在浏览器登录 approver，进入故障页，确认初始没有目标故障。
+2. 在 WSL 执行 `make fake-alert SCENARIO=single`，向平台发送一条 CrashLoop 告警。
+3. 等待列表刷新，打开新故障，确认信号带有 fingerprint、首末时间、严重级别和规则诊断。
+4. 在故障页点「问 Agent」，发送“现在这个故障说明了什么？”。
+5. 聊天侧栏应显示只读工具卡片 `get_incident` / `get_events` / `query_metrics`，Agent 中文答案引用信号证据。
+6. 验收：故障为 `open` 或 `diagnosed`，至少有一条 `source=rules` 诊断和一条 `source=agent` 诊断；每个工具调用在操作历史中有审计。
 
-### 演示账号
+## Demo 2 — 一键诊断与可观测查询
 
-| 角色 | 邮箱 | 密码 | 可见范围 |
-|---|---|---|---|
-| 管理员 | `admin@kubesignal.local` | `demo-pass` | 全部页面、审批、设置白名单 |
-| 审批者 | `approver@kubesignal.local` | `demo-pass` | 故障、审批、巡检、知识、目标 |
-| 只读 | `viewer@kubesignal.local` | `demo-pass` | 故障、巡检、知识、目标；无审批与设置 |
+**前置**：Demo 1 的故障仍在排障窗口内；Prometheus 与 Loki 数据可查。
 
-### 主演示数据
+1. 打开目标故障，点「一键诊断」。
+2. 观察 SSE 文本流和工具卡片：`get_incident` → `query_logs` → `describe_resource` 依次 `running` → `succeeded`。
+3. Agent 完成后，故障页新增 Agent 诊断。核对根因候选、置信度、证据引用、排查步骤和处置建议。
+4. 在日志和指标面板调整时间窗，确认图表与 Agent 结论指向同一时间范围。
+5. 验收：Agent 诊断不会覆盖规则诊断；`steps_taken` 中每个 `tool_call_id` 都能对应 MCP 操作审计。
 
-- 主故障：`inc-20261208-0042`（checkout-api CrashLoopBackOff）。
-- 主信号：`KubePodCrashLooping` 等 4 条，其中 1 条被上游 NodeNotReady 拓扑抑制。
-- 规则诊断：`diag-rules-42`；Agent 诊断：`diag-agent-42`。
-- 待审批操作：`op-20261208-0118`（回滚 checkout-api 到 revision 41）。
-- 主会话：`conv-20261208-03`；五个工具卡片状态分散在主会话与存档会话中。
+## Demo 3 — 巡检发现进入故障
 
-### 走查步骤
+**前置**：ticket 21 的四类中间件目标已创建且 Secret 引用正确；巡检调度启用。
 
-1. **登录与角色**：用 admin 登录，侧栏出现审批队列与设置；退出后换 viewer，审批、设置入口消失，故障页的关闭 / 发起处置按钮不可用。
-2. **故障列表**：查看顶部统计；按严重级别、状态、namespace、信号类型筛选；搜索 `checkout`；清空筛选，确认空态文案与恢复路径。
-3. **故障详情**：打开 `inc-20261208-0042`；核对信号表的重复次数、首末时间、抑制样式与原因；对比规则诊断与 Agent 诊断的根因候选、置信度、步骤与处置建议。
-4. **一键诊断**：点「一键诊断」，观察 Agent 文本增量、`get_incident → query_logs → describe_resource` 工具卡片依次进入 running / executed，最后出现 Agent 诊断与完成状态；中途点「中止」验证 aborted。
-5. **处置与审批**：在 Agent 诊断的处置提议点「发起处置」，确认后得到操作编号；用 approver 登录，在审批队列打开该操作，查看参数 JSON、发起者、关联故障；批准一次；再用另一条 pending 操作演示拒绝必填理由与「发起者不能审批自己的操作」。
-6. **巡检**：巡检列表查看 ok / warn / crit 分布；打开 Redis 内存报告，查看检查项阈值与关联故障。
-7. **知识库**：搜索 `CrashLoop`；打开 SOP 预览；关闭故障后新建一条 Markdown 草稿并预览；用 viewer 确认编辑入口隐藏。
-8. **目标管理**：查看集群与四个中间件目标；打开 Kafka 目标详情，测试连接并观察 degraded；以 admin 新增一个只填 Secret 引用的中间件目标，确认表单没有密码字段。
-9. **聊天侧栏**：在故障详情点「问 Agent」，确认上下文提示“当前针对故障 #…”；发送“解释这个故障的根因”，观察文本与工具卡片；再发送“回滚到 revision 41”，验证 waiting_approval 卡片与操作链接；刷新页面，确认会话与消息仍在。
-10. **三态与 mock 开关**：打开「演示控制」，把数据状态依次切到空 / 加载 / 错误，确认列表与详情都有对应状态；按接口关闭 mock，确认页面显示后端未就绪错误态而不崩溃。
+1. 打开巡检列表，手动触发或等待下一次 Redis / Kafka 巡检。
+2. 打开报告，确认 Redis 内存和连接数、Kafka 消费延迟和未同步副本分区、MySQL 慢查询、Nginx 配置校验共 6 类检查项。
+3. 若状态为 `ok`，在授权变更窗口内把 Redis 内存或 Kafka lag 调到 warn 阈值以上，等待下一次巡检。
+4. 巡检变 `warn` / `crit` 后，回到故障页确认已合成 Finding 并进入收敛管线。
+5. 验收：Finding 信号可追溯到报告与检查项；Kafka lag / Redis 内存 / MySQL 慢查询 / Nginx 配置规则命中并给出根因候选。
 
-### 截图与验收
+## Demo 4 — 可控自治与审批
 
-截图已落盘到 `docs/assets/demo-web/`：
+**前置**：Demo 2 的 Agent 诊断中有 `restart_workload` 或 `rollback_workload` 写入建议；admin 与 approver 使用不同账号。
 
-| 登录 | 故障列表 |
-|---|---|
-| ![登录](assets/demo-web/login.png) | ![故障列表](assets/demo-web/incidents.png) |
+1. 在故障页的 Agent 诊断处置建议点「发起处置」，确认工具、参数、关联故障和原诊断 ID。
+2. 返回聊天侧栏，确认工具卡片是 `waiting_approval`，并显示操作编号。
+3. 用 approver 打开审批队列，确认发起者不是当前审批者；先测试 viewer 无审批入口。
+4. 先拒绝一次同类操作，验证理由必填；再批准目标操作。
+5. 批准后 3 秒内刷新聊天卡片与故障时间线，状态应从 `waiting_approval` 变为 `executing` / `succeeded`。
+6. 用 `business` 里的目标负载验证恢复正常；不要对 `kube-system` 或 `monitoring` 发起操作。
+7. 验收：受保护命名空间在 MCP 侧被硬拒绝；拒绝理由、审批者、执行结果和时间线都有审计。
 
-| 故障详情与一键诊断 | 聊天侧栏与工具卡片 |
-|---|---|
-| ![故障详情](assets/demo-web/incident-detail.png) | ![聊天](assets/demo-web/chat.png) |
+### 白名单附加场景
 
-| 审批队列 | 设置 |
-|---|---|
-| ![审批](assets/demo-web/approvals.png) | ![设置](assets/demo-web/settings.png) |
+1. admin 在设置页保持总开关关闭，先执行一次匹配白名单的操作，应仍进入审批。
+2. 创建 `restart_workload` + `namespace=business;workload=podinfo` 的启用条目并保存开关。
+3. 在 chat 模式调用匹配参数，应直接返回成功且操作历史 `auto=true`。
+4. 只改 workload 为不匹配值，应仍进入审批。
+5. 演示结束建议关闭总开关，保留默认 human-in-the-loop。
 
-| 巡检列表 | 巡检详情 |
-|---|---|
-| ![巡检](assets/demo-web/inspections.png) | ![巡检详情](assets/demo-web/inspection-detail.png) |
+## Demo 5 — 知识沉淀与复用
 
-| 知识库 | 目标管理 |
-|---|---|
-| ![知识库](assets/demo-web/knowledge.png) | ![目标](assets/demo-web/targets.png) |
+**前置**：Demo 4 相关故障已关闭或可安全关闭；embedding 环境已配置。
 
-- 录屏：按用户 2026-12-08 指示改为**现场验收**，不提交视频。
-- 验收方式：启动后由验收人直接按上面的 1–10 步点击走查。
+1. 关闭 Demo 4 的故障，点「沉淀为案例」，检查草稿自动带信号、诊断、处置和原故障关联。
+2. 在知识库编辑案例标题、正文、标签和中间件类型，发布。
+3. 新建或确认 CrashLoop SOP，正文包含“先看退出码与最近变更”等步骤，并发布。
+4. 搜索中文关键词（例如“退出码”“消费延迟”），确认全文命中；若语义服务可用，再搜索近义描述，确认混合检索结果。
+5. 制造同类故障后点「一键诊断」，确认 prompt 上下文包含 `kb_refs` 对应 SOP 正文，Agent 回答引用 SOP 或案例。
+6. 验收：关闭故障生成的案例是 draft 且关联原故障；MCP `search_knowledge` 审计为只读成功；embedding 不可用时保存成功并显示仅全文检索提示。
 
-## 1. 演示 #1：信号 → 故障 → Agent
+## 录制约定
 
-前置：tickets 02–06 完成，业务 namespace 已部署迷你订单系统与 podinfo。步骤见 `spec.md` 用户故事 1–17：制造 Pod 崩溃 → Alertmanager webhook → 故障带规则诊断 → 聊天提问 → Agent 调只读工具后回答。
-
-## 2. 演示 #2：收敛与拓扑抑制
-
-前置：tickets 11、14 完成。制造节点 NotReady → 同节点 Pod 告警进入同一故障并标记 suppressed → 恢复后自动关闭。
-
-## 3. 演示 #3：一键诊断与处置审批
-
-前置：tickets 18、19、23、24 完成。一键诊断 → Agent 提议回滚 → 发起高危操作 → 审批者批准 → 执行器回写故障时间线与聊天卡片；再演示受保护命名空间被硬拒绝。
-
-## 4. 演示 #4：巡检发现进入故障
-
-前置：tickets 21、22 完成。降低 Redis maxmemory 触发巡检 warn → 巡检发现成为信号 → 归入故障 → 报告中可追溯。
-
-## 5. 演示 #5：知识沉淀与复用
-
-前置：tickets 17、25、26 完成。关闭故障 → 一键沉淀案例草稿 → 编辑发布 → 下一次诊断引用 SOP 正文与案例。
-
-## Ticket 19 现场验收（待用户授权部署）
-
-当前代码已在 `k8s-dev` 通过假 LLM / MCP 测试；未执行 `make deploy`，未改动 `k8s-ops` 或任何既有 VM。用户授权部署后按以下步骤验收：
-
-1. 在运维机栈登录，打开 06 制造的 CrashLoop 故障详情，确认规则诊断已存在。
-2. 点「一键诊断」，确认真实 SSE 实时显示 `get_incident`、`get_events`、`query_logs`、`get_resource` / `describe_resource` 工具卡片；运行中文本与状态变化不丢失。
-3. 运行结束后确认故障页出现 `source=agent` 的诊断，并与规则诊断并列；其“已执行步骤”数量、`tool_call_id` 与工具卡片一致，每步可追溯到 MCP 操作记录。
-4. 确认 Agent 诊断的处置只显示提议；ticket 24 未上线前「发起处置」按 UI 策略禁用或不可见。
-5. 用假 LLM 环境分别注入一次非法 JSON 和两次非法 JSON：第一次应自动重试并写回；第二次应显示明确“诊断失败”提示，且故障不产生空白 Agent 诊断。
-6. 检查 `tools/list` 在 diagnose 会话中不含写入工具；直接调用写入工具返回失败，并且 MCP 操作审计中留下一条 `failed` 记录。
-
-## Ticket 20 现场验收（待用户授权部署）
-
-迷你订单系统代码已在 `k8s-dev` 通过模块单元测试、编译和 Helm 模板渲染检查；未执行 `make env`，
-未修改业务集群。用户授权部署后按以下步骤验收：
-
-1. 发布 `ghcr.io/jellyfish461/k8s-platform-order-system:dev`，或在 `k8s-worker1` 导入同名本地镜像。
-2. 执行 `make env` 并等待 Helm 完成；确认 `business` 中 web-api、order-worker、load-gen、Nginx
-   Running，初始化 Job Completed，`order-system` PrometheusRule 已创建。
-3. 经 Nginx NodePort `30081` 调用 `POST /api/orders`，再调用 `GET /api/orders/<id>`；用临时容器查询
-   `platform.orders`，确认事件最终变为 `COMPLETED`。检查密码只引用 Secret，不在输出中展开。
-4. 在 Prometheus 验证 `rate(loadgen_requests_total[5m])`、`histogram_quantile(0.95, sum by (le) (rate(order_api_request_duration_seconds_bucket[5m])))`、
-   `order_worker_consumer_lag_seconds` 和缓存命中率曲线；在 Grafana 创建或打开对应面板。
-5. 执行 `kubectl scale deployment/order-worker -n business --replicas=0`；等待
-   `OrderConsumerLagHigh` 在 Alertmanager firing，并确认 Alertmanager webhook 已推送。ticket 10
-   已部署时，确认平台故障列表出现对应信号/故障。
-6. 恢复 `order-worker --replicas=1`，确认告警 resolved、订单继续入库；再执行一次 `make env` 验证
-   Helm 可重复部署且中间件 Secret 未被业务 chart 改写。
-
-## Ticket 25 现场验收（待用户授权部署）
-
-知识库 API、pgvector 迁移、混合检索、MCP 工具、SOP 注入、案例草稿和真实 UI 已在 `k8s-dev` 完成自动化验证；
-未执行 `make deploy`，未改动 `k8s-ops` 或任何既有 VM。用户授权部署后按以下步骤验收：
-
-1. 确认平台 PG 运行 `pgvector/pgvector:pg16`，迁移版本为 15，五篇内置 SOP 只在首次迁移插入；编辑一篇 SOP 后重启或迁移，确认用户修改不被覆盖。
-2. 在知识库页分别用中文关键词、类型 / 标签 / 中间件过滤检索；配置 `EMBEDDING_*` 后确认条目变为 embedding ready，检索结果合并关键词与语义命中。
-3. 停用或填错 embedding endpoint 后新建 / 更新条目，确认条目仍保存但 embedding failed；检索返回明确的“仅关键词”降级提示。
-4. 在 diagnose 会话调用 `tools/list` 确认 `search_knowledge` 只读；调用后检查操作审计的发起者、参数、状态和结果摘要。
-5. 关闭一个 CrashLoop 故障，点「沉淀为案例」，确认预填信号、诊断、处置和关联故障；编辑发布后重新触发同类故障。
-6. 触发一键诊断，用假 LLM 捕获请求体或检查 Agent 运行上下文，确认 `kb_refs` 对应 SOP 正文已注入且超过 6000 字符时截断；最终 Agent 回答引用知识条目。
+- 每个演示单独录屏，开头展示前置健康检查，结尾停在验收结果页。
+- 动图统一放在 `docs/img/`，当前总览为 `demo-overview.gif`。
+- 提交前删除临时日志、kubeconfig 路径、数据库输出、密码、token 和内网地址。

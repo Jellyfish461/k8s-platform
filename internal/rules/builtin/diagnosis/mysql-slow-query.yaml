@@ -1,0 +1,24 @@
+id: mysql-slow-query
+name: MySQL 慢查询
+description: 巡检发现平均耗时超过 1 秒的 SQL 数量超阈值。
+enabled: true
+priority: 88
+match:
+  all:
+    - target_type: [middleware]
+    - check_item: [mysql.slow_query_count]
+cause: SQL 访问路径退化、数据量增长或数据库资源不足
+confidence: 0.86
+summary: MySQL 出现集中慢查询，可能拖慢业务事务和后台 worker。
+steps:
+  - title: 定位慢 SQL
+    detail: 对比 top statements 的查询文本、扫描行数和平均耗时。
+  - title: 核对执行计划与索引
+    detail: 使用 EXPLAIN 检查全表扫描、索引选择性和排序/临时表开销。
+remediation:
+  - title: 优化慢 SQL
+    description: 补齐合适索引、限制返回列/行数，并避免事务中长时间阻塞。
+  - title: 缓解数据库压力
+    description: 增加读缓存、限流批量任务，或提升连接池与数据库资源。
+kb_refs:
+  - SOP-MySQL-SlowQuery

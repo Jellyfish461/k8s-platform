@@ -55,7 +55,7 @@ func TestSchedulerRunOncePersistsReportAndFinding(t *testing.T) {
 	if len(reports) != 1 || len(signals) != 1 {
 		t.Fatalf("reports=%d signals=%d, want 1/1", len(reports), len(signals))
 	}
-	if reports[0].Status != "crit" || reports[0].FindingsCount != 1 || len(reports[0].Checks) != 1 {
+	if reports[0].Status != "crit" || reports[0].FindingsCount != 1 || len(reports[0].Checks) != 2 {
 		t.Fatalf("report = %+v", reports[0])
 	}
 	if ingestor.alerts[0].Kind != "finding" || ingestor.alerts[0].Source != "inspection" {

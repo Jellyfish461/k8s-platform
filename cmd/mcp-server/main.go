@@ -8,9 +8,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/knowledge"
@@ -67,6 +70,23 @@ func run() error {
 	}
 	defer func() { _ = repository.Close() }()
 
+	redisURL := env("PLATFORM_REDIS_URL", "")
+	if redisURL == "" {
+		return errors.New("PLATFORM_REDIS_URL is required")
+	}
+	redisOptions, redisURLErr := redis.ParseURL(redisURL)
+	if redisURLErr != nil {
+		return fmt.Errorf("parse PLATFORM_REDIS_URL: %w", redisURLErr)
+	}
+	redisClient := redis.NewClient(redisOptions)
+	defer func() { _ = redisClient.Close() }()
+	redisCtx, redisCancel := context.WithTimeout(ctx, 5*time.Second)
+	if err := redisClient.Ping(redisCtx).Err(); err != nil {
+		redisCancel()
+		return fmt.Errorf("ping redis: %w", err)
+	}
+	redisCancel()
+
 	observability := obs.NewService(repository, repository)
 	kubeClients := kube.NewClientFactory()
 	businessKubeconfig := env("PLATFORM_BUSINESS_KUBECONFIG", "/run/secrets/kubeconfig")
@@ -93,6 +113,10 @@ func run() error {
 
 	addr := env("MCP_HTTP_ADDR", ":8081")
 	version := env("MCP_VERSION", "dev")
+	rateLimitRPM, rateErr := strconv.Atoi(env("MCP_RATE_LIMIT_RPM", "60"))
+	if rateErr != nil || rateLimitRPM < 1 {
+		return errors.New("MCP_RATE_LIMIT_RPM must be a positive integer")
+	}
 
 	handler := mcp.NewServer(repository, mcp.Options{
 		Version:       version,
@@ -103,6 +127,8 @@ func run() error {
 		TargetStatus:  targetService,
 		Resources:     kube.NewResourceService(kubeClients),
 		Knowledge:     knowledgeService,
+		RateLimiter:   mcp.NewRedisRateLimiter(redisClient),
+		RateLimitRPM:  rateLimitRPM,
 		Executor:      kube.NewKubernetesOperationExecutor(kubeClients),
 		Logger:        slog.Default(),
 	})

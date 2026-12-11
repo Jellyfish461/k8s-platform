@@ -54,6 +54,16 @@ func (s *Server) handleWriteToolCall(
 		input.DiagnosisID = args.DiagnosisID
 		input.RemediationIndex = args.RemediationIndex
 	}
+	auto := false
+	if current.Mode != auth.SessionModeDiagnose {
+		settings, settingsErr := s.repo.GetAutoExecution(r.Context())
+		if settingsErr != nil {
+			s.log.Error("read auto execution settings", "tool", tool, "error", settingsErr)
+		} else {
+			auto = operations.ShouldAutoExecute(settings.Enabled, settings.AutoRules(), tool, plan.Params)
+		}
+	}
+	input.Auto = auto
 
 	if current.Mode == auth.SessionModeDiagnose {
 		message := "diagnose 模式禁止调用写入工具"
@@ -70,10 +80,23 @@ func (s *Server) handleWriteToolCall(
 	}
 
 	input.Status = operations.StatusPendingApproval
+	if auto {
+		input.Status = operations.StatusApproved
+	}
 	operation, createErr := s.repo.CreateOperation(r.Context(), input)
 	if createErr != nil {
 		s.log.Error("record pending write operation", "tool", tool, "error", createErr)
 		writeRPCError(w, id, -32603, "无法记录操作审计")
+		return
+	}
+	if auto {
+		executed, execErr := s.executeApproved(r.Context(), operation)
+		if execErr != nil {
+			s.log.Error("execute auto-approved operation", "operation", operation.ID, "error", execErr)
+			writeRPCError(w, id, -32603, "自动执行结果写入失败")
+			return
+		}
+		writeRPCResult(w, id, operationResponse(executed, "命中低风险白名单，已自动执行", false))
 		return
 	}
 	writeRPCResult(w, id, operationResponse(operation, "操作已创建并等待审批", true))
@@ -176,23 +199,30 @@ func (s *Server) handleInternalExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	executed, err := s.repo.TransitionOperation(r.Context(), operation.ID, operations.StatusApproved, operations.StatusExecuting, nil, nil)
+	executed, err := s.executeApproved(r.Context(), operation)
 	if err != nil {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "操作状态已变化"})
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "操作执行失败"})
 		return
 	}
-	result := s.executeApprovedOperation(r.Context(), executed)
+	writeJSON(w, http.StatusOK, executed)
+}
+
+func (s *Server) executeApproved(ctx context.Context, operation store.Operation) (store.Operation, error) {
+	executing, err := s.repo.TransitionOperation(ctx, operation.ID, operations.StatusApproved, operations.StatusExecuting, nil, nil)
+	if err != nil {
+		return store.Operation{}, err
+	}
+	result := s.executeApprovedOperation(ctx, executing)
 	status := operations.StatusSucceeded
 	if result.Error != "" {
 		status = operations.StatusFailed
 	}
-	saved, err := s.repo.SetOperationResult(r.Context(), executed.ID, status, result)
+	saved, err := s.repo.SetOperationResult(ctx, executing.ID, status, result)
 	if err != nil {
-		s.log.Error("write operation result", "operation", executed.ID, "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "执行结果写入失败"})
-		return
+		s.log.Error("write operation result", "operation", executing.ID, "error", err)
+		return store.Operation{}, err
 	}
-	writeJSON(w, http.StatusOK, saved)
+	return saved, nil
 }
 
 func (s *Server) executeApprovedOperation(ctx context.Context, operation store.Operation) store.OperationResult {

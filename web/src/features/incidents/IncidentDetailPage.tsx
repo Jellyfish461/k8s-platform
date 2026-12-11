@@ -1323,7 +1323,29 @@ export function IncidentDetailPage() {
     },
   });
 
-  const detail = detailQuery.data;
+  const pendingOperationIds = useMemo(
+    () =>
+      (detailQuery.data?.operations ?? [])
+        .filter((operation) => operation.status === "pending_approval")
+        .map((operation) => operation.id),
+    [detailQuery.data?.operations],
+  );
+  const pendingOperationsQuery = useQuery({
+    queryKey: ["operations", "incident-live", pendingOperationIds],
+    queryFn: () =>
+      Promise.all(pendingOperationIds.map((operationId) => api.getOperation(operationId))),
+    enabled: pendingOperationIds.length > 0,
+    refetchInterval: 3_000,
+  });
+  const detail = useMemo(() => {
+    const base = detailQuery.data;
+    if (!base || !pendingOperationsQuery.data) return base;
+    const live = new Map(pendingOperationsQuery.data.map((operation) => [operation.id, operation]));
+    return {
+      ...base,
+      operations: base.operations.map((operation) => live.get(operation.id) ?? operation),
+    };
+  }, [detailQuery.data, pendingOperationsQuery.data]);
   const incident = detail?.incident;
 
   useEffect(() => {

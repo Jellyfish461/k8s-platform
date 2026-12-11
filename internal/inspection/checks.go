@@ -116,8 +116,19 @@ func kafkaChecks(
 	if collectErr != nil {
 		status, summary, detail = collectorFailure(collectErr)
 	}
+	underReplicated := rawValue(raw, "under_replicated_partitions")
+	replicaThreshold := cfg.Threshold("kafka.under_replicated_partitions")
+	replicaStatus, replicaSummary := thresholdDecision(underReplicated, replicaThreshold, "个", "未同步副本分区")
+	replicaDetail := fmt.Sprintf("under_replicated_partitions %.0f", underReplicated)
+	if collectErr != nil {
+		replicaStatus, replicaSummary, replicaDetail = collectorFailure(collectErr)
+	}
 	return []store.InspectionCheck{
 		inspectionCheck("kafka.consumer_group_lag", "Kafka 消费延迟", "kafka_consumer_group_lag", status, summary, detail, &lag, &threshold.Crit, "条", details),
+		inspectionCheck(
+			"kafka.under_replicated_partitions", "Kafka 未同步副本分区", "kafka_under_replicated_partitions",
+			replicaStatus, replicaSummary, replicaDetail, &underReplicated, &replicaThreshold.Crit, "个", details,
+		),
 	}, nil
 }
 

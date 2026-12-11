@@ -1038,17 +1038,18 @@ func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time)
 	gin.SetMode(gin.TestMode)
 
 	repo := &fakeRepository{
-		usersByEmail:  map[string]store.User{},
-		usersByID:     map[string]store.User{},
-		operations:    map[string]store.Operation{},
-		incidents:     []store.Incident{},
-		signals:       map[string][]store.Signal{},
-		diagnoses:     map[string][]store.Diagnosis{},
-		settings:      store.AutoExecution{Whitelist: []store.WhitelistRule{}},
-		conversations: map[string]store.Conversation{},
-		runs:          map[string]store.AgentRun{},
-		eventSeq:      map[string]int64{},
-		runEvents:     map[string][]store.StoredRunEvent{},
+		usersByEmail:    map[string]store.User{},
+		usersByID:       map[string]store.User{},
+		operations:      map[string]store.Operation{},
+		incidents:       []store.Incident{},
+		signals:         map[string][]store.Signal{},
+		diagnoses:       map[string][]store.Diagnosis{},
+		settings:        store.AutoExecution{Whitelist: []store.WhitelistRule{}},
+		conversations:   map[string]store.Conversation{},
+		runs:            map[string]store.AgentRun{},
+		eventSeq:        map[string]int64{},
+		runEvents:       map[string][]store.StoredRunEvent{},
+		operationEvents: make(chan string, 16),
 	}
 	addUser(t, repo, "admin-1", "admin@example.invalid", "平台管理员", auth.RoleAdmin, "correct-password")
 	addUser(t, repo, "approver-1", "approver@example.invalid", "审批者", auth.RoleApprover, "approver-password")
@@ -1066,6 +1067,13 @@ func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time)
 		Initiator: "agent:conversation-1",
 		Status:    "pending_approval",
 	}
+	repo.runs["run-agent"] = store.AgentRun{
+		ID: "run-agent", ConversationID: "conversation-1", Status: "completed",
+	}
+	repo.messages = append(repo.messages, store.Message{
+		ID: "msg-tool-agent", ConversationID: "conversation-1", RunID: "run-agent", Role: "tool",
+		ToolCall: &store.ToolCall{ID: "tc-agent", Tool: "rollback_workload", OperationID: "op-agent", Status: "waiting_approval"},
+	})
 	repo.operations["op-reject"] = store.Operation{
 		ID:        "op-reject",
 		Tool:      "scale_workload",
@@ -1208,24 +1216,25 @@ func (f *fakeIncidentObservability) QueryIncidentMetrics(
 }
 
 type fakeRepository struct {
-	mu            sync.Mutex
-	usersByEmail  map[string]store.User
-	usersByID     map[string]store.User
-	operations    map[string]store.Operation
-	incidents     []store.Incident
-	signals       map[string][]store.Signal
-	diagnoses     map[string][]store.Diagnosis
-	rules         []store.RuleRecord
-	settings      store.AutoExecution
-	messages      []store.Message
-	conversations map[string]store.Conversation
-	runEvents     map[string][]store.StoredRunEvent
-	runs          map[string]store.AgentRun
-	knowledge     map[string]store.KnowledgeEntry
-	eventSeq      map[string]int64
-	alertSeq      int
-	operationSeq  int
-	diagnosisSeq  int
+	mu              sync.Mutex
+	usersByEmail    map[string]store.User
+	usersByID       map[string]store.User
+	operations      map[string]store.Operation
+	incidents       []store.Incident
+	signals         map[string][]store.Signal
+	diagnoses       map[string][]store.Diagnosis
+	rules           []store.RuleRecord
+	settings        store.AutoExecution
+	messages        []store.Message
+	conversations   map[string]store.Conversation
+	runEvents       map[string][]store.StoredRunEvent
+	runs            map[string]store.AgentRun
+	knowledge       map[string]store.KnowledgeEntry
+	operationEvents chan string
+	eventSeq        map[string]int64
+	alertSeq        int
+	operationSeq    int
+	diagnosisSeq    int
 }
 
 func (f *fakeRepository) FindUserByEmail(_ context.Context, email string) (store.User, error) {
@@ -1313,6 +1322,29 @@ func (f *fakeRepository) GetAutoExecution(_ context.Context) (store.AutoExecutio
 func (f *fakeRepository) SaveAutoExecution(_ context.Context, settings store.AutoExecution) (store.AutoExecution, error) {
 	f.settings = settings
 	return settings, nil
+}
+
+func (f *fakeRepository) OperationEvents() <-chan string {
+	return f.operationEvents
+}
+
+func (f *fakeRepository) emitOperationEvent(operationID string) {
+	select {
+	case f.operationEvents <- operationID:
+	default:
+	}
+}
+
+func (f *fakeRepository) ListOperationToolCards(_ context.Context, operationID string) ([]store.Message, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	result := make([]store.Message, 0)
+	for _, message := range f.messages {
+		if message.ToolCall != nil && message.ToolCall.OperationID == operationID {
+			result = append(result, message)
+		}
+	}
+	return result, nil
 }
 
 func (f *fakeRepository) IngestAlert(_ context.Context, alert store.AlertInput) (store.AlertIngest, error) {

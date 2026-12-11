@@ -38,6 +38,7 @@ type Repository interface {
 	CreateOperation(ctx context.Context, input store.OperationInput) (store.Operation, error)
 	CompleteOperation(ctx context.Context, id, status, result string) (store.Operation, error)
 	GetOperation(ctx context.Context, id string) (store.Operation, error)
+	GetAutoExecution(ctx context.Context) (store.AutoExecution, error)
 	TransitionOperation(ctx context.Context, id, from, to string, result *string, structuredResult *store.OperationResult) (store.Operation, error)
 	SetOperationResult(ctx context.Context, id, status string, result store.OperationResult) (store.Operation, error)
 }
@@ -53,6 +54,8 @@ type Options struct {
 	Knowledge     KnowledgeSearcher
 	Executor      kube.OperationExecutor
 	Logger        *slog.Logger
+	RateLimitRPM  int
+	RateLimiter   RateLimiter
 }
 
 type TargetProvider interface {
@@ -85,6 +88,15 @@ func NewServer(repo Repository, opts Options) http.Handler {
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
+	}
+	if opts.RateLimitRPM <= 0 {
+		opts.RateLimitRPM = 60
+	}
+	if opts.RateLimiter == nil {
+		opts.RateLimiter = newLocalRateLimiter()
+	}
+	if opts.RateLimiter == nil {
+		opts.RateLimiter = newLocalRateLimiter()
 	}
 	s := &Server{repo: repo, opts: opts, log: opts.Logger}
 
@@ -184,6 +196,7 @@ type rpcRequest struct {
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
 }
 
 type rpcResponse struct {
@@ -235,7 +248,13 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusAccepted)
 			return
 		}
+		current, _ := r.Context().Value(principalContextKey{}).(principal)
+		if allowed, retryAfter := s.allowToolCall(r.Context(), current); !allowed {
+			s.rejectRateLimited(w, request.ID, retryAfter)
+			return
+		}
 		s.handleToolCall(w, r, request)
+		return
 	default:
 		if notification {
 			w.WriteHeader(http.StatusAccepted)
@@ -1149,6 +1168,15 @@ func writeRPCError(w http.ResponseWriter, id json.RawMessage, code int, message 
 		JSONRPC: "2.0",
 		ID:      id,
 		Error:   &rpcError{Code: code, Message: message},
+	})
+}
+
+func writeRPCErrorData(w http.ResponseWriter, id json.RawMessage, code int, message string, data any) {
+	id = rpcID(id)
+	writeJSON(w, http.StatusOK, rpcResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Error:   &rpcError{Code: code, Message: message, Data: data},
 	})
 }
 

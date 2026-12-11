@@ -1,0 +1,13 @@
+id: disk-pressure-suppresses-pod-alerts
+name: 节点磁盘压力抑制 Pod 告警
+description: 节点 DiskPressure 是上游根因，同节点 KubePod* 告警先视为下游症状。
+enabled: true
+priority: 90
+trigger:
+  alertname: [KubeNodeDiskPressure]
+target:
+  all:
+    - kind: [alert]
+    - alertname_prefix: [KubePod]
+scope: node
+reason: 节点 DiskPressure 是上游根因，抑制该节点上的 Pod 下游告警

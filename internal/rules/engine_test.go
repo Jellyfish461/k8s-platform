@@ -389,14 +389,20 @@ func TestBuiltinDiagnosisRulesSeed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed builtin rules: %v", err)
 	}
-	if count != 4 {
-		t.Fatalf("seeded = %d, want 4", count)
+	if count != 10 {
+		t.Fatalf("seeded = %d, want 10", count)
 	}
 	want := map[string]bool{
-		"app-crashloop":       true,
-		"app-oomkilled":       true,
-		"node-notready":       true,
-		"deployment-replicas": true,
+		"app-crashloop":         true,
+		"app-oomkilled":         true,
+		"node-notready":         true,
+		"deployment-replicas":   true,
+		"kafka-consumer-lag":    true,
+		"mysql-slow-query":      true,
+		"redis-memory-high":     true,
+		"nginx-config-error":    true,
+		"pod-image-pull":        true,
+		"node-storage-pressure": true,
 	}
 	for _, record := range store.records {
 		if !want[record.ID] {
@@ -415,6 +421,44 @@ func TestBuiltinDiagnosisRulesSeed(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Fatalf("missing builtin rules: %v", want)
+	}
+}
+
+func TestBuiltinMiddlewareAndStorageRulesMatch(t *testing.T) {
+	ruleStore := &memoryRuleStore{}
+	if _, err := Seed(context.Background(), ruleStore, BuiltinDiagnosisFS()); err != nil {
+		t.Fatalf("seed builtin rules: %v", err)
+	}
+	definitions := make([]Rule, 0, len(ruleStore.records))
+	for _, record := range ruleStore.records {
+		rule, err := RuleFromRecord(record)
+		if err != nil {
+			t.Fatalf("decode rule %s: %v", record.ID, err)
+		}
+		definitions = append(definitions, rule)
+	}
+	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name     string
+		signal   store.Signal
+		wantRule string
+	}{
+		{"kafka", store.Signal{Kind: "finding", Name: "KafkaConsumerLagHigh", Labels: map[string]string{"target_type": "middleware", "check_item": "kafka.consumer_group_lag"}}, "Kafka 消费者处理能力不足或消费组暂停"},
+		{"mysql", store.Signal{Kind: "finding", Name: "MySQLSlowQueryHigh", Labels: map[string]string{"target_type": "middleware", "check_item": "mysql.slow_query_count"}}, "SQL 访问路径退化、数据量增长或数据库资源不足"},
+		{"redis", store.Signal{Kind: "finding", Name: "RedisMemoryHigh", Labels: map[string]string{"target_type": "middleware", "check_item": "redis.memory_used_ratio"}}, "Redis 键规模增长、TTL 缺失或 maxmemory 设置不足"},
+		{"nginx", store.Signal{Kind: "finding", Name: "NginxConfigInvalid", Labels: map[string]string{"target_type": "middleware", "check_item": "nginx.config"}}, "Nginx 配置语法错误、证书/文件缺失或引用了不存在的 upstream"},
+		{"image", store.Signal{Kind: "event", Name: "ImagePullBackOff", Labels: map[string]string{"involved_kind": "Pod"}}, "镜像不存在、仓库不可达或节点缺少 pull 凭据"},
+		{"disk", store.Signal{Kind: "alert", Name: "KubeNodeDiskPressure", Labels: map[string]string{"target_type": "cluster", "check_item": "node_disk_pressure"}}, "容器日志/镜像/临时文件增长或持久卷容量不足"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			test.signal.ID = "sig-" + test.name
+			test.signal.LastSeen = now
+			diagnosis := Evaluate(store.IncidentDetail{Incident: store.Incident{ID: "inc"}, Signals: []store.Signal{test.signal}}, definitions, now)
+			if len(diagnosis.RootCauses) == 0 || diagnosis.RootCauses[0].Cause != test.wantRule {
+				t.Fatalf("root causes = %+v, want rule %s", diagnosis.RootCauses, test.wantRule)
+			}
+		})
 	}
 }
 

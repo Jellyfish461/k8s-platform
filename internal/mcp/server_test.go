@@ -661,6 +661,7 @@ type fakeMCPRepository struct {
 	reportFindings []store.Signal
 	operations     map[string]store.Operation
 	operationSeq   int
+	settings       store.AutoExecution
 	failCompletion bool
 }
 
@@ -864,6 +865,7 @@ func (f *fakeMCPRepository) CreateOperation(_ context.Context, input store.Opera
 		HighRisk:         input.Risk == "high_risk",
 		TargetID:         input.TargetID,
 		TargetName:       input.TargetName,
+		Auto:             input.Auto,
 		GuardrailStatus:  input.GuardrailStatus,
 		DiagnosisID:      input.DiagnosisID,
 		RemediationIndex: input.RemediationIndex,
@@ -920,6 +922,10 @@ func (f *fakeMCPRepository) GetOperation(_ context.Context, id string) (store.Op
 		return store.Operation{}, store.ErrNotFound
 	}
 	return operation, nil
+}
+
+func (f *fakeMCPRepository) GetAutoExecution(_ context.Context) (store.AutoExecution, error) {
+	return f.settings, nil
 }
 
 func (f *fakeMCPRepository) TransitionOperation(

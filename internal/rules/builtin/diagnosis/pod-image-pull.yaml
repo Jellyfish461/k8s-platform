@@ -1,0 +1,25 @@
+id: pod-image-pull
+name: Pod 镜像拉取失败
+description: ErrImagePull / ImagePullBackOff 事件或对应告警命中。
+enabled: true
+priority: 85
+match:
+  any:
+    - alertname: [KubePodNotReady, KubeDeploymentReplicasMismatch]
+    - all:
+        - event_reason: [ErrImagePull, ImagePullBackOff]
+        - labels:
+            involved_kind: Pod
+cause: 镜像不存在、仓库不可达或节点缺少 pull 凭据
+confidence: 0.84
+summary: Pod 无法拉取镜像，优先核对镜像地址、tag 与仓库凭据。
+steps:
+  - title: 读取 Pod 镜像事件
+    detail: 确认失败节点、镜像地址、tag 和认证错误。
+  - title: 核对镜像与凭据
+    detail: 验证镜像存在、节点可访问仓库，且 imagePullSecrets 正确。
+remediation:
+  - title: 修正镜像或凭据
+    description: 修复镜像引用、同步仓库凭据后让工作负载重新拉取。
+kb_refs:
+  - SOP-ImagePull

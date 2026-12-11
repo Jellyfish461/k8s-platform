@@ -1,0 +1,25 @@
+id: node-storage-pressure
+name: 节点磁盘或存储压力
+description: 节点 DiskPressure 告警/事件或磁盘巡检发现命中。
+enabled: true
+priority: 104
+match:
+  any:
+    - alertname: [KubeNodeDiskPressure, NodeFilesystemAlmostOutOfSpace]
+    - all:
+        - event_reason: [NodeHasDiskPressure, Evicted]
+        - labels:
+            involved_kind: Node
+cause: 容器日志/镜像/临时文件增长或持久卷容量不足
+confidence: 0.89
+summary: 节点存储压力较高，可能触发驱逐并影响该节点上的工作负载。
+steps:
+  - title: 查看节点磁盘指标与驱逐事件
+    detail: 核对根盘、镜像盘和 PVC 使用率，定位增长最快的目录。
+  - title: 检查日志与镜像清理
+    detail: 排查容器日志大小、镜像缓存、临时文件和失败 Job 遗留卷。
+remediation:
+  - title: 释放节点存储
+    description: 清理过期日志、无用镜像和遗留临时数据，必要时迁移工作负载。
+kb_refs:
+  - SOP-DiskPressure

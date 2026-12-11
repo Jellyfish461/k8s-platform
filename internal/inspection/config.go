@@ -22,11 +22,12 @@ func DefaultConfig() Config {
 		Schedule:  "*/5 * * * *",
 		Retention: 90 * 24 * time.Hour,
 		Thresholds: map[string]store.InspectionThreshold{
-			"redis.memory_used_ratio":  {Warn: 80, Crit: 90},
-			"redis.connected_clients":  {Warn: 200, Crit: 500},
-			"kafka.consumer_group_lag": {Warn: 1000, Crit: 10000},
-			"mysql.slow_query_count":   {Warn: 10, Crit: 50},
-			"nginx.config":             {Warn: 0, Crit: 0},
+			"redis.memory_used_ratio":           {Warn: 80, Crit: 90},
+			"redis.connected_clients":           {Warn: 200, Crit: 500},
+			"kafka.consumer_group_lag":          {Warn: 1000, Crit: 10000},
+			"kafka.under_replicated_partitions": {Warn: 1, Crit: 3},
+			"mysql.slow_query_count":            {Warn: 10, Crit: 50},
+			"nginx.config":                      {Warn: 0, Crit: 0},
 		},
 	}
 }

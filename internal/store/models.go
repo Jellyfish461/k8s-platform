@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/operations"
 )
 
 type User struct {
@@ -116,13 +117,57 @@ type OperationPage struct {
 }
 
 type WhitelistRule struct {
-	Tool          string `json:"tool"`
-	ParamsPattern string `json:"params_pattern"`
+	ID           string     `json:"id"`
+	Tool         string     `json:"tool"`
+	ParamPattern string     `json:"param_pattern,omitempty"`
+	Description  string     `json:"description,omitempty"`
+	Enabled      bool       `json:"enabled"`
+	CreatedAt    *time.Time `json:"created_at,omitempty"`
+}
+
+func (rule *WhitelistRule) UnmarshalJSON(data []byte) error {
+	var payload struct {
+		ID            string     `json:"id"`
+		Tool          string     `json:"tool"`
+		ParamPattern  string     `json:"param_pattern"`
+		ParamsPattern string     `json:"params_pattern"`
+		Description   string     `json:"description"`
+		Enabled       bool       `json:"enabled"`
+		CreatedAt     *time.Time `json:"created_at"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return err
+	}
+	rule.ID = payload.ID
+	rule.Tool = payload.Tool
+	rule.ParamPattern = payload.ParamPattern
+	if rule.ParamPattern == "" {
+		rule.ParamPattern = payload.ParamsPattern
+	}
+	rule.Description = payload.Description
+	rule.Enabled = payload.Enabled
+	rule.CreatedAt = payload.CreatedAt
+	return nil
 }
 
 type AutoExecution struct {
-	Enabled   bool            `json:"enabled"`
+	Enabled   bool            `json:"auto_execution_enabled"`
 	Whitelist []WhitelistRule `json:"whitelist"`
+	UpdatedAt time.Time       `json:"updated_at"`
+	UpdatedBy *UserSummary    `json:"updated_by,omitempty"`
+}
+
+func (settings AutoExecution) AutoRules() []operations.AutoExecutionRule {
+	rules := make([]operations.AutoExecutionRule, 0, len(settings.Whitelist))
+	for _, rule := range settings.Whitelist {
+		rules = append(rules, operations.AutoExecutionRule{
+			ID:           rule.ID,
+			Tool:         rule.Tool,
+			ParamPattern: rule.ParamPattern,
+			Enabled:      rule.Enabled,
+		})
+	}
+	return rules
 }
 
 type Incident struct {

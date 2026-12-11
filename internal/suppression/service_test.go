@@ -15,8 +15,8 @@ func TestSeedAndApplySuppression(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed built-in rules: %v", err)
 	}
-	if count != 1 {
-		t.Fatalf("seeded rules = %d, want 1", count)
+	if count != 2 {
+		t.Fatalf("seeded rules = %d, want 2", count)
 	}
 
 	target := store.Signal{

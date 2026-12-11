@@ -1,0 +1,24 @@
+id: redis-memory-high
+name: Redis 内存逼近上限
+description: 巡检发现 Redis used_memory/maxmemory 超过阈值。
+enabled: true
+priority: 92
+match:
+  all:
+    - target_type: [middleware]
+    - check_item: [redis.memory_used_ratio]
+cause: Redis 键规模增长、TTL 缺失或 maxmemory 设置不足
+confidence: 0.9
+summary: Redis 内存使用率过高，可能触发逐键淘汰或写入失败。
+steps:
+  - title: 检查内存与淘汰策略
+    detail: 核对 used_memory、maxmemory、maxmemory-policy 和 big keys。
+  - title: 检查键 TTL 与增长来源
+    detail: 定位未设置 TTL 的键、缓存穿透和异常增长业务。
+remediation:
+  - title: 清理或设置过期策略
+    description: 为临时缓存补齐 TTL，清理无用大键并确认淘汰策略安全。
+  - title: 扩容或拆分数据
+    description: 确认容量趋势后提高 maxmemory 或拆分到独立实例/集群。
+kb_refs:
+  - SOP-Redis-Memory

@@ -8,14 +8,19 @@ import (
 	"fmt"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
+	"k8s-platform/internal/auth"
 	"k8s-platform/migrations"
 )
 
 type Postgres struct {
-	db *sql.DB
+	db              *sql.DB
+	operationEvents chan string
+	listenerCtx     context.Context
+	listenerCancel  context.CancelFunc
+	listenerConn    *sql.Conn
 }
 
 func Open(ctx context.Context, dsn string) (*Postgres, error) {
@@ -48,7 +53,12 @@ func open(ctx context.Context, dsn string, runMigrations bool) (*Postgres, error
 			return nil, err
 		}
 	}
-	return &Postgres{db: db}, nil
+	repository := &Postgres{db: db, operationEvents: make(chan string, 128)}
+	if err := repository.listenOperations(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return repository, nil
 }
 
 func migrate(db *sql.DB) error {
@@ -63,7 +73,55 @@ func migrate(db *sql.DB) error {
 }
 
 func (p *Postgres) Close() error {
+	if p.listenerCancel != nil {
+		p.listenerCancel()
+	}
+	if p.listenerConn != nil {
+		_ = p.listenerConn.Close()
+	}
 	return p.db.Close()
+}
+
+func (p *Postgres) listenOperations() error {
+	ctx, cancel := context.WithCancel(context.Background())
+	conn, err := p.db.Conn(ctx)
+	if err != nil {
+		cancel()
+		return fmt.Errorf("acquire operation listener connection: %w", err)
+	}
+	if err := conn.Raw(func(driverConn any) error {
+		pgConn := driverConn.(*stdlib.Conn).Conn()
+		_, err := pgConn.Exec(ctx, "LISTEN operations_updates")
+		return err
+	}); err != nil {
+		_ = conn.Close()
+		cancel()
+		return fmt.Errorf("listen operation updates: %w", err)
+	}
+
+	p.listenerCtx = ctx
+	p.listenerCancel = cancel
+	p.listenerConn = conn
+	go func() {
+		_ = conn.Raw(func(driverConn any) error {
+			pgConn := driverConn.(*stdlib.Conn).Conn()
+			for {
+				notification, err := pgConn.WaitForNotification(ctx)
+				if err != nil {
+					return err
+				}
+				select {
+				case p.operationEvents <- notification.Payload:
+				default:
+				}
+			}
+		})
+	}()
+	return nil
+}
+
+func (p *Postgres) OperationEvents() <-chan string {
+	return p.operationEvents
 }
 
 func (p *Postgres) FindUserByEmail(ctx context.Context, email string) (User, error) {
@@ -121,13 +179,26 @@ func (p *Postgres) UpsertAdmin(ctx context.Context, email, displayName, password
 func (p *Postgres) GetAutoExecution(ctx context.Context) (AutoExecution, error) {
 	var settings AutoExecution
 	var whitelist []byte
+	var updatedBy struct {
+		ID          string
+		Email       string
+		DisplayName string
+		Role        auth.Role
+		CreatedAt   time.Time
+	}
 	err := p.db.QueryRowContext(ctx, `
-		SELECT auto_execute_enabled, whitelist
-		FROM app_settings
-		WHERE id = 1
-	`).Scan(&settings.Enabled, &whitelist)
+		SELECT s.auto_execute_enabled, s.whitelist, s.updated_at,
+		       u.id, u.email, u.display_name, u.role, u.created_at
+		FROM app_settings s
+		LEFT JOIN users u ON u.id = s.updated_by_user_id
+		WHERE s.id = 1
+	`).Scan(
+		&settings.Enabled, &whitelist, &settings.UpdatedAt,
+		&updatedBy.ID, &updatedBy.Email, &updatedBy.DisplayName,
+		&updatedBy.Role, &updatedBy.CreatedAt,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return AutoExecution{Enabled: false, Whitelist: []WhitelistRule{}}, nil
+		return AutoExecution{Enabled: false, Whitelist: []WhitelistRule{}, UpdatedAt: time.Now().UTC()}, nil
 	}
 	if err != nil {
 		return AutoExecution{}, fmt.Errorf("get auto execution settings: %w", err)
@@ -137,6 +208,15 @@ func (p *Postgres) GetAutoExecution(ctx context.Context) (AutoExecution, error) 
 	}
 	if settings.Whitelist == nil {
 		settings.Whitelist = []WhitelistRule{}
+	}
+	if updatedBy.ID != "" {
+		settings.UpdatedBy = &UserSummary{
+			ID:          updatedBy.ID,
+			Email:       updatedBy.Email,
+			DisplayName: updatedBy.DisplayName,
+			Role:        updatedBy.Role,
+			CreatedAt:   updatedBy.CreatedAt,
+		}
 	}
 	return settings, nil
 }
@@ -149,14 +229,19 @@ func (p *Postgres) SaveAutoExecution(ctx context.Context, settings AutoExecution
 	if err != nil {
 		return AutoExecution{}, fmt.Errorf("encode whitelist: %w", err)
 	}
+	var updaterID any
+	if settings.UpdatedBy != nil {
+		updaterID = settings.UpdatedBy.ID
+	}
 	_, err = p.db.ExecContext(ctx, `
-		INSERT INTO app_settings (id, auto_execute_enabled, whitelist, updated_at)
-		VALUES (1, $1, $2, now())
+		INSERT INTO app_settings (id, auto_execute_enabled, whitelist, updated_at, updated_by_user_id)
+		VALUES (1, $1, $2, now(), $3)
 		ON CONFLICT (id) DO UPDATE
 		SET auto_execute_enabled = EXCLUDED.auto_execute_enabled,
 		    whitelist = EXCLUDED.whitelist,
-		    updated_at = now()
-	`, settings.Enabled, whitelist)
+		    updated_at = now(),
+		    updated_by_user_id = EXCLUDED.updated_by_user_id
+	`, settings.Enabled, whitelist, updaterID)
 	if err != nil {
 		return AutoExecution{}, fmt.Errorf("save auto execution settings: %w", err)
 	}

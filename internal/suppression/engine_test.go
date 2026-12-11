@@ -1,6 +1,7 @@
 package suppression
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -156,6 +157,49 @@ func TestEvaluateUsesHighestPriorityRule(t *testing.T) {
 	}
 	if decisions[0].RuleID != "z-high" || decisions[0].Reason != "high priority reason" {
 		t.Fatalf("unexpected decision: %+v", decisions[0])
+	}
+}
+
+func TestBuiltinSuppressionRulesSeedAndMatch(t *testing.T) {
+	ruleStore := &fakeRuleStore{}
+	count, err := Seed(context.Background(), ruleStore, BuiltinRulesFS())
+	if err != nil {
+		t.Fatalf("seed builtin suppression rules: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("seeded rules = %d, want 2", count)
+	}
+	rules := make([]Rule, 0, len(ruleStore.records))
+	for _, record := range ruleStore.records {
+		rule, err := RuleFromRecord(record)
+		if err != nil {
+			t.Fatalf("decode rule %s: %v", record.ID, err)
+		}
+		rules = append(rules, rule)
+	}
+	tests := []struct {
+		name       string
+		upstream   string
+		downstream string
+		wantBy     string
+	}{
+		{"not ready", "KubeNodeNotReady", "KubePodNotReady", "sig-upstream"},
+		{"disk pressure", "KubeNodeDiskPressure", "KubePodNotReady", "sig-upstream"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			detail := store.IncidentDetail{
+				Incident: store.Incident{ID: "inc-1"},
+				Signals: []store.Signal{
+					{ID: "sig-upstream", IncidentID: "inc-1", Kind: "alert", Name: test.upstream, Node: "worker1", Status: "active"},
+					{ID: "sig-downstream", IncidentID: "inc-1", Kind: "alert", Name: test.downstream, Node: "worker1", Status: "active"},
+				},
+			}
+			decisions := Evaluate(detail, rules)
+			if len(decisions) != 1 || decisions[0].SignalID != "sig-downstream" || decisions[0].SuppressedBy != test.wantBy {
+				t.Fatalf("decisions = %+v", decisions)
+			}
+		})
 	}
 }
 

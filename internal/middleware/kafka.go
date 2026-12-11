@@ -60,6 +60,25 @@ func (c *KafkaCollector) Collect(ctx context.Context, target store.Target, _ Cre
 		groupLags = append(groupLags, map[string]any{"group": group, "lag": groupLag})
 	}
 
+	underReplicatedPartitions := 0
+	topicNames := make([]string, 0)
+	topics, listErr := admin.ListTopics()
+	if listErr == nil {
+		for name := range topics {
+			topicNames = append(topicNames, name)
+		}
+		topicMetadata, describeErr := admin.DescribeTopics(topicNames)
+		if describeErr == nil {
+			for _, topic := range topicMetadata {
+				for _, partition := range topic.Partitions {
+					if len(partition.Isr) < len(partition.Replicas) {
+						underReplicatedPartitions++
+					}
+				}
+			}
+		}
+	}
+
 	checks := []store.TargetCheck{{
 		Key:     "consumer_group_lag",
 		Label:   "消费组总延迟",
@@ -67,7 +86,18 @@ func (c *KafkaCollector) Collect(ctx context.Context, target store.Target, _ Cre
 		Value:   float64(totalLag),
 		Message: fmt.Sprintf("%d 个消费组", len(groupLags)),
 	}}
-	details := map[string]any{"consumer_groups": groupLags, "total_lag": totalLag}
+	checks = append(checks, store.TargetCheck{
+		Key:     "under_replicated_partitions",
+		Label:   "未同步副本分区",
+		Status:  map[bool]string{true: "crit", false: "ok"}[underReplicatedPartitions > 0],
+		Value:   float64(underReplicatedPartitions),
+		Message: fmt.Sprintf("%d 个 topic", len(topicNames)),
+	})
+	details := map[string]any{
+		"consumer_groups":             groupLags,
+		"total_lag":                   totalLag,
+		"under_replicated_partitions": underReplicatedPartitions,
+	}
 	return checks, details, nil
 }
 
