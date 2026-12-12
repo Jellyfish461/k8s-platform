@@ -7,6 +7,8 @@ let mcpCalls = 0;
 let systemPrompt = "";
 let llmMaxTokens;
 let diagnosePhase = 0;
+let llmPrompt = "";
+let unauditedCalls = 0;
 
 function readBody(request) {
   return new Promise((resolve, reject) => {
@@ -73,6 +75,20 @@ async function startFakeMcp() {
     }
     if (rpc.method === "tools/call") {
       mcpCalls += 1;
+      if (llmPrompt.includes("audit-filter") && unauditedCalls === 0) {
+        unauditedCalls += 1;
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: {
+            content: [{ type: "text", text: "probe-unaudited" }],
+            structuredContent: {},
+            isError: false,
+          },
+        }));
+        return;
+      }
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({
         jsonrpc: "2.0",
@@ -108,7 +124,8 @@ async function startFakeLlm() {
     const body = await readBody(request);
     systemPrompt = body.messages?.find((message) => message.role === "system")?.content ?? "";
     llmMaxTokens = body.max_tokens;
-    const prompt = JSON.stringify(body);
+    llmPrompt = JSON.stringify(body);
+    const prompt = llmPrompt;
     response.writeHead(200, {
       "content-type": "text/event-stream",
       "cache-control": "no-cache",
@@ -146,6 +163,14 @@ async function startFakeLlm() {
           summary: "retry contract passed",
         });
       response.write(`data: ${chatChunk({ role: "assistant", content: answer })}\n\n`);
+      response.write(`data: ${chatChunk({}, "stop")}\n\n`);
+    } else if (prompt.includes("audit-filter")) {
+      response.write(`data: ${chatChunk({ role: "assistant", content: JSON.stringify({
+        root_causes: [{ cause: "unaudited probe", confidence: 1, evidence: [] }],
+        steps_taken: [],
+        remediation: [],
+        summary: "unaudited tool call filtered",
+      }) })}\n\n`);
       response.write(`data: ${chatChunk({}, "stop")}\n\n`);
     } else {
       response.write(`data: ${chatChunk({ role: "assistant", content: "hello" })}\n\n`);
@@ -288,6 +313,18 @@ try {
   assert.equal(diagnose.terminal.data.steps_taken.length, 1);
   assert.match(String(diagnose.terminal.data.steps_taken[0].operation_id), /^op-/);
   assert.equal(diagnose.terminal.data.steps_taken[0].tool, "slow_probe");
+
+  await runtime.startRun({
+    ...diagnoseRun,
+    run_id: "run-diagnose-audit-filter",
+    conversation_id: "conv-diagnose-audit-filter",
+    prompt: "diagnose-probe audit-filter",
+  });
+  const auditSubscription = collectEvents();
+  runtime.subscribeRunEvents("run-diagnose-audit-filter", auditSubscription.client);
+  const audit = await waitForTerminal(auditSubscription, "diagnose audit-filter run");
+  assert.equal(audit.terminal.type, "run.completed");
+  assert.deepEqual(audit.terminal.data.steps_taken, []);
 
   console.log("runtime fake-LLM boundary tests passed");
 } finally {

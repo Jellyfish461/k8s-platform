@@ -573,20 +573,22 @@ export async function startRun(request: RunRequest): Promise<void> {
           if (contract) {
             terminal = true;
             const toolExecutionsSnapshot = Array.from(toolExecutions.values());
-            const stepsTaken = toolExecutionsSnapshot.map((execution, index) => {
-              const status: DiagnosisStepStatus = execution.status === "failed"
-                ? "failed"
-                : execution.status === "rejected"
-                  ? "skipped"
-                  : "completed";
-              return {
-              order: index + 1,
-              title: execution.tool,
-              tool: execution.tool,
-              tool_call_id: execution.id,
-              operation_id: execution.operationId ?? "",
+            const stepsTaken = toolExecutionsSnapshot
+              .filter((execution) => execution.operationId !== undefined)
+              .map((execution, index) => {
+                const status: DiagnosisStepStatus = execution.status === "failed"
+                  ? "failed"
+                  : execution.status === "rejected"
+                    ? "skipped"
+                    : "completed";
+                return {
+                  order: index + 1,
+                  title: execution.tool,
+                  tool: execution.tool,
+                  tool_call_id: execution.id,
+                  operation_id: execution.operationId ?? "",
                 status,
-              };
+                };
             });
             const auditedContract = { ...contract, steps_taken: stepsTaken };
             finishRun(run, "completed", {
