@@ -110,7 +110,7 @@ k8s-platform/
 | **诊断** Diagnosis | source: rules / agent；root_causes[]（cause、confidence、evidence[]）；steps[]；remediation[]（description、tool?、params?）；summary | 故障至少始终有一个规则诊断（零命中 → “原因未知 + 通用步骤”） |
 | **目标** Target | kind: cluster（kubeconfig 路径、Prometheus / Loki 地址）/ middleware（类型、地址、`secretRef`） | 中间件凭据**只**存于业务集群 Secret，平台连接时现取 |
 | **工具** Tool | name；read / write；high_risk；MCP 注解 readOnlyHint / destructiveHint | MCP 唯一工具面 |
-| **操作** Operation | tool；params；target；initiator（`user:<id>` / `agent:<conversation_id>`）；status；result；auto | 每次工具调用都记一条；只读直接 executing → succeeded / failed；高危走 pending_approval → approved / rejected → executing → succeeded / failed |
+| **操作** Operation | tool；params；target；initiator（用户、Agent 会话或 system）；status；result；auto | 可执行调用记一条；只读直接 executing → succeeded / failed；高危走 pending_approval → approved / rejected → executing → succeeded / failed；护栏拦截与模式拒绝直接落终态 failed；参数非法不建操作 |
 | **审批** Approval | operation；approver；decision；reason | 审批者 ≠ 发起者，后端强制 |
 | **巡检** Inspection / **巡检报告** InspectionReport | target 类型；检查项；排期 / 结果 | 巡检发现越阈值 → 合成为信号注入收敛管道 |
 | **知识条目** KnowledgeEntry | type: sop / case；title；body；tags；embedding(1024)；incident_ref | 案例由已关闭故障一键沉淀 |
@@ -124,7 +124,7 @@ k8s-platform/
 
 ### 5.2 故障生命周期
 
-`open` → `diagnosed`（存在任一诊断）→ `closed`。自动关闭：故障内全部告警收到 Alertmanager `resolved` 且 10 分钟无新信号；手动关闭：用户。关闭时可一键沉淀为案例。
+`open` → `diagnosed`（存在任一诊断）→ `closed`。自动关闭：故障内全部告警收到 Alertmanager `resolved`，且封口窗口内无新信号；事件与巡检发现不阻塞关闭。封口窗口由 `PLATFORM_CONVERGENCE_SEAL_WINDOW` 配置，默认 10 分钟。手动关闭由用户触发；关闭时可一键沉淀为案例。
 
 ### 5.3 事件接入范围
 
@@ -141,7 +141,7 @@ k8s-platform/
 - **内部 API（platform → agent）**：`POST /runs`（mode、会话 id、上下文、会话 token、prompt）、`GET /runs/{id}/events`（SSE）、`POST /runs/{id}/abort`。pi 事件（`text_delta`、工具执行开始 / 结束、`agent_settled`）映射为 SSE；platform 转发给浏览器并持久化。
 - **LLM 供应商**：pi 的 provider 配置，DeepSeek 为自定义 OpenAI 兼容 provider，key 走环境变量。**Embedding 不经 pi**：SiliconFlow `BAAI/bge-m3`（1024 维，OpenAI 兼容），备用 Ollama `bge-m3`。
 - **MCP 接入**：agent 服务用 `createMcpExtension()` + `pi.registerMcpServer("platform", { url, headers: Bearer 会话 token, exposure: "direct" })`；mcp-server 校验会话 token，把发起者记为 `agent:<conversation_id>`；agent 服务不持有长期内部凭据。
-- **MCP 传输与审计**：mcp-server 在 `POST /mcp` 暴露 MCP Streamable HTTP；内部调用用 `MCP_INTERNAL_TOKEN`（发起者 `system`），Agent 调用用 platform 签发的短期会话 token（发起者 `agent:<conversation_id>`）。每次 `tools/call` 先写一条 `executing` 操作，再按结果补成 `succeeded` / `failed`；会话 token 默认 30 分钟过期，签名密钥与 platform 共享。`tools/call` 按发起者做每分钟限流（默认 60，`MCP_RATE_LIMIT_RPM` 可调），超限返回结构化 `rate_limited` 错误且不写操作审计。
+- **MCP 传输与审计**：mcp-server 在 `POST /mcp` 暴露 MCP Streamable HTTP；内部调用用 `MCP_INTERNAL_TOKEN`（发起者 `system`），Agent 调用用 platform 签发的短期会话 token（发起者 `agent:<conversation_id>`）。可执行 `tools/call` 先建操作，再按结果补成 `succeeded` / `failed`；护栏拦截与模式拒绝直接落终态 `failed` 并保留原因；参数非法不建操作。会话 token 默认 30 分钟过期，签名密钥与 platform 共享。`tools/call` 按发起者做每分钟限流（默认 60，`MCP_RATE_LIMIT_RPM` 可调），超限返回结构化 `rate_limited` 错误且不写操作审计。
 - **两种运行模式**：`chat`（自由问答，全部工具，写入照常进审批）；`diagnose`（一键诊断，只给只读工具，产出 JSON 契约写回为 Agent 诊断；处置只是提议，用户点“发起处置”才创建操作）。
 - **工具策略双重实施**：diagnose 模式下 agent 服务把写入工具设为 `hidden`；mcp-server 也根据会话 token 的 `mode` 拒绝写入工具。
 - **一键诊断 prompt 五段**：角色 → 平台规则 → 上下文（信号、规则诊断、时间线、目标 / 命名空间、`kb_refs` 的 SOP 正文截断）→ 工具由 MCP 提供 → 输出契约 `{root_causes[], steps_taken[], remediation[], summary}`；`message_end` 取最终文本解析，失败重试一次，之前的工具调用全部记为 steps_taken。
@@ -173,7 +173,7 @@ Pod 映射到节点；解析结果在进程内缓存 2 分钟。上游信号恢�
 
 ## 8. 巡检
 
-进程内调度（cron）+ Redis leader 锁；每种巡检是注册在代码里的检查项，排期在配置：Redis 内存与连接、Kafka 消费延迟与未同步副本分区、MySQL 慢查询与连接数、Nginx `nginx -t`（经 client-go exec）。结果写巡检报告；越阈值合成为巡检发现注入收敛管道。
+进程内调度（cron）+ Redis leader 锁；每种巡检是注册在代码里的检查项，排期由 `PLATFORM_INSPECTION_SCHEDULE` 配置，默认每 5 分钟：Redis 内存与连接、Kafka 消费延迟与未同步副本分区、MySQL 慢查询与连接数、Nginx `nginx -t`（经 client-go exec）。结果写巡检报告；越阈值合成为巡检发现注入收敛管道。
 
 ## 9. 知识库
 

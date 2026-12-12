@@ -215,10 +215,10 @@ func (p *Postgres) CreateOperation(ctx context.Context, input OperationInput) (O
 		return Operation{}, fmt.Errorf("%w: %q is not an initial operation status", ErrConflict, input.Status)
 	}
 	if input.Risk == "" {
-		input.Risk = "read"
+		input.Risk = operations.RiskRead
 	}
 	if input.GuardrailStatus == "" {
-		input.GuardrailStatus = "not_checked"
+		input.GuardrailStatus = operations.GuardrailNotSet
 	}
 	if len(input.Target) == 2 && string(input.Target) == `{}` && (input.TargetID != "" || input.TargetName != "") {
 		encoded, err := json.Marshal(map[string]string{"id": input.TargetID, "name": input.TargetName})
@@ -249,14 +249,15 @@ func (p *Postgres) CreateOperation(ctx context.Context, input OperationInput) (O
 			started_at, finished_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-			CASE WHEN $7 = 'executing' THEN now() END,
-			CASE WHEN $7 IN ('succeeded', 'failed') THEN now() END
+			CASE WHEN $7 = $19 THEN now() END,
+			CASE WHEN $7 IN ($19, $20, $21) THEN now() END
 		)
 		RETURNING id`,
 		newID("op"), input.Tool, []byte(input.Params), []byte(input.Target), input.Initiator,
 		input.IncidentID, input.Status, input.ResultString, structuredResult, input.Risk,
 		input.highRisk(), input.TargetID, input.TargetName, input.GuardrailStatus,
 		input.GuardrailReason, input.DiagnosisID, input.RemediationIndex, input.Auto,
+		operations.StatusExecuting, operations.StatusSucceeded, operations.StatusFailed,
 	)
 	var operationID string
 	if err := row.Scan(&operationID); err != nil {
@@ -269,7 +270,7 @@ func (input OperationInput) highRisk() bool {
 	if input.HighRisk != nil {
 		return *input.HighRisk
 	}
-	return input.Risk == "high_risk"
+	return input.Risk == operations.RiskHigh
 }
 
 func (p *Postgres) CompleteOperation(ctx context.Context, id, status, result string) (Operation, error) {
@@ -311,12 +312,15 @@ func (p *Postgres) TransitionOperation(
 		UPDATE operations
 		SET status = $2, result = COALESCE($3, result),
 			structured_result = COALESCE($4, structured_result),
-			started_at = CASE WHEN $2 = 'executing' THEN now() ELSE started_at END,
-			finished_at = CASE WHEN $2 IN ('succeeded', 'failed') THEN now() ELSE finished_at END,
+			started_at = CASE WHEN $2 = $6 THEN now() ELSE started_at END,
+			finished_at = CASE WHEN $2 IN ($6, $7) THEN now() ELSE finished_at END,
 			updated_at = now()
 		WHERE id = $1 AND status = $5
 		RETURNING id`
-	row := p.db.QueryRowContext(ctx, query, id, to, resultValue, structured, from)
+	row := p.db.QueryRowContext(
+		ctx, query, id, to, resultValue, structured, from,
+		operations.StatusExecuting, operations.StatusSucceeded,
+	)
 	err := row.Scan(&returnedID)
 	if errors.Is(err, sql.ErrNoRows) {
 		current, currentErr := p.GetOperation(ctx, id)
@@ -376,15 +380,15 @@ func (p *Postgres) DecideOperation(ctx context.Context, decision Decision) (Oper
 	if initiator == operations.UserInitiator(decision.ApproverID).String() {
 		return Operation{}, ErrSelfApproval
 	}
-	if status != "pending_approval" {
+	if status != operations.StatusPendingApproval {
 		return Operation{}, ErrConflict
 	}
 
 	nextStatus := operations.StatusRejected
-	decisionLabel := "rejected"
+	decisionLabel := operations.StatusRejected
 	if decision.Approve {
 		nextStatus = operations.StatusApproved
-		decisionLabel = "approved"
+		decisionLabel = operations.StatusApproved
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO approvals (operation_id, approver_id, decision, reason)
@@ -401,8 +405,9 @@ func (p *Postgres) DecideOperation(ctx context.Context, decision Decision) (Oper
 			approval_approver_name = $5,
 			approval_decided_at = now(),
 			updated_at = now()
-		WHERE id = $1 AND status = 'pending_approval'
-	`, decision.OperationID, nextStatus, decision.Reason, decision.ApproverID, decision.ApproverName); err != nil {
+		WHERE id = $1 AND status = $6
+	`, decision.OperationID, nextStatus, decision.Reason, decision.ApproverID, decision.ApproverName,
+		operations.StatusPendingApproval); err != nil {
 		return Operation{}, fmt.Errorf("update operation: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

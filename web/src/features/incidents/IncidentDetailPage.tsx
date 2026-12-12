@@ -36,7 +36,9 @@ import { Link, useLocation, useParams } from "react-router-dom";
 import { api } from "@/api/endpoints";
 import {
   isProtectedNamespace as isProtectedNamespaceValue,
+  operationTools,
   protectedNamespaces,
+  type OperationTool,
 } from "@/api/generated/operations";
 import type {
   Diagnosis,
@@ -73,20 +75,6 @@ import { useAgentRun } from "@/features/chat/useAgentRun";
 import { formatDuration, formatNumber } from "@/lib/format";
 
 type Remediation = Diagnosis["remediation"][number];
-type OperationTool =
-  | "scale_workload"
-  | "restart_workload"
-  | "delete_pod"
-  | "rollback_workload"
-  | "exec_in_pod";
-
-const operationTools: OperationTool[] = [
-  "scale_workload",
-  "restart_workload",
-  "delete_pod",
-  "rollback_workload",
-  "exec_in_pod",
-];
 
 const sourceLabels: Record<Signal["source"], string> = {
   alertmanager: "Alertmanager",

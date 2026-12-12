@@ -130,7 +130,28 @@ function parseProtectedNamespaces() {
   });
 }
 
-function renderOperations(operations, mockHandlerIds, protectedNamespaces) {
+function parseOperationTools(source) {
+  const spec = parseYAML(source);
+  const property = spec.components?.schemas?.CreateOperationRequest?.properties?.tool;
+  if (!Array.isArray(property?.enum) || property.enum.length === 0) {
+    throw new Error("CreateOperationRequest.tool has no operation tools");
+  }
+  const tools = property.enum.filter((tool) => typeof tool === "string");
+  if (tools.length !== property.enum.length) {
+    throw new Error("CreateOperationRequest.tool enum contains a non-string");
+  }
+  if (new Set(tools).size !== tools.length) {
+    throw new Error("CreateOperationRequest.tool enum contains duplicates");
+  }
+  return tools;
+}
+
+function renderOperations(
+  operations,
+  mockHandlerIds,
+  protectedNamespaces,
+  operationTools,
+) {
   const rows = operations
     .map(
       ({ operationId, method, path, summary, real }) =>
@@ -148,6 +169,9 @@ function renderOperations(operations, mockHandlerIds, protectedNamespaces) {
 export const operations = [
 ${rows}
 ] as const;
+
+export const operationTools = ${JSON.stringify(operationTools)} as const;
+export type OperationTool = (typeof operationTools)[number];
 
 export type Operation = (typeof operations)[number];
 export type OperationId = (typeof operations)[number]["operationId"];
@@ -318,7 +342,13 @@ const spec = readFileSync(specPath, "utf8");
 const operations = parseOperations(spec);
 const mockHandlerIds = parseMockHandlerIds();
 const protectedNamespaces = parseProtectedNamespaces();
-const renderedOperations = renderOperations(operations, mockHandlerIds, protectedNamespaces);
+const operationTools = parseOperationTools(spec);
+const renderedOperations = renderOperations(
+  operations,
+  mockHandlerIds,
+  protectedNamespaces,
+  operationTools,
+);
 
 if (checkOnly) {
   const tempDir = mkdtempSync(join(tmpdir(), "k8s-platform-openapi-"));

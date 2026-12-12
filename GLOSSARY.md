@@ -80,6 +80,10 @@ _Avoid_: 审核、确认
 工具层对操作施加的硬性约束，无视发起者与审批结果，例如拒绝操作受保护命名空间。
 _Avoid_: 限制、校验、权限（权限指角色，护栏与角色无关）
 
+**护栏判定 (Guardrail Outcome)**:
+一次写入调用的可区分审计结果：`passed`、`guardrail_blocked`、`invalid_params` 或 `mode_rejected`；它决定是否留下操作记录以及失败原因。
+_Avoid_: 错误类型、返回码、拦截状态
+
 **受保护命名空间 (Protected Namespace)**:
 被护栏列为禁止写入的集群命名空间，清单硬编码在工具层。
 
