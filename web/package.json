@@ -39,7 +39,8 @@
     "openapi-typescript": "^7.9.0",
     "typescript": "^5.9.2",
     "vite": "^6.3.6",
-    "vitest": "^3.2.4"
+    "vitest": "^3.2.4",
+    "yaml": "^2.9.0"
   },
   "packageManager": "pnpm@10.34.6",
   "pnpm": {

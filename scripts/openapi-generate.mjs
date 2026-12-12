@@ -8,9 +8,10 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const specPath = join(root, "api", "openapi.yaml");
@@ -23,10 +24,8 @@ const agentContractsPath = join(agentOutDir, "contracts.ts");
 const checkOnly = process.argv.includes("--check");
 const npx = process.platform === "win32" ? "npx.cmd" : "npx";
 
-const yamlModule = await import(
-  pathToFileURL(join(root, "web", "node_modules", "yaml", "dist", "index.js")).href
-);
-const parseYAML = yamlModule.parse;
+const require = createRequire(join(root, "web", "package.json"));
+const parseYAML = require("yaml").parse;
 
 mkdirSync(outDir, { recursive: true });
 
