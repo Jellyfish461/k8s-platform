@@ -285,12 +285,51 @@ function systemPrompt(request: RunRequest): string {
   ].filter(Boolean).join("\n");
 }
 
-function jsonContract(text: string): DiagnosisOutput | undefined {
+export function jsonContract(text: string): DiagnosisOutput | undefined {
   const trimmed = text.trim();
   const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]+?)\s*```$/i);
   const raw = fenced?.[1] ?? trimmed;
+  for (const candidate of jsonObjects(raw)) {
+    const contract = diagnosisContract(candidate);
+    if (contract) return contract;
+  }
+  return undefined;
+}
+
+function* jsonObjects(text: string): Generator<unknown> {
+  for (let start = 0; start < text.length; start += 1) {
+    if (text[start] !== "{") continue;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let end = start; end < text.length; end += 1) {
+      const character = text[end];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (character === "\\") escaped = true;
+        else if (character === '"') inString = false;
+        continue;
+      }
+      if (character === '"') inString = true;
+      else if (character === "{") depth += 1;
+      else if (character === "}") {
+        depth -= 1;
+        if (depth !== 0) continue;
+        try {
+          yield JSON.parse(text.slice(start, end + 1)) as unknown;
+        } catch {
+          break;
+        }
+        start = end;
+        break;
+      }
+    }
+  }
+}
+
+function diagnosisContract(value: unknown): DiagnosisOutput | undefined {
   try {
-    const parsed = JSON.parse(raw) as DiagnosisOutput;
+    const parsed = value as DiagnosisOutput;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
     if (!Array.isArray(parsed.root_causes) || !Array.isArray(parsed.steps_taken) ||
         !Array.isArray(parsed.remediation) || typeof parsed.summary !== "string" || !parsed.summary.trim()) {

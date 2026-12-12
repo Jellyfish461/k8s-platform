@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 
 import { validateAgentRunRequest } from "../src/api/generated/contracts.js";
-import { normalizeLLMBaseURL } from "../src/runtime.js";
+import { jsonContract, normalizeLLMBaseURL } from "../src/runtime.js";
 
 const validRequest = {
   run_id: "run-contract",
@@ -42,6 +42,26 @@ assert.equal(normalizeLLMBaseURL(), "https://api.deepseek.com/v1");
 assert.equal(normalizeLLMBaseURL("https://llm.example.invalid"), "https://llm.example.invalid/v1");
 assert.equal(normalizeLLMBaseURL("https://llm.example.invalid/"), "https://llm.example.invalid/v1");
 assert.equal(normalizeLLMBaseURL("https://llm.example.invalid/v1/"), "https://llm.example.invalid/v1");
+
+const validContract = {
+  root_causes: [{ cause: "synthetic signal", confidence: 0.8, evidence: [] }],
+  steps_taken: [],
+  remediation: [],
+  summary: "诊断契约可从说明文字中恢复",
+};
+assert.deepEqual(
+  jsonContract(`结论已${JSON.stringify(validContract)}`),
+  validContract,
+);
+assert.deepEqual(
+  jsonContract(`结论 \`\`\`json\n${JSON.stringify(validContract)}\n\`\`\``),
+  validContract,
+);
+assert.equal(jsonContract("not json"), undefined);
+assert.equal(
+  jsonContract(`结论 ${JSON.stringify({ summary: "", root_causes: [], steps_taken: [], remediation: [] })}`),
+  undefined,
+);
 
 const cases = [
   { path: "run_id" },
