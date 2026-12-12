@@ -147,7 +147,12 @@ async function startFakeLlm() {
       index: 0,
       id: `call_${llmRequests}`,
       type: "function",
-      function: { name: "mcp__platform__slow_probe", arguments: "{}" },
+      function: {
+        name: "mcp__platform__slow_probe",
+        arguments: prompt.includes("diagnose-probe")
+          ? JSON.stringify({ incident_id: "inc-diagnose" })
+          : "{}",
+      },
     }];
     if (wantsToolCall) {
       response.write(`data: ${chatChunk({ role: "assistant", tool_calls: toolCalls })}\n\n`);
@@ -170,6 +175,14 @@ async function startFakeLlm() {
         steps_taken: [],
         remediation: [],
         summary: "unaudited tool call filtered",
+      }) })}\n\n`);
+      response.write(`data: ${chatChunk({}, "stop")}\n\n`);
+    } else if (prompt.includes("audit-global")) {
+      response.write(`data: ${chatChunk({ role: "assistant", content: JSON.stringify({
+        root_causes: [{ cause: "unassociated probe", confidence: 1, evidence: [] }],
+        steps_taken: [],
+        remediation: [],
+        summary: "unassociated tool call filtered",
       }) })}\n\n`);
       response.write(`data: ${chatChunk({}, "stop")}\n\n`);
     } else {
@@ -302,6 +315,7 @@ try {
     mode: "diagnose",
     prompt: "diagnose-probe diagnose-retry",
     user_id: "user-1",
+    incident_id: "inc-diagnose",
     mcp_token: "session-token",
   };
   await runtime.startRun(diagnoseRun);
@@ -325,6 +339,19 @@ try {
   const audit = await waitForTerminal(auditSubscription, "diagnose audit-filter run");
   assert.equal(audit.terminal.type, "run.completed");
   assert.deepEqual(audit.terminal.data.steps_taken, []);
+
+  await runtime.startRun({
+    ...diagnoseRun,
+    run_id: "run-diagnose-unassociated",
+    conversation_id: "conv-diagnose-unassociated",
+    incident_id: "inc-other",
+    prompt: "diagnose-probe audit-global",
+  });
+  const unassociatedSubscription = collectEvents();
+  runtime.subscribeRunEvents("run-diagnose-unassociated", unassociatedSubscription.client);
+  const unassociated = await waitForTerminal(unassociatedSubscription, "diagnose unassociated run");
+  assert.equal(unassociated.terminal.type, "run.completed");
+  assert.deepEqual(unassociated.terminal.data.steps_taken, []);
 
   console.log("runtime fake-LLM boundary tests passed");
 } finally {
