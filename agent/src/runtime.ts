@@ -497,8 +497,8 @@ export async function startRun(request: RunRequest): Promise<void> {
             params: typed.args ?? {},
             status: execution?.status ?? (typed.isError ? "failed" : "executed"),
             summary: resultSummary(typed.result),
-            ...(typed.isError ? { error: resultSummary(typed.result) } : {}),
-            ...(execution?.operationId ? { operation_id: execution.operationId } : {}),
+            error: typed.isError ? resultSummary(typed.result) : "",
+            operation_id: execution?.operationId ?? "",
             requires_approval: isWriteTool(toolName(String(typed.toolName)), writeTools),
           },
         });

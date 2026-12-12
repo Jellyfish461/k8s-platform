@@ -131,7 +131,12 @@ func scanOperation(row rowScanner) (Operation, error) {
 	}
 	operation.Params = json.RawMessage(params)
 	operation.Target = json.RawMessage(target)
-	operation.InitiatorKind = initiatorKind(operation.Initiator)
+	initiator, parseErr := operations.ParseInitiator(operation.Initiator)
+	if parseErr == nil {
+		operation.InitiatorKind = string(initiator.Kind)
+	} else {
+		operation.InitiatorKind = "system"
+	}
 	if len(structuredResult) > 0 {
 		var operationResult OperationResult
 		if err := json.Unmarshal(structuredResult, &operationResult); err != nil {
@@ -176,19 +181,6 @@ func scanOperation(row rowScanner) (Operation, error) {
 	operation.StartedAt = timePointer(startedAt)
 	operation.FinishedAt = timePointer(finishedAt)
 	return operation, nil
-}
-
-func initiatorKind(initiator string) string {
-	switch {
-	case strings.HasPrefix(initiator, "user:"):
-		return "user"
-	case strings.HasPrefix(initiator, "agent:"):
-		return "agent"
-	case initiator == "system":
-		return "system"
-	default:
-		return "system"
-	}
 }
 
 func (p *Postgres) GetOperation(ctx context.Context, id string) (Operation, error) {
@@ -381,7 +373,7 @@ func (p *Postgres) DecideOperation(ctx context.Context, decision Decision) (Oper
 	if err != nil {
 		return Operation{}, fmt.Errorf("lock operation: %w", err)
 	}
-	if initiator == "user:"+decision.ApproverID {
+	if initiator == operations.UserInitiator(decision.ApproverID).String() {
 		return Operation{}, ErrSelfApproval
 	}
 	if status != "pending_approval" {

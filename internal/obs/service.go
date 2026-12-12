@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"k8s-platform/internal/store"
+	"k8s-platform/internal/targetresolve"
 )
 
 const (
@@ -49,10 +50,7 @@ func Unavailable(message string) error {
 	return &QueryError{Kind: "service_unavailable", Message: message}
 }
 
-type TargetProvider interface {
-	GetTarget(ctx context.Context, id string) (store.Target, error)
-	ListTargets(ctx context.Context, filter store.TargetFilter) (store.TargetPage, error)
-}
+type TargetProvider = targetresolve.Provider
 
 type IncidentProvider interface {
 	GetIncident(ctx context.Context, id string) (store.IncidentDetail, error)
@@ -156,6 +154,17 @@ type IncidentMetricsRequest struct {
 	Metrics []string
 }
 
+type LogQuery struct {
+	TargetID  string
+	Query     string
+	From      time.Time
+	To        time.Time
+	Limit     int
+	Namespace string
+	Pod       string
+	Container string
+}
+
 func (s *Service) QueryMetrics(
 	ctx context.Context,
 	targetID string,
@@ -247,32 +256,25 @@ func (s *Service) QueryMetrics(
 
 func (s *Service) QueryLogs(
 	ctx context.Context,
-	targetID string,
-	query string,
-	from time.Time,
-	to time.Time,
-	limit int,
-	namespace string,
-	pod string,
-	container string,
+	request LogQuery,
 ) (LogsResult, error) {
-	query = strings.TrimSpace(query)
+	query := strings.TrimSpace(request.Query)
 	if query == "" {
 		return LogsResult{}, InvalidQuery("query 必填")
 	}
-	if from.IsZero() || to.IsZero() {
+	if request.From.IsZero() || request.To.IsZero() {
 		return LogsResult{}, InvalidQuery("from 和 to 必填")
 	}
-	if from.After(to) {
+	if request.From.After(request.To) {
 		return LogsResult{}, InvalidQuery("from 不能晚于 to")
 	}
-	limit = normalizeLogLimit(limit)
-	scoped, err := ScopedLogQL(query, namespace, pod, container)
+	limit := normalizeLogLimit(request.Limit)
+	scoped, err := ScopedLogQL(query, request.Namespace, request.Pod, request.Container)
 	if err != nil {
 		return LogsResult{}, err
 	}
 
-	target, err := s.resolveTarget(ctx, targetID)
+	target, err := s.resolveTarget(ctx, request.TargetID)
 	if err != nil {
 		return LogsResult{}, err
 	}
@@ -283,8 +285,8 @@ func (s *Service) QueryLogs(
 	values := url.Values{}
 	values.Set("query", scoped)
 	values.Set("limit", strconv.Itoa(limit+1))
-	values.Set("start", strconv.FormatInt(from.UnixNano(), 10))
-	values.Set("end", strconv.FormatInt(to.UnixNano(), 10))
+	values.Set("start", strconv.FormatInt(request.From.UnixNano(), 10))
+	values.Set("end", strconv.FormatInt(request.To.UnixNano(), 10))
 	values.Set("direction", "forward")
 	payload, err := s.getJSON(ctx, endpoint(target.LokiURL, "/loki/api/v1/query_range", values))
 	if err != nil {
@@ -316,8 +318,8 @@ func (s *Service) QueryLogs(
 	}
 	result := LogsResult{
 		Query:     scoped,
-		From:      from.UTC(),
-		To:        to.UTC(),
+		From:      request.From.UTC(),
+		To:        request.To.UTC(),
 		Limit:     limit,
 		Truncated: truncated,
 		Entries:   entries,
@@ -346,17 +348,13 @@ func (s *Service) QueryIncidentLogs(ctx context.Context, incidentID string, requ
 	if err != nil {
 		return LogsResult{}, err
 	}
-	return s.QueryLogs(
-		ctx,
-		detail.Incident.TargetID,
-		query,
-		from,
-		to,
-		request.Limit,
-		"",
-		"",
-		"",
-	)
+	return s.QueryLogs(ctx, LogQuery{
+		TargetID: detail.Incident.TargetID,
+		Query:    query,
+		From:     from,
+		To:       to,
+		Limit:    request.Limit,
+	})
 }
 
 func (s *Service) QueryIncidentMetrics(ctx context.Context, incidentID string, request IncidentMetricsRequest) (MetricsResult, error) {
@@ -449,32 +447,7 @@ func (s *Service) getJSON(ctx context.Context, rawURL string) ([]byte, error) {
 }
 
 func (s *Service) resolveTarget(ctx context.Context, targetID string) (store.Target, error) {
-	if s.targets == nil {
-		return store.Target{}, Unavailable("目标服务未配置")
-	}
-	targetID = strings.TrimSpace(targetID)
-	if targetID != "" {
-		target, err := s.targets.GetTarget(ctx, targetID)
-		if errors.Is(err, store.ErrNotFound) {
-			return store.Target{}, InvalidQuery("目标不存在")
-		}
-		if err != nil {
-			return store.Target{}, Unavailable("读取目标失败")
-		}
-		return target, nil
-	}
-	page, err := s.targets.ListTargets(ctx, store.TargetFilter{Kind: "cluster", Page: 1, PageSize: 100})
-	if err != nil {
-		return store.Target{}, Unavailable("读取 cluster 目标失败")
-	}
-	switch {
-	case len(page.Items) == 0:
-		return store.Target{}, Unavailable("未配置 cluster 目标")
-	case len(page.Items) > 1:
-		return store.Target{}, InvalidQuery("存在多个 cluster 目标，请指定 target_id")
-	default:
-		return page.Items[0], nil
-	}
+	return targetresolve.Cluster(ctx, s.targets, targetID)
 }
 
 func (s *Service) getIncident(ctx context.Context, id string) (store.IncidentDetail, error) {
@@ -523,97 +496,6 @@ func ScopedLogQL(query, namespace, pod, container string) (string, error) {
 	}
 	selector += separator + strings.Join(constraints, ",")
 	return "{" + selector + "}" + query[end+1:], nil
-}
-
-func incidentWindow(incident store.Incident, from, to *time.Time) (time.Time, time.Time, error) {
-	defaultFrom := incident.OpenedAt.Add(-IncidentWindowPad)
-	defaultTo := incident.OpenedAt.Add(IncidentWindowPad)
-	if incident.LastSignalAt.After(defaultTo) {
-		defaultTo = incident.LastSignalAt.Add(IncidentWindowPad)
-	}
-	resultFrom := defaultFrom
-	resultTo := defaultTo
-	if from != nil {
-		resultFrom = from.UTC()
-	}
-	if to != nil {
-		resultTo = to.UTC()
-	}
-	if resultFrom.After(resultTo) {
-		return time.Time{}, time.Time{}, InvalidQuery("from 不能晚于 to")
-	}
-	return resultFrom.UTC(), resultTo.UTC(), nil
-}
-
-func incidentLogQuery(incident store.Incident, pod, container string) (string, error) {
-	if strings.TrimSpace(incident.Namespace) == "" {
-		return "", InvalidQuery("故障缺少 namespace，无法构造日志作用域")
-	}
-	matchers := []string{"namespace=" + quoteLabel(incident.Namespace)}
-	pod = strings.TrimSpace(pod)
-	if workload := strings.TrimSpace(incident.Workload); workload != "" && pod == "" {
-		matchers = append(matchers, "app="+quoteLabel(workload))
-	}
-	if pod != "" {
-		matchers = append(matchers, "pod=~"+quoteLabel(pod))
-	}
-	if container = strings.TrimSpace(container); container != "" {
-		matchers = append(matchers, "container="+quoteLabel(container))
-	}
-	return "{" + strings.Join(matchers, ",") + "}", nil
-}
-
-func incidentMetricQuery(incident store.Incident, pods []string, key string) (string, string, string, error) {
-	key = strings.TrimSpace(key)
-	if strings.TrimSpace(incident.Namespace) == "" {
-		return "", "", "", InvalidQuery("故障缺少 namespace，无法构造指标作用域")
-	}
-	selector := "namespace=" + quoteLabel(incident.Namespace)
-	if workload := strings.TrimSpace(incident.Workload); workload != "" && len(pods) == 0 {
-		selector += ",app=" + quoteLabel(workload)
-	}
-	if len(pods) > 0 {
-		selector += ",pod=~" + quoteLabel(strings.Join(pods, "|"))
-	}
-	switch key {
-	case "restarts":
-		return fmt.Sprintf("sum by (pod) (increase(kube_pod_container_status_restarts_total{%s}[5m]))", selector), "重启次数", "count", nil
-	case "cpu":
-		return fmt.Sprintf("sum by (pod) (rate(container_cpu_usage_seconds_total{%s,image!=\"\"}[2m]))", selector), "CPU 使用率", "cores", nil
-	case "memory":
-		return fmt.Sprintf("sum by (pod) (container_memory_working_set_bytes{%s,image!=\"\"})", selector), "内存工作集", "bytes", nil
-	case "kafka_lag":
-		return fmt.Sprintf("sum(kafka_consumergroup_lag{%s})", selector), "Kafka 消费延迟", "messages", nil
-	case "redis_memory":
-		return fmt.Sprintf("sum(redis_memory_used_bytes{%s})", selector), "Redis 内存", "bytes", nil
-	case "mysql_slow_queries":
-		return fmt.Sprintf("sum(increase(mysql_status_slow_queries{%s}[5m]))", selector), "MySQL 慢查询", "count", nil
-	case "nginx_requests":
-		return fmt.Sprintf("sum(rate(nginx_http_requests_total{%s}[2m]))", selector), "Nginx 请求速率", "req/s", nil
-	default:
-		return "", "", "", InvalidQuery("不支持的指标键 " + key)
-	}
-}
-
-func incidentPods(detail store.IncidentDetail) []string {
-	pods := make([]string, 0)
-	seen := map[string]struct{}{}
-	add := func(value string) {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			return
-		}
-		if _, ok := seen[value]; ok {
-			return
-		}
-		seen[value] = struct{}{}
-		pods = append(pods, value)
-	}
-	for _, signal := range detail.Signals {
-		add(signal.Pod)
-		add(signal.Labels["pod"])
-	}
-	return pods
 }
 
 func normalizeLogLimit(limit int) int {

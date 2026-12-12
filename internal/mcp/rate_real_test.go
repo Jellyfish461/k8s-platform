@@ -9,6 +9,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/operations"
 	"k8s-platform/internal/testsupport"
 )
 
@@ -37,7 +38,7 @@ func TestRateLimitFailureFailsOpen(t *testing.T) {
 			SessionSigner: nil,
 		},
 	}
-	principal := principal{Initiator: "agent:redis-failure", Mode: auth.SessionModeChat}
+	principal := principal{Initiator: operations.AgentInitiator("redis-failure"), Mode: auth.SessionModeChat}
 	allowed, retryAfter := server.allowToolCall(context.Background(), principal)
 	if !allowed || retryAfter != 0 {
 		t.Fatalf("rate limiter failure allowed=%v retry=%d, want true/0", allowed, retryAfter)

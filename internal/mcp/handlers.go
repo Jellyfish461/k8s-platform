@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"k8s-platform/internal/auth"
 	"k8s-platform/internal/store"
 	"strings"
 )
@@ -150,7 +151,7 @@ func (s *Server) searchKnowledge(ctx context.Context, args searchKnowledgeArgume
 		MiddlewareType: args.MiddlewareType,
 		IncidentRef:    args.IncidentRef,
 		Status:         "published",
-		Role:           "system",
+		Role:           string(auth.RoleSystem),
 		Page:           args.Page,
 		PageSize:       args.PageSize,
 	})

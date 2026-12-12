@@ -8,6 +8,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"k8s-platform/internal/ruleset"
 	"k8s-platform/internal/store"
 )
 
@@ -37,6 +38,16 @@ type MatchDefinition struct {
 	CheckItems      StringList        `yaml:"check_item" json:"check_item,omitempty"`
 }
 
+type StringList = ruleset.StringList
+
+func (match MatchDefinition) conditions() ruleset.Conditions[MatchDefinition] {
+	return ruleset.Conditions[MatchDefinition]{All: match.All, Any: match.Any}
+}
+
+func (rule Rule) RuleIdentifier() string {
+	return rule.ID
+}
+
 type StepDefinition struct {
 	Title  string `yaml:"title" json:"title"`
 	Detail string `yaml:"detail" json:"detail,omitempty"`
@@ -49,26 +60,6 @@ type RemediationDefinition struct {
 	Params           map[string]any `yaml:"params" json:"params,omitempty"`
 	Risk             string         `yaml:"risk" json:"risk,omitempty"`
 	RequiresApproval *bool          `yaml:"requires_approval" json:"requires_approval,omitempty"`
-}
-
-// StringList accepts both a YAML scalar and a sequence so short conditions stay readable.
-type StringList []string
-
-func (list *StringList) UnmarshalYAML(value *yaml.Node) error {
-	if value.Kind == yaml.ScalarNode {
-		var single string
-		if err := value.Decode(&single); err != nil {
-			return err
-		}
-		*list = StringList{single}
-		return nil
-	}
-	var values []string
-	if err := value.Decode(&values); err != nil {
-		return err
-	}
-	*list = values
-	return nil
 }
 
 func Parse(data []byte) (Rule, error) {
@@ -157,95 +148,32 @@ func (rule *Rule) Validate() error {
 }
 
 func (match MatchDefinition) Validate(path string) error {
-	groups := 0
-	if len(match.All) > 0 {
-		groups++
-		for index := range match.All {
-			if err := match.All[index].Validate(fmt.Sprintf("%s.all[%d]", path, index)); err != nil {
-				return err
-			}
-		}
-	}
-	if len(match.Any) > 0 {
-		groups++
-		for index := range match.Any {
-			if err := match.Any[index].Validate(fmt.Sprintf("%s.any[%d]", path, index)); err != nil {
-				return err
-			}
-		}
-	}
-	leaf := match.hasLeaf()
-	switch {
-	case groups == 0 && !leaf:
-		return fmt.Errorf("%s requires all/any or a leaf condition", path)
-	case groups > 1:
-		return fmt.Errorf("%s cannot mix all and any", path)
-	case groups > 0 && leaf:
-		return fmt.Errorf("%s cannot mix a group with leaf conditions", path)
-	}
-	for _, value := range match.AlertNames {
-		if strings.TrimSpace(value) == "" {
-			return fmt.Errorf("%s.alertname must not contain empty values", path)
-		}
-	}
-	for _, value := range match.EventReason {
-		if strings.TrimSpace(value) == "" {
-			return fmt.Errorf("%s.event_reason must not contain empty values", path)
-		}
-	}
-	for _, value := range match.MessageContains {
-		if strings.TrimSpace(value) == "" {
-			return fmt.Errorf("%s.message_contains must not contain empty values", path)
-		}
-	}
-	for _, value := range match.TargetTypes {
-		if strings.TrimSpace(value) == "" {
-			return fmt.Errorf("%s.target_type must not contain empty values", path)
-		}
-	}
-	for _, value := range match.CheckItems {
-		if strings.TrimSpace(value) == "" {
-			return fmt.Errorf("%s.check_item must not contain empty values", path)
-		}
-	}
-	for key, value := range match.Labels {
-		if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
-			return fmt.Errorf("%s.labels must use non-empty keys and values", path)
-		}
+	if err := ruleset.ValidateConditions(match, path, MatchDefinition.conditions, MatchDefinition.hasLeaf, validateMatchLeaves); err != nil {
+		return err
 	}
 	return nil
 }
 
 func (match MatchDefinition) hasLeaf() bool {
-	return len(match.AlertNames) > 0 ||
+	if len(match.AlertNames) > 0 ||
 		len(match.Labels) > 0 ||
 		len(match.EventReason) > 0 ||
 		len(match.MessageContains) > 0 ||
 		len(match.TargetTypes) > 0 ||
-		len(match.CheckItems) > 0
+		len(match.CheckItems) > 0 {
+		return true
+	}
+	return len(match.All) > 0 || len(match.Any) > 0
 }
 
 func (match MatchDefinition) Matches(labels map[string]string) bool {
-	if len(match.All) > 0 {
-		for _, child := range match.All {
-			if !child.Matches(labels) {
-				return false
-			}
-		}
-		return true
+	if len(match.All) > 0 || len(match.Any) > 0 {
+		return ruleset.MatchConditions(match.conditions(), labels, MatchDefinition.Matches)
 	}
-	if len(match.Any) > 0 {
-		for _, child := range match.Any {
-			if child.Matches(labels) {
-				return true
-			}
-		}
+	if len(match.AlertNames) > 0 && !ruleset.Contains(match.AlertNames, labels["alertname"]) {
 		return false
 	}
-	if len(match.AlertNames) > 0 && !contains(match.AlertNames, labels["alertname"]) {
-		return false
-	}
-	if len(match.EventReason) > 0 && !contains(match.EventReason, labels["event_reason"]) {
+	if len(match.EventReason) > 0 && !ruleset.Contains(match.EventReason, labels["event_reason"]) {
 		return false
 	}
 	if len(match.MessageContains) > 0 {
@@ -260,10 +188,10 @@ func (match MatchDefinition) Matches(labels map[string]string) bool {
 			return false
 		}
 	}
-	if len(match.TargetTypes) > 0 && !contains(match.TargetTypes, labels["target_type"]) {
+	if len(match.TargetTypes) > 0 && !ruleset.Contains(match.TargetTypes, labels["target_type"]) {
 		return false
 	}
-	if len(match.CheckItems) > 0 && !contains(match.CheckItems, labels["check_item"]) {
+	if len(match.CheckItems) > 0 && !ruleset.Contains(match.CheckItems, labels["check_item"]) {
 		return false
 	}
 	for key, value := range match.Labels {
@@ -272,6 +200,29 @@ func (match MatchDefinition) Matches(labels map[string]string) bool {
 		}
 	}
 	return true
+}
+
+func validateMatchLeaves(match MatchDefinition, path string) error {
+	for _, lists := range []struct {
+		name  string
+		items StringList
+	}{
+		{name: "alertname", items: match.AlertNames},
+		{name: "event_reason", items: match.EventReason},
+		{name: "message_contains", items: match.MessageContains},
+		{name: "target_type", items: match.TargetTypes},
+		{name: "check_item", items: match.CheckItems},
+	} {
+		if err := ruleset.ValidateStringList(lists.items, path, lists.name); err != nil {
+			return err
+		}
+	}
+	for key, value := range match.Labels {
+		if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
+			return fmt.Errorf("%s.labels must use non-empty keys and values", path)
+		}
+	}
+	return nil
 }
 
 func (rule Rule) Record(sourceFile string) (store.RuleRecord, error) {
@@ -332,49 +283,20 @@ func RuleFromRecord(record store.RuleRecord) (Rule, error) {
 		Confidence:  record.Confidence,
 		Summary:     record.Summary,
 	}
-	if err := decodeRecordField(record.Match, &rule.Match, "match"); err != nil {
+	if err := ruleset.DecodeField(record.Match, &rule.Match, "match"); err != nil {
 		return Rule{}, fmt.Errorf("rule %s: %w", record.ID, err)
 	}
-	if err := decodeRecordArray(record.Steps, &rule.Steps, "steps"); err != nil {
+	if err := ruleset.DecodeArray(record.Steps, &rule.Steps, "steps"); err != nil {
 		return Rule{}, fmt.Errorf("rule %s: %w", record.ID, err)
 	}
-	if err := decodeRecordArray(record.Remediation, &rule.Remediation, "remediation"); err != nil {
+	if err := ruleset.DecodeArray(record.Remediation, &rule.Remediation, "remediation"); err != nil {
 		return Rule{}, fmt.Errorf("rule %s: %w", record.ID, err)
 	}
-	if err := decodeRecordArray(record.KBRefs, &rule.KBRefs, "kb_refs"); err != nil {
+	if err := ruleset.DecodeArray(record.KBRefs, &rule.KBRefs, "kb_refs"); err != nil {
 		return Rule{}, fmt.Errorf("rule %s: %w", record.ID, err)
 	}
 	if err := rule.Validate(); err != nil {
 		return Rule{}, err
 	}
 	return rule, nil
-}
-
-func decodeRecordField(raw json.RawMessage, target any, name string) error {
-	if len(raw) == 0 || string(raw) == "null" {
-		return fmt.Errorf("%s is empty", name)
-	}
-	if err := json.Unmarshal(raw, target); err != nil {
-		return fmt.Errorf("decode %s: %w", name, err)
-	}
-	return nil
-}
-
-func decodeRecordArray(raw json.RawMessage, target any, name string) error {
-	if len(raw) == 0 || string(raw) == "null" {
-		raw = json.RawMessage("[]")
-	}
-	if err := json.Unmarshal(raw, target); err != nil {
-		return fmt.Errorf("decode %s: %w", name, err)
-	}
-	return nil
-}
-
-func contains(values []string, target string) bool {
-	for _, value := range values {
-		if value == target {
-			return true
-		}
-	}
-	return false
 }

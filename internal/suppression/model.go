@@ -8,6 +8,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"k8s-platform/internal/ruleset"
 	"k8s-platform/internal/store"
 )
 
@@ -33,23 +34,14 @@ type MatchDefinition struct {
 	Labels            map[string]string `yaml:"labels" json:"labels,omitempty"`
 }
 
-type StringList []string
+type StringList = ruleset.StringList
 
-func (list *StringList) UnmarshalYAML(value *yaml.Node) error {
-	if value.Kind == yaml.ScalarNode {
-		var single string
-		if err := value.Decode(&single); err != nil {
-			return err
-		}
-		*list = StringList{single}
-		return nil
-	}
-	var values []string
-	if err := value.Decode(&values); err != nil {
-		return err
-	}
-	*list = values
-	return nil
+func (rule Rule) RuleIdentifier() string {
+	return rule.ID
+}
+
+func (match MatchDefinition) conditions() ruleset.Conditions[MatchDefinition] {
+	return ruleset.Conditions[MatchDefinition]{All: match.All, Any: match.Any}
 }
 
 func Parse(data []byte) (Rule, error) {
@@ -97,32 +89,13 @@ func (rule *Rule) Validate() error {
 }
 
 func (match MatchDefinition) Validate(path string) error {
-	groups := 0
-	if len(match.All) > 0 {
-		groups++
-		for index := range match.All {
-			if err := match.All[index].Validate(fmt.Sprintf("%s.all[%d]", path, index)); err != nil {
-				return err
-			}
-		}
+	if err := ruleset.ValidateConditions(match, path, MatchDefinition.conditions, MatchDefinition.hasLeaf, validateMatchLeaves); err != nil {
+		return err
 	}
-	if len(match.Any) > 0 {
-		groups++
-		for index := range match.Any {
-			if err := match.Any[index].Validate(fmt.Sprintf("%s.any[%d]", path, index)); err != nil {
-				return err
-			}
-		}
-	}
-	leaf := match.hasLeaf()
-	switch {
-	case groups == 0 && !leaf:
-		return fmt.Errorf("%s requires all/any or a leaf condition", path)
-	case groups > 1:
-		return fmt.Errorf("%s cannot mix all and any", path)
-	case groups > 0 && leaf:
-		return fmt.Errorf("%s cannot mix a group with leaf conditions", path)
-	}
+	return nil
+}
+
+func validateMatchLeaves(match MatchDefinition, path string) error {
 	for _, values := range []struct {
 		name  string
 		items StringList
@@ -159,26 +132,13 @@ func (match MatchDefinition) hasLeaf() bool {
 }
 
 func (match MatchDefinition) Matches(signal store.Signal) bool {
-	if len(match.All) > 0 {
-		for _, child := range match.All {
-			if !child.Matches(signal) {
-				return false
-			}
-		}
-		return true
-	}
-	if len(match.Any) > 0 {
-		for _, child := range match.Any {
-			if child.Matches(signal) {
-				return true
-			}
-		}
-		return false
+	if len(match.All) > 0 || len(match.Any) > 0 {
+		return ruleset.MatchConditions(match.conditions(), signal, MatchDefinition.Matches)
 	}
 
 	labels := signalLabels(signal)
 	if len(match.AlertNames) > 0 {
-		if signal.Kind != "alert" || !contains(match.AlertNames, signal.Name) {
+		if signal.Kind != "alert" || !ruleset.Contains(match.AlertNames, signal.Name) {
 			return false
 		}
 	}
@@ -198,11 +158,11 @@ func (match MatchDefinition) Matches(signal store.Signal) bool {
 		}
 	}
 	if len(match.EventReasons) > 0 {
-		if signal.Kind != "event" || !contains(match.EventReasons, signal.Name) {
+		if signal.Kind != "event" || !ruleset.Contains(match.EventReasons, signal.Name) {
 			return false
 		}
 	}
-	if len(match.Kinds) > 0 && !contains(match.Kinds, strings.ToLower(signal.Kind)) {
+	if len(match.Kinds) > 0 && !ruleset.Contains(match.Kinds, strings.ToLower(signal.Kind)) {
 		return false
 	}
 	for key, value := range match.Labels {
@@ -247,26 +207,16 @@ func RuleFromRecord(record store.SuppressionRuleRecord) (Rule, error) {
 		Scope:       record.Scope,
 		Reason:      record.Reason,
 	}
-	if err := decodeRuleField(record.Trigger, &rule.Trigger, "trigger"); err != nil {
+	if err := ruleset.DecodeField(record.Trigger, &rule.Trigger, "trigger"); err != nil {
 		return Rule{}, fmt.Errorf("suppression rule %s: %w", record.ID, err)
 	}
-	if err := decodeRuleField(record.Target, &rule.Target, "target"); err != nil {
+	if err := ruleset.DecodeField(record.Target, &rule.Target, "target"); err != nil {
 		return Rule{}, fmt.Errorf("suppression rule %s: %w", record.ID, err)
 	}
 	if err := rule.Validate(); err != nil {
 		return Rule{}, err
 	}
 	return rule, nil
-}
-
-func decodeRuleField(raw json.RawMessage, target any, name string) error {
-	if len(raw) == 0 || string(raw) == "null" {
-		return fmt.Errorf("%s is empty", name)
-	}
-	if err := json.Unmarshal(raw, target); err != nil {
-		return fmt.Errorf("decode %s: %w", name, err)
-	}
-	return nil
 }
 
 func signalLabels(signal store.Signal) map[string]string {
@@ -296,13 +246,4 @@ func setIfEmpty(labels map[string]string, key, value string) {
 	if value = strings.TrimSpace(value); value != "" {
 		labels[key] = value
 	}
-}
-
-func contains(values []string, target string) bool {
-	for _, value := range values {
-		if value == target {
-			return true
-		}
-	}
-	return false
 }

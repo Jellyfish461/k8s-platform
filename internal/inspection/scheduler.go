@@ -25,26 +25,34 @@ type Ingestor interface {
 	SubmitFinding(ctx context.Context, signal convergence.FindingSignal) (store.AlertIngest, error)
 }
 
+type Inspector interface {
+	Inspect(
+		ctx context.Context,
+		target store.Target,
+		thresholds func(checkKey string) store.InspectionThreshold,
+	) ([]store.InspectionCheck, map[string]any, error)
+}
+
 type Runner interface {
 	RunOnce(ctx context.Context, now time.Time) ([]store.InspectionReport, []store.Signal, error)
 }
 
 type Scheduler struct {
-	repo     Repository
-	registry *Registry
-	ingestor Ingestor
-	cfg      Config
-	redis    redis.UniversalClient
-	logger   *slog.Logger
-	now      func() time.Time
-	lockTTL  time.Duration
-	cron     *cron.Cron
-	schedule cron.Schedule
+	repo      Repository
+	inspector Inspector
+	ingestor  Ingestor
+	cfg       Config
+	redis     redis.UniversalClient
+	logger    *slog.Logger
+	now       func() time.Time
+	lockTTL   time.Duration
+	cron      *cron.Cron
+	schedule  cron.Schedule
 }
 
 func NewScheduler(
 	repo Repository,
-	registry *Registry,
+	inspector Inspector,
 	ingestor Ingestor,
 	cfg Config,
 	redisClient redis.UniversalClient,
@@ -55,7 +63,7 @@ func NewScheduler(
 	if err != nil {
 		return nil, fmt.Errorf("parse inspection schedule: %w", err)
 	}
-	if repo == nil || registry == nil || ingestor == nil || redisClient == nil {
+	if repo == nil || inspector == nil || ingestor == nil || redisClient == nil {
 		return nil, fmt.Errorf("inspection scheduler dependencies must not be nil")
 	}
 	if cfg.Retention <= 0 {
@@ -65,14 +73,14 @@ func NewScheduler(
 		logger = slog.Default()
 	}
 	return &Scheduler{
-		repo:     repo,
-		registry: registry,
-		ingestor: ingestor,
-		cfg:      cfg,
-		redis:    redisClient,
-		logger:   logger,
-		now:      func() time.Time { return time.Now().UTC() },
-		lockTTL:  10 * time.Minute,
+		repo:      repo,
+		inspector: inspector,
+		ingestor:  ingestor,
+		cfg:       cfg,
+		redis:     redisClient,
+		logger:    logger,
+		now:       func() time.Time { return time.Now().UTC() },
+		lockTTL:   10 * time.Minute,
 		cron: cron.New(cron.WithParser(parser), cron.WithChain(
 			cron.Recover(cronLogger{logger: logger}),
 			cron.SkipIfStillRunning(cronLogger{logger: logger}),
@@ -137,7 +145,7 @@ func (s *Scheduler) RunOnce(ctx context.Context, now time.Time) ([]store.Inspect
 var ErrLocked = fmt.Errorf("inspection run already locked")
 
 func (s *Scheduler) inspectTarget(ctx context.Context, target store.Target, startedAt time.Time) (store.InspectionReport, []store.Signal, error) {
-	checks, err := s.registry.Evaluate(ctx, target, s.cfg)
+	checks, _, err := s.inspector.Inspect(ctx, target, s.cfg.Threshold)
 	if err != nil {
 		return store.InspectionReport{}, nil, err
 	}

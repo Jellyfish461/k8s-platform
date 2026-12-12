@@ -6,6 +6,7 @@ const (
 	RoleAdmin    Role = "admin"
 	RoleApprover Role = "approver"
 	RoleViewer   Role = "viewer"
+	RoleSystem   Role = "system"
 )
 
 func (r Role) Valid() bool {
@@ -17,10 +18,6 @@ func (r Role) Valid() bool {
 	}
 }
 
-func (r Role) CanApprove() bool {
-	return r == RoleAdmin || r == RoleApprover
-}
-
-func (r Role) CanAdminister() bool {
-	return r == RoleAdmin
+func (r Role) CanViewDrafts() bool {
+	return r == RoleAdmin || r == RoleApprover || r == RoleSystem
 }

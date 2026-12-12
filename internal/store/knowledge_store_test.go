@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"k8s-platform/internal/auth"
 	"k8s-platform/internal/testsupport"
 )
 
@@ -20,11 +21,66 @@ func newPostgres(t *testing.T) (*Postgres, string) {
 	return repository, dsn
 }
 
+func TestKnowledgeDraftVisibilityIsDecidedByRole(t *testing.T) {
+	repository, _ := newPostgres(t)
+	ctx := context.Background()
+	ownerID := "00000000-0000-0000-0000-0000000000a1"
+	otherViewerID := "00000000-0000-0000-0000-0000000000a2"
+	created, err := repository.CreateKnowledgeEntry(ctx, KnowledgeInput{
+		Type: "case", Title: "draft visibility", Body: "draft body",
+		Status: "draft", CreatedBy: ownerID,
+	})
+	if err != nil {
+		t.Fatalf("create draft: %v", err)
+	}
+	for _, tt := range []struct {
+		name string
+		role auth.Role
+		user string
+		want bool
+	}{
+		{name: "admin", role: auth.RoleAdmin, want: true},
+		{name: "approver", role: auth.RoleApprover, want: true},
+		{name: "owner viewer", role: auth.RoleViewer, user: ownerID, want: true},
+		{name: "other viewer", role: auth.RoleViewer, user: otherViewerID, want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			page, err := repository.ListKnowledgeEntries(ctx, KnowledgeFilter{
+				Role: string(tt.role), UserID: tt.user, Page: 1, PageSize: 100,
+			})
+			if err != nil {
+				t.Fatalf("list drafts: %v", err)
+			}
+			if containsKnowledge(page, created.ID) != tt.want {
+				t.Fatalf("list visibility = %v, want %v", containsKnowledge(page, created.ID), tt.want)
+			}
+			searched, err := repository.SearchKnowledge(ctx, KnowledgeFilter{
+				Role: string(tt.role), UserID: tt.user, Query: "draft visibility", Page: 1, PageSize: 100,
+			})
+			if err != nil {
+				t.Fatalf("search drafts: %v", err)
+			}
+			if containsKnowledge(searched, created.ID) != tt.want {
+				t.Fatalf("search visibility = %v, want %v", containsKnowledge(searched, created.ID), tt.want)
+			}
+		})
+	}
+}
+
+func containsKnowledge(page KnowledgePage, id string) bool {
+	for _, entry := range page.Items {
+		if entry.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 func TestKnowledgeStoreMigrationHybridAndSeedIdempotence(t *testing.T) {
 	repository, dsn := newPostgres(t)
 	ctx := context.Background()
 
-	page, err := repository.ListKnowledgeEntries(ctx, KnowledgeFilter{Role: "system", Page: 1, PageSize: 100})
+	page, err := repository.ListKnowledgeEntries(ctx, KnowledgeFilter{Role: string(auth.RoleSystem), Page: 1, PageSize: 100})
 	if err != nil {
 		t.Fatalf("list seeded entries: %v", err)
 	}
@@ -71,7 +127,7 @@ func TestKnowledgeStoreMigrationHybridAndSeedIdempotence(t *testing.T) {
 	queryVector := make([]float32, 1024)
 	queryVector[0] = 1
 	hybrid, err := repository.SearchKnowledge(ctx, KnowledgeFilter{
-		Query: "退出码", Role: "system", Status: "published",
+		Query: "退出码", Role: string(auth.RoleSystem), Status: "published",
 		Embedding: queryVector, Page: 1, PageSize: 100,
 	})
 	if err != nil {
@@ -85,7 +141,7 @@ func TestKnowledgeStoreMigrationHybridAndSeedIdempotence(t *testing.T) {
 		t.Fatalf("semantic hit missing from hybrid result: %+v", hybrid.Items)
 	}
 	keywordOnly, err := repository.SearchKnowledge(ctx, KnowledgeFilter{
-		Query: "退出码", Role: "system", Status: "published", Page: 1, PageSize: 100,
+		Query: "退出码", Role: string(auth.RoleSystem), Status: "published", Page: 1, PageSize: 100,
 	})
 	if err != nil {
 		t.Fatalf("keyword search: %v", err)
@@ -94,7 +150,7 @@ func TestKnowledgeStoreMigrationHybridAndSeedIdempotence(t *testing.T) {
 		t.Fatal("keyword-only search returned no items")
 	}
 	chinese, err := repository.ListKnowledgeEntries(ctx, KnowledgeFilter{
-		Query: "消费延迟", Role: "system", Page: 1, PageSize: 100,
+		Query: "消费延迟", Role: string(auth.RoleSystem), Page: 1, PageSize: 100,
 	})
 	if err != nil {
 		t.Fatalf("Chinese search: %v", err)
@@ -123,7 +179,7 @@ func TestKnowledgeStoreMigrationHybridAndSeedIdempotence(t *testing.T) {
 		t.Fatalf("reopen store to rerun idempotent migrations: %v", err)
 	}
 	_ = reopened.Close()
-	seeded, err := repository.ListKnowledgeEntries(ctx, KnowledgeFilter{Role: "system", Page: 1, PageSize: 100})
+	seeded, err := repository.ListKnowledgeEntries(ctx, KnowledgeFilter{Role: string(auth.RoleSystem), Page: 1, PageSize: 100})
 	if err != nil {
 		t.Fatalf("list entries after reopen migration: %v", err)
 	}

@@ -51,9 +51,9 @@ func (s *server) createRemediationOperation(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_request", "处置参数必须是 JSON 对象")
 		return
 	}
-	plan, err := operations.ParseWriteArguments(request.Tool, params)
+	plan, decision, err := operations.ParseWriteArgumentsDetailed(request.Tool, params)
 	if err != nil {
-		writeError(c, http.StatusBadRequest, "invalid_request", err.Error())
+		writeError(c, http.StatusBadRequest, "invalid_params", err.Error())
 		return
 	}
 	if request.RemediationIndex == nil || *request.RemediationIndex < 0 {
@@ -93,6 +93,27 @@ func (s *server) createRemediationOperation(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	if !decision.Passed() {
+		blocked, createErr := s.repo.CreateOperation(c.Request.Context(), store.OperationInput{
+			Tool: request.Tool, Params: plan.Params, Target: jsonRawTarget(target),
+			Initiator: operations.UserInitiator(identity.UserID).String(), IncidentID: &detail.Incident.ID,
+			Status: operations.StatusFailed, TargetID: target.ID, TargetName: target.Name,
+			GuardrailStatus: decision.Status, GuardrailReason: decision.Reason,
+			DiagnosisID: diagnosis.ID, RemediationIndex: request.RemediationIndex,
+			Risk: operations.RiskHigh, HighRisk: boolPointer(true),
+			Result: &store.OperationResult{Summary: "操作被拒绝", Error: decision.Reason},
+		})
+		if createErr != nil {
+			slog.Error("record blocked operation", "tool", request.Tool, "error", createErr)
+			writeError(c, http.StatusInternalServerError, "audit_failed", "无法记录护栏拦截")
+			return
+		}
+		if cardErr := s.repo.CreateDiagnosisOperationToolCard(c.Request.Context(), diagnosis.ID, blocked); cardErr != nil {
+			slog.Error("create blocked operation tool card", "operation", blocked.ID, "error", cardErr)
+		}
+		writeError(c, http.StatusForbidden, "guardrail_blocked", decision.Reason)
+		return
+	}
 	initialStatus, statusErr := operations.InitialStatus(operations.EntryApproval, false)
 	if statusErr != nil {
 		writeError(c, http.StatusInternalServerError, "operation_failed", statusErr.Error())
@@ -102,7 +123,7 @@ func (s *server) createRemediationOperation(c *gin.Context) {
 		Tool:             request.Tool,
 		Params:           plan.Params,
 		Target:           jsonRawTarget(target),
-		Initiator:        "user:" + identity.UserID,
+		Initiator:        operations.UserInitiator(identity.UserID).String(),
 		IncidentID:       &detail.Incident.ID,
 		Status:           initialStatus,
 		TargetID:         target.ID,

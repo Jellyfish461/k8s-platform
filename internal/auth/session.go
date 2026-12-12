@@ -17,8 +17,8 @@ const (
 	SessionModeDiagnose SessionMode = "diagnose"
 )
 
-func (m SessionMode) Valid() bool {
-	switch m {
+func (mode SessionMode) Valid() bool {
+	switch mode {
 	case SessionModeChat, SessionModeDiagnose:
 		return true
 	default:
@@ -40,31 +40,18 @@ type SessionClaims struct {
 }
 
 type SessionSigner struct {
-	secret []byte
-	issuer string
-	ttl    time.Duration
-	now    func() time.Time
+	baseSigner
 }
 
 func NewSessionSigner(secret, issuer string, ttl time.Duration) (*SessionSigner, error) {
-	if len(secret) < 32 {
-		return nil, errors.New("session token secret must contain at least 32 characters")
+	base, err := newBaseSigner("session", secret, issuer, ttl)
+	if err != nil {
+		return nil, err
 	}
-	if issuer == "" {
-		return nil, errors.New("session token issuer is required")
-	}
-	if ttl == 0 {
-		return nil, errors.New("session token TTL is required")
-	}
-	return &SessionSigner{
-		secret: []byte(secret),
-		issuer: issuer,
-		ttl:    ttl,
-		now:    time.Now,
-	}, nil
+	return &SessionSigner{baseSigner: base}, nil
 }
 
-func (s *SessionSigner) Sign(identity SessionIdentity) (string, time.Time, error) {
+func (signer *SessionSigner) Sign(identity SessionIdentity) (string, time.Time, error) {
 	if identity.ConversationID == "" {
 		return "", time.Time{}, errors.New("conversation_id is required")
 	}
@@ -74,48 +61,27 @@ func (s *SessionSigner) Sign(identity SessionIdentity) (string, time.Time, error
 	if !identity.Mode.Valid() {
 		return "", time.Time{}, fmt.Errorf("invalid session mode %q", identity.Mode)
 	}
-
-	now := s.now()
-	expiresAt := now.Add(s.ttl)
+	now := signer.now()
 	claims := SessionClaims{
 		ConversationID: identity.ConversationID,
 		UserID:         identity.UserID,
 		Mode:           identity.Mode,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   identity.UserID,
-			Issuer:    s.issuer,
+			Issuer:    signer.issuer,
 			Audience:  jwt.ClaimStrings{SessionAudience},
 			IssuedAt:  jwt.NewNumericDate(now),
 			NotBefore: jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(expiresAt),
+			ExpiresAt: jwt.NewNumericDate(now.Add(signer.ttl)),
 		},
 	}
-
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	signed, err := token.SignedString(s.secret)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	return signed, expiresAt, nil
+	return signer.sign(claims)
 }
 
-func (s *SessionSigner) Verify(raw string) (SessionIdentity, error) {
+func (signer *SessionSigner) Verify(raw string) (SessionIdentity, error) {
 	claims := &SessionClaims{}
-	token, err := jwt.ParseWithClaims(
-		raw,
-		claims,
-		func(token *jwt.Token) (any, error) {
-			if token.Method != jwt.SigningMethodHS256 {
-				return nil, ErrInvalidToken
-			}
-			return s.secret, nil
-		},
-		jwt.WithIssuer(s.issuer),
-		jwt.WithAudience(SessionAudience),
-		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
-	)
-	if err != nil || !token.Valid {
-		return SessionIdentity{}, ErrInvalidToken
+	if err := signer.verify(raw, claims, jwt.WithAudience(SessionAudience)); err != nil {
+		return SessionIdentity{}, err
 	}
 	if claims.ConversationID == "" || claims.UserID == "" || !claims.Mode.Valid() {
 		return SessionIdentity{}, ErrInvalidToken

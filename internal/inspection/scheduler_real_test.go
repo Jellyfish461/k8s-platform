@@ -13,15 +13,13 @@ import (
 func TestSchedulerRedisLockAgainstRealRedis(t *testing.T) {
 	client := testsupport.Redis(t)
 	repo := newFakeInspectionRepository()
-	collector := &fakeCollector{
-		checks:  []store.TargetCheck{{Key: "nginx_t", Status: "ok"}},
-		details: map[string]any{},
-		delay:   100 * time.Millisecond,
+	inspector := &fakeInspector{
+		checks: []store.InspectionCheck{inspectionFinding("nginx.config", "ok", 0)},
+		delay:  100 * time.Millisecond,
 	}
-	registry := NewRegistry(collector)
 	ingestor := &fakeIngestor{}
-	first := newTestScheduler(t, repo, registry, ingestor, client)
-	second := newTestScheduler(t, repo, registry, ingestor, client)
+	first := newTestScheduler(t, repo, inspector, ingestor, client)
+	second := newTestScheduler(t, repo, inspector, ingestor, client)
 
 	firstDone := make(chan error, 1)
 	go func() {

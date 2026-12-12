@@ -60,17 +60,13 @@ func TestQueryLogsEnforces500EntryLimit(t *testing.T) {
 	t.Cleanup(server.Close)
 	service := NewService(&fixedProvider{target: store.Target{ID: "tgt-1", Kind: "cluster", LokiURL: server.URL}}, nil)
 
-	result, err := service.QueryLogs(
-		context.Background(),
-		"tgt-1",
-		`{namespace="business"}`,
-		time.Unix(0, 0),
-		time.Unix(1, 0),
-		501,
-		"",
-		"",
-		"",
-	)
+	result, err := service.QueryLogs(context.Background(), LogQuery{
+		TargetID: "tgt-1",
+		Query:    `{namespace="business"}`,
+		From:     time.Unix(0, 0),
+		To:       time.Unix(1, 0),
+		Limit:    501,
+	})
 	if err != nil {
 		t.Fatalf("query logs: %v", err)
 	}

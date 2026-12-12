@@ -999,8 +999,8 @@ func (e *strictEnvironment) verifyProtectedNamespaceGuardrail(t *testing.T) {
 	if result["isError"] != true {
 		t.Fatalf("protected namespace write was accepted: %+v", result)
 	}
-	if after := e.strictOperationCount(t, "restart_workload"); after != before {
-		t.Fatalf("protected namespace guardrail created operations: before %d after %d", before, after)
+	if after := e.strictOperationCount(t, "restart_workload"); after != before+1 {
+		t.Fatalf("protected namespace guardrail operation count: before %d after %d", before, after)
 	}
 }
 
@@ -1055,16 +1055,15 @@ func (e *strictEnvironment) verifySignalLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create strict middleware target: %v", err)
 	}
-	registry := inspection.NewRegistry(nil)
-	registry.Register("redis", func(store.Target, inspection.Config, store.InspectionThreshold, []store.TargetCheck, map[string]any, error) ([]store.InspectionCheck, error) {
+	inspector := strictInspector{checks: func() ([]store.InspectionCheck, error) {
 		threshold := 1.0
 		return []store.InspectionCheck{{
 			Key: "strict.inspection_finding", Name: "Strict inspection finding", Status: "crit",
 			Summary: "strict inspection signal", Detail: "fixture inspection collector", Metric: "strict_finding",
 			Threshold: &threshold,
 		}}, nil
-	})
-	scheduler, err := inspection.NewScheduler(e.repository, registry, e.convergence, inspection.DefaultConfig(), e.redis, nil)
+	}}
+	scheduler, err := inspection.NewScheduler(e.repository, inspector, e.convergence, inspection.DefaultConfig(), e.redis, nil)
 	if err != nil {
 		t.Fatalf("assemble strict inspection scheduler: %v", err)
 	}

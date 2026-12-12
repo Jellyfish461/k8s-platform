@@ -52,7 +52,7 @@ func knowledgeFrom(filter KnowledgeFilter, args *[]any, includeQuery bool) (stri
 		*args = append(*args, filter.Status)
 		conditions = append(conditions, fmt.Sprintf(`e.status = $%d`, len(*args)))
 	}
-	if filter.Role != "" && filter.Role != "admin" && filter.Role != "approver" && filter.Role != "system" {
+	if filter.Role != "" && !auth.Role(filter.Role).CanViewDrafts() {
 		*args = append(*args, filter.UserID)
 		conditions = append(conditions, fmt.Sprintf(`(e.status = 'published' OR e.created_by = $%d::uuid)`, len(*args)))
 	}

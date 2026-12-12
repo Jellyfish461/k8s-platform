@@ -21,8 +21,12 @@ func (s *Server) handleWriteToolCall(
 	tool string,
 	arguments json.RawMessage,
 ) {
-	plan, err := operations.ParseWriteArguments(tool, arguments)
+	plan, decision, err := operations.ParseWriteArgumentsDetailed(tool, arguments)
 	if err != nil {
+		if decision.Outcome == operations.OutcomeInvalidParams {
+			writeRPCResult(w, id, toolError(err.Error()))
+			return
+		}
 		writeRPCResult(w, id, toolError(err.Error()))
 		return
 	}
@@ -38,15 +42,19 @@ func (s *Server) handleWriteToolCall(
 	}
 
 	incidentID := incidentIDFromWriteArguments(arguments)
+	if current.Mode == auth.SessionModeDiagnose {
+		decision = operations.ModeRejection(tool, string(current.Mode))
+	}
 	input := store.OperationInput{
 		Tool:            tool,
 		Params:          plan.Params,
 		Target:          json.RawMessage(`{}`),
-		Initiator:       current.Initiator,
+		Initiator:       current.Initiator.String(),
 		IncidentID:      incidentID,
 		Risk:            operations.RiskHigh,
 		HighRisk:        boolPointer(true),
-		GuardrailStatus: operations.GuardrailPassed,
+		GuardrailStatus: decision.Status,
+		GuardrailReason: decision.Reason,
 		TargetID:        target.ID,
 		TargetName:      target.Name,
 	}
@@ -66,7 +74,7 @@ func (s *Server) handleWriteToolCall(
 	input.Auto = auto
 
 	if current.Mode == auth.SessionModeDiagnose {
-		message := "diagnose 模式禁止调用写入工具"
+		message := decision.Reason
 		initialStatus, statusErr := operations.InitialStatus(operations.EntryDiagnoseMode, false)
 		if statusErr != nil {
 			writeRPCError(w, id, -32603, statusErr.Error())
@@ -94,10 +102,18 @@ func (s *Server) handleWriteToolCall(
 		return
 	}
 	input.Status = initialStatus
+	if !decision.Passed() {
+		input.Status = operations.StatusFailed
+		input.Result = &store.OperationResult{Summary: "操作被拒绝", Error: decision.Reason}
+	}
 	operation, createErr := s.repo.CreateOperation(r.Context(), input)
 	if createErr != nil {
 		s.log.Error("record pending write operation", "tool", tool, "error", createErr)
 		writeRPCError(w, id, -32603, "无法记录操作审计")
+		return
+	}
+	if !decision.Passed() {
+		writeRPCResult(w, id, operationResponse(operation, decision.Reason, false))
 		return
 	}
 	if auto {
@@ -181,7 +197,7 @@ func (s *Server) handleInternalExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	current, _ := r.Context().Value(principalContextKey{}).(principal)
-	if current.Initiator != "system" {
+	if current.Initiator != operations.SystemInitiator {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}

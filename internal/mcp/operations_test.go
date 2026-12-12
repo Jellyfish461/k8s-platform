@@ -238,41 +238,45 @@ func TestMCPWhitelistMismatchStillRequiresApproval(t *testing.T) {
 	}
 }
 
-func TestMCPProtectedAndInvalidWritesDoNotCreateOperations(t *testing.T) {
-	tests := []struct {
-		name    string
-		tool    string
-		payload string
-		want    string
-	}{
-		{"kube-system", "restart_workload", `{"namespace":"kube-system","workload":"dns"}`, operations.ProtectedReason},
-		{"monitoring", "delete_pod", `{"namespace":"monitoring","pod":"prometheus"}`, operations.ProtectedReason},
-		{"invalid", "scale_workload", `{"namespace":"business","workload":"api","replicas":-1}`, "replicas"},
+func TestMCPInvalidWriteDoesNotCreateOperation(t *testing.T) {
+	handler, repo, _, _ := newWriteMCP(t)
+	body := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"scale_workload","arguments":{"namespace":"business","workload":"api","replicas":-1}}}`
+	response := performMCP(t, handler, testInternalToken, body)
+	var envelope rpcEnvelope
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode rpc envelope: %v", err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			handler, repo, _, _ := newWriteMCP(t)
-			body := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"` + tt.tool + `","arguments":` + tt.payload + `}}`
-			response := performMCP(t, handler, testInternalToken, body)
-			var envelope rpcEnvelope
-			if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
-				t.Fatalf("decode response: %v", err)
-			}
-			var result toolResult
-			if err := json.Unmarshal(envelope.Result, &result); err != nil {
-				t.Fatalf("decode result: %v", err)
-			}
-			if !result.IsError || !strings.Contains(result.Content[0]["text"].(string), tt.want) {
-				t.Fatalf("unexpected result: %+v", result)
-			}
-			page, err := repo.ListOperations(context.Background(), store.OperationFilter{Page: 1, PageSize: 1})
-			if err != nil {
-				t.Fatalf("list operations: %v", err)
-			}
-			if page.Total != 0 {
-				t.Fatalf("operation created for rejected call: %+v", page)
-			}
-		})
+	var result toolResult
+	if err := json.Unmarshal(envelope.Result, &result); err != nil {
+		t.Fatalf("decode tool result: %v", err)
+	}
+	if !result.IsError || !strings.Contains(result.Content[0]["text"].(string), "replicas") {
+		t.Fatalf("invalid response = %+v", result)
+	}
+	page, err := repo.ListOperations(context.Background(), store.OperationFilter{Page: 1, PageSize: 1})
+	if err != nil {
+		t.Fatalf("list operations: %v", err)
+	}
+	if page.Total != 0 {
+		t.Fatalf("operation created for invalid params: %+v", page)
+	}
+}
+
+func TestMCPProtectedWritePersistsBlockedReason(t *testing.T) {
+	handler, repo, executor, _ := newWriteMCP(t)
+	body := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"restart_workload","arguments":{"target_id":"tgt-business","namespace":"kube-system","workload":"dns"}}}`
+	response := performMCP(t, handler, testInternalToken, body)
+	value := operationFromMCP(t, response)
+	if value["status"] != operations.StatusFailed || value["guardrail_status"] != operations.GuardrailBlocked {
+		t.Fatalf("blocked response = %+v", value)
+	}
+	operation := latestOperation(t, repo)
+	if operation.Status != operations.StatusFailed || operation.GuardrailStatus != operations.GuardrailBlocked ||
+		operation.GuardrailReason == "" || !strings.Contains(operation.GuardrailReason, operations.ProtectedReason) {
+		t.Fatalf("blocked operation = %+v", operation)
+	}
+	if len(executor.requests) != 0 {
+		t.Fatal("blocked operation executed")
 	}
 }
 
@@ -289,7 +293,8 @@ func TestMCPDiagnoseWritePersistsFailedWithoutExecution(t *testing.T) {
 		t.Fatalf("unexpected response: %+v", value)
 	}
 	operation := latestOperation(t, repo)
-	if operation.Status != operations.StatusFailed || operation.Initiator != "agent:conv-dx" {
+	if operation.Status != operations.StatusFailed || operation.Initiator != "agent:conv-dx" ||
+		operation.GuardrailStatus != operations.GuardrailRejected || operation.GuardrailReason == "" {
 		t.Fatalf("failed operation mismatch: %+v", operation)
 	}
 	if operation.Result == nil || operation.Result.Error == "" {

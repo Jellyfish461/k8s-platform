@@ -80,9 +80,9 @@ func (l *RedisRateLimiter) Allow(ctx context.Context, key string, limit int) (bo
 }
 
 func (s *Server) allowToolCall(ctx context.Context, current principal) (bool, int) {
-	allowed, retryAfter, err := s.opts.RateLimiter.Allow(ctx, current.Initiator, s.opts.RateLimitRPM)
+	allowed, retryAfter, err := s.opts.RateLimiter.Allow(ctx, current.Initiator.String(), s.opts.RateLimitRPM)
 	if err != nil {
-		s.log.Error("mcp rate limiter failed", "client", current.Initiator, "error", err)
+		s.log.Error("mcp rate limiter failed", "client", current.Initiator.String(), "error", err)
 		return true, 0
 	}
 	return allowed, retryAfter

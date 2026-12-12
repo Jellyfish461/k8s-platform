@@ -25,76 +25,45 @@ type Claims struct {
 }
 
 type Signer struct {
-	secret []byte
-	issuer string
-	ttl    time.Duration
-	now    func() time.Time
+	baseSigner
 }
 
 func NewSigner(secret, issuer string, ttl time.Duration) (*Signer, error) {
-	if len(secret) < 32 {
-		return nil, errors.New("JWT secret must contain at least 32 characters")
+	base, err := newBaseSigner("JWT", secret, issuer, ttl)
+	if err != nil {
+		return nil, err
 	}
-	if issuer == "" {
-		return nil, errors.New("JWT issuer is required")
-	}
-	if ttl == 0 {
-		return nil, errors.New("JWT TTL is required")
-	}
-	return &Signer{
-		secret: []byte(secret),
-		issuer: issuer,
-		ttl:    ttl,
-		now:    time.Now,
-	}, nil
+	return &Signer{baseSigner: base}, nil
 }
 
-func (s *Signer) Sign(identity Identity) (string, time.Time, error) {
+func (signer *Signer) Sign(identity Identity) (string, time.Time, error) {
 	if !identity.Role.Valid() {
 		return "", time.Time{}, fmt.Errorf("invalid role %q", identity.Role)
 	}
-
-	now := s.now()
-	expiresAt := now.Add(s.ttl)
+	now := signer.now()
 	claims := Claims{
 		Email: identity.Email,
 		Name:  identity.Name,
 		Role:  identity.Role,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   identity.UserID,
-			Issuer:    s.issuer,
+			Issuer:    signer.issuer,
 			IssuedAt:  jwt.NewNumericDate(now),
 			NotBefore: jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(expiresAt),
+			ExpiresAt: jwt.NewNumericDate(now.Add(signer.ttl)),
 		},
 	}
-
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	signed, err := token.SignedString(s.secret)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	return signed, expiresAt, nil
+	return signer.sign(claims)
 }
 
-func (s *Signer) Verify(raw string) (Identity, error) {
+func (signer *Signer) Verify(raw string) (Identity, error) {
 	claims := &Claims{}
-	token, err := jwt.ParseWithClaims(
-		raw,
-		claims,
-		func(token *jwt.Token) (any, error) {
-			if token.Method != jwt.SigningMethodHS256 {
-				return nil, ErrInvalidToken
-			}
-			return s.secret, nil
-		},
-		jwt.WithIssuer(s.issuer),
-		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
-	)
-	if err != nil || !token.Valid || claims.Subject == "" || !claims.Role.Valid() {
+	if err := signer.verify(raw, claims); err != nil {
+		return Identity{}, err
+	}
+	if claims.Subject == "" || !claims.Role.Valid() {
 		return Identity{}, ErrInvalidToken
 	}
-
 	return Identity{
 		UserID: claims.Subject,
 		Email:  claims.Email,

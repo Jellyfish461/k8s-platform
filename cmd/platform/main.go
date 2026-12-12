@@ -241,10 +241,9 @@ func run() error {
 	}
 	slog.Info("diagnosis backfill complete", "count", backfilledDiagnoses)
 	converger := convergenceAssembly.Service
-	inspectionRegistry := inspection.NewRegistry(middlewareManager)
 	inspectionScheduler, err := inspection.NewScheduler(
 		repository,
-		inspectionRegistry,
+		middlewareManager,
 		converger,
 		inspectionConfig,
 		redisClient,

@@ -8,6 +8,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/remotecommand"
 )
@@ -46,35 +47,41 @@ func (s *NginxConfigTestService) TestConfig(ctx context.Context, kubeconfigPath,
 		return "", fmt.Errorf("命名空间 %s 中没有 Running 状态的 app=nginx Pod", namespace)
 	}
 	container := firstNginxContainer(pod.Spec.Containers)
-	config, err := s.clients.RESTConfig(kubeconfigPath)
+	output, err := executePodCommand(ctx, s.clients, client, kubeconfigPath, pod.Namespace, pod.Name, container, []string{"nginx", "-t"})
+	if err != nil {
+		return output, fmt.Errorf("nginx -t 失败: %w", err)
+	}
+	return output, nil
+}
+
+func executePodCommand(
+	ctx context.Context,
+	clients *ClientFactory,
+	client kubernetes.Interface,
+	kubeconfig, namespace, pod, container string,
+	command []string,
+) (string, error) {
+	config, err := clients.RESTConfig(kubeconfig)
 	if err != nil {
 		return "", fmt.Errorf("加载业务集群配置: %w", err)
 	}
 	request := client.CoreV1().RESTClient().Post().
-		Resource("pods").
-		Namespace(pod.Namespace).
-		Name(pod.Name).
-		SubResource("exec").
-		VersionedParams(&corev1.PodExecOptions{
-			Command:   []string{"nginx", "-t"},
-			Container: container,
-			Stdout:    true,
-			Stderr:    true,
-		}, scheme.ParameterCodec)
+		Resource("pods").Namespace(namespace).Name(pod).
+		SubResource("exec").VersionedParams(&corev1.PodExecOptions{
+		Command:   command,
+		Container: container,
+		Stdout:    true,
+		Stderr:    true,
+	}, scheme.ParameterCodec)
 	executor, err := remotecommand.NewSPDYExecutor(config, "POST", request.URL())
 	if err != nil {
 		return "", fmt.Errorf("创建 exec 客户端: %w", err)
 	}
 	var stdout, stderr strings.Builder
-	err = executor.StreamWithContext(ctx, remotecommand.StreamOptions{
-		Stdout: &stdout,
-		Stderr: &stderr,
-	})
-	output := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
-	if err != nil {
-		return output, fmt.Errorf("nginx -t 失败: %w", err)
+	if err := executor.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: &stdout, Stderr: &stderr}); err != nil {
+		return strings.TrimSpace(stdout.String() + "\n" + stderr.String()), err
 	}
-	return output, nil
+	return strings.TrimSpace(stdout.String() + "\n" + stderr.String()), nil
 }
 
 func firstNginxContainer(containers []corev1.Container) string {

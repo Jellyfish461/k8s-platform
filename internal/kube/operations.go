@@ -5,17 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/tools/remotecommand"
 
 	"k8s-platform/internal/operations"
 )
@@ -250,27 +246,10 @@ func (e *KubernetesOperationExecutor) exec(
 		}
 		container = pod.Spec.Containers[0].Name
 	}
-	config, err := e.clients.RESTConfig(kubeconfig)
+	output, err := executePodCommand(ctx, e.clients, client, kubeconfig, params.Namespace, params.Pod, container, params.Command)
 	if err != nil {
-		return ExecutionResult{}, fmt.Errorf("加载业务集群配置: %w", err)
-	}
-	request := client.CoreV1().RESTClient().Post().
-		Resource("pods").Namespace(params.Namespace).Name(params.Pod).
-		SubResource("exec").VersionedParams(&corev1.PodExecOptions{
-		Command:   params.Command,
-		Container: container,
-		Stdout:    true,
-		Stderr:    true,
-	}, scheme.ParameterCodec)
-	executor, err := remotecommand.NewSPDYExecutor(config, "POST", request.URL())
-	if err != nil {
-		return ExecutionResult{}, fmt.Errorf("创建 exec 客户端: %w", err)
-	}
-	var stdout, stderr strings.Builder
-	if err := executor.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: &stdout, Stderr: &stderr}); err != nil {
 		return ExecutionResult{}, err
 	}
-	output := strings.TrimSpace(strings.Join([]string{stdout.String(), stderr.String()}, "\n"))
 	return ExecutionResult{
 		Summary: fmt.Sprintf("已在 %s/%s 容器 %s 执行命令", params.Namespace, params.Pod, container),
 		Detail: map[string]any{

@@ -137,7 +137,7 @@ func TestAutoExecutionSettingsContractAndValidation(t *testing.T) {
 	}
 }
 
-func TestRemediationProtectedNamespaceRejectedBeforeCreate(t *testing.T) {
+func TestRemediationProtectedNamespacePersistsBlockedReason(t *testing.T) {
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
 	now := time.Now().UTC()
 	incident, _, err := harness.repo.CreateIncidentWithSignal(context.Background(), store.AlertInput{
@@ -169,11 +169,15 @@ func TestRemediationProtectedNamespaceRejectedBeforeCreate(t *testing.T) {
 	}
 	body := fmt.Sprintf(`{"incident_id":%q,"diagnosis_id":%q,"remediation_index":0,"tool":"restart_workload","target_id":"tgt-business","params":{"namespace":"monitoring","workload":"prometheus"}}`, incident.ID, diagnosis.ID)
 	response := performRequest(router, http.MethodPost, "/api/v1/operations/remediation", token, body)
-	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "受保护命名空间") {
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "guardrail_blocked") {
 		t.Fatalf("protected remediation response = %d %s", response.Code, response.Body.String())
 	}
 	page, err := harness.repo.ListOperations(context.Background(), store.OperationFilter{Page: 1, PageSize: 100})
-	if err != nil || page.Total != before.Total {
-		t.Fatal("protected remediation created operation")
+	if err != nil || page.Total != before.Total+1 {
+		t.Fatalf("blocked operation count = %d, want %d", page.Total, before.Total+1)
+	}
+	blocked := page.Items[0]
+	if blocked.Status != operations.StatusFailed || blocked.GuardrailStatus != operations.GuardrailBlocked || blocked.GuardrailReason == "" {
+		t.Fatalf("blocked operation = %+v", blocked)
 	}
 }

@@ -71,6 +71,32 @@ func TestParseWriteArgumentsAndGuardrails(t *testing.T) {
 	}
 }
 
+func TestParseWriteArgumentsDetailedClassifiesGuardrail(t *testing.T) {
+	tests := []struct {
+		name string
+		args string
+		want GuardrailOutcome
+	}{
+		{name: "passed", args: `{"namespace":"business","workload":"api","replicas":2}`, want: OutcomePassed},
+		{name: "blocked", args: `{"namespace":"kube-system","workload":"dns","replicas":2}`, want: OutcomeGuardrailBlocked},
+		{name: "invalid", args: `{"namespace":"business","workload":"api","replicas":-1}`, want: OutcomeInvalidParams},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, decision, err := ParseWriteArgumentsDetailed("scale_workload", jsonRaw(tt.args))
+			if tt.want == OutcomeInvalidParams {
+				if err == nil || decision.Outcome != tt.want {
+					t.Fatalf("decision = %+v, err = %v", decision, err)
+				}
+				return
+			}
+			if err != nil || decision.Outcome != tt.want {
+				t.Fatalf("decision = %+v, err = %v", decision, err)
+			}
+		})
+	}
+}
+
 func TestProtectedNamespacesAreHardcoded(t *testing.T) {
 	if !IsProtectedNamespace(TargetKubeSystem) || !IsProtectedNamespace(TargetMonitoring) {
 		t.Fatal("expected kube-system and monitoring to be protected")

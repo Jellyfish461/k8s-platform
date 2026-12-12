@@ -30,66 +30,113 @@ func NewNginxCollector(tester NginxConfigTester, kubeconfigPath string) *NginxCo
 	}
 }
 
-func (c *NginxCollector) Name() string {
+func (collector *NginxCollector) Name() string {
 	return "nginx"
 }
 
-func (c *NginxCollector) Collect(ctx context.Context, target store.Target, _ Credentials) ([]store.TargetCheck, map[string]any, error) {
+type nginxReading struct {
+	Stub              StubStatus
+	ConfigTestPassed  bool
+	ConfigTestStatus  string
+	ConfigTestMessage string
+}
+
+func (collector *NginxCollector) Inspect(
+	ctx context.Context,
+	target store.Target,
+	credentials Credentials,
+	thresholds ThresholdResolver,
+) ([]store.InspectionCheck, map[string]any, error) {
+	reading, err := collector.read(ctx, target)
+	if err != nil {
+		return nil, nil, err
+	}
+	_ = credentials
+	_ = thresholds
+	detail := "nginx 配置校验完成"
+	check := inspectionCheck("nginx.config", "Nginx 配置校验", "nginx_config_test", reading.ConfigTestStatus, reading.ConfigTestMessage, detail, 0, 0, "", map[string]any{
+		"nginx_t": map[string]any{"status": reading.ConfigTestStatus, "output": reading.ConfigTestMessage},
+	})
+	details := map[string]any{
+		"stub_status": map[string]any{
+			"active_connections": reading.Stub.ActiveConnections,
+			"accepts":            reading.Stub.Accepts,
+			"handled":            reading.Stub.Handled,
+			"requests":           reading.Stub.Requests,
+			"reading":            reading.Stub.Reading,
+			"writing":            reading.Stub.Writing,
+			"waiting":            reading.Stub.Waiting,
+		},
+		"nginx_t": map[string]any{"status": reading.ConfigTestStatus, "output": reading.ConfigTestMessage},
+	}
+	return []store.InspectionCheck{check}, details, nil
+}
+
+func (collector *NginxCollector) Collect(ctx context.Context, target store.Target, _ Credentials) ([]store.TargetCheck, map[string]any, error) {
+	reading, err := collector.read(ctx, target)
+	if err != nil {
+		return nil, nil, err
+	}
+	checks := []store.TargetCheck{
+		{Key: "stub_status", Label: "stub_status", Status: "ok", Message: "nginx_status 可达"},
+		{Key: "active_connections", Label: "活跃连接", Status: "ok", Value: float64(reading.Stub.ActiveConnections)},
+		{Key: "requests", Label: "已处理请求", Status: "ok", Value: float64(reading.Stub.Requests)},
+		{Key: "nginx_t", Label: "nginx -t", Status: reading.ConfigTestStatus, Message: reading.ConfigTestMessage},
+	}
+	details := map[string]any{
+		"stub_status": map[string]any{
+			"active_connections": reading.Stub.ActiveConnections,
+			"accepts":            reading.Stub.Accepts,
+			"handled":            reading.Stub.Handled,
+			"requests":           reading.Stub.Requests,
+			"reading":            reading.Stub.Reading,
+			"writing":            reading.Stub.Writing,
+			"waiting":            reading.Stub.Waiting,
+		},
+		"nginx_t": map[string]any{"status": reading.ConfigTestStatus, "output": reading.ConfigTestMessage},
+	}
+	return checks, details, nil
+}
+
+func (collector *NginxCollector) read(ctx context.Context, target store.Target) (nginxReading, error) {
 	if target.SecretRef == nil || strings.TrimSpace(target.SecretRef.Namespace) == "" {
-		return nil, nil, fmt.Errorf("secret_ref.namespace is required for nginx config test")
+		return nginxReading{}, fmt.Errorf("secret_ref.namespace is required for nginx config test")
 	}
 	url := fmt.Sprintf("http://%s/nginx_status", targetEndpoint(target))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("create nginx_status request: %w", err)
+		return nginxReading{}, fmt.Errorf("create nginx_status request: %w", err)
 	}
-	response, err := c.client.Do(request)
+	response, err := collector.client.Do(request)
 	if err != nil {
-		return nil, nil, fmt.Errorf("读取 nginx_status: %w", err)
+		return nginxReading{}, fmt.Errorf("读取 nginx_status: %w", err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
 	if err != nil {
-		return nil, nil, fmt.Errorf("read nginx_status: %w", err)
+		return nginxReading{}, fmt.Errorf("read nginx_status: %w", err)
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("nginx_status returned HTTP %d", response.StatusCode)
+		return nginxReading{}, fmt.Errorf("nginx_status returned HTTP %d", response.StatusCode)
 	}
 	stub, err := parseStubStatus(string(body))
 	if err != nil {
-		return nil, nil, err
+		return nginxReading{}, err
 	}
-
-	testOutput, testErr := c.tester.TestConfig(ctx, c.kubeconfigPath, target.SecretRef.Namespace)
-	testStatus := "ok"
-	testMessage := strings.TrimSpace(testOutput)
+	testOutput, testErr := collector.tester.TestConfig(ctx, collector.kubeconfigPath, target.SecretRef.Namespace)
+	status := "ok"
+	message := strings.TrimSpace(testOutput)
 	if testErr != nil {
-		testStatus = "crit"
-		testMessage = strings.TrimSpace(testErr.Error())
-		if testMessage == "" {
-			testMessage = "nginx -t 执行失败"
+		status = "crit"
+		message = strings.TrimSpace(testErr.Error())
+		if message == "" {
+			message = "nginx -t 执行失败"
 		}
 	}
-
-	checks := []store.TargetCheck{
-		{Key: "stub_status", Label: "stub_status", Status: "ok", Message: "nginx_status 可达"},
-		{Key: "active_connections", Label: "活跃连接", Status: "ok", Value: float64(stub.ActiveConnections)},
-		{Key: "requests", Label: "已处理请求", Status: "ok", Value: float64(stub.Requests)},
-		{Key: "nginx_t", Label: "nginx -t", Status: testStatus, Message: testMessage},
-	}
-	details := map[string]any{
-		"stub_status": map[string]any{
-			"active_connections": stub.ActiveConnections,
-			"accepts":            stub.Accepts,
-			"handled":            stub.Handled,
-			"requests":           stub.Requests,
-			"reading":            stub.Reading,
-			"writing":            stub.Writing,
-			"waiting":            stub.Waiting,
-		},
-		"nginx_t": map[string]any{"status": testStatus, "output": testMessage},
-	}
-	return checks, details, nil
+	return nginxReading{
+		Stub: stub, ConfigTestPassed: testErr == nil,
+		ConfigTestStatus: status, ConfigTestMessage: message,
+	}, nil
 }
 
 type StubStatus struct {
@@ -119,5 +166,8 @@ func parseStubStatus(raw string) (StubStatus, error) {
 	if _, err := fmt.Sscanf(strings.TrimSpace(lines[3]), "Reading: %d Writing: %d Waiting: %d", &reading, &writing, &waiting); err != nil {
 		return StubStatus{}, fmt.Errorf("解析 nginx_status 连接状态失败: %w", err)
 	}
-	return StubStatus{ActiveConnections: active, Accepts: accepts, Handled: handled, Requests: requests, Reading: reading, Writing: writing, Waiting: waiting}, nil
+	return StubStatus{
+		ActiveConnections: active, Accepts: accepts, Handled: handled, Requests: requests,
+		Reading: reading, Writing: writing, Waiting: waiting,
+	}, nil
 }

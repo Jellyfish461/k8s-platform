@@ -22,6 +22,17 @@ type Collector interface {
 	Collect(ctx context.Context, target store.Target, credentials Credentials) ([]store.TargetCheck, map[string]any, error)
 }
 
+type ThresholdResolver func(checkKey string) store.InspectionThreshold
+
+type Module interface {
+	Collector
+	Inspect(
+		ctx context.Context,
+		target store.Target,
+		credentials Credentials,
+		thresholds func(checkKey string) store.InspectionThreshold,
+	) ([]store.InspectionCheck, map[string]any, error)
+}
 type Manager struct {
 	credentials CredentialProvider
 	collectors  map[string]Collector
@@ -49,6 +60,27 @@ func (m *Manager) Collect(ctx context.Context, target store.Target) ([]store.Tar
 		return nil, nil, err
 	}
 	checks, details, err := collector.Collect(ctx, target, credentials)
+	return checks, details, redactError(err, credentials)
+}
+
+func (m *Manager) Inspect(
+	ctx context.Context,
+	target store.Target,
+	thresholds func(checkKey string) store.InspectionThreshold,
+) ([]store.InspectionCheck, map[string]any, error) {
+	module, ok := m.collectors[target.Type]
+	if !ok || m.credentials == nil {
+		return nil, nil, fmt.Errorf("%w for %s", ErrNotConfigured, target.Type)
+	}
+	moduleValue, implements := module.(Module)
+	if !implements {
+		return nil, nil, fmt.Errorf("%w: %s does not own inspection", ErrNotConfigured, target.Type)
+	}
+	credentials, err := m.credentials.Credentials(ctx, target)
+	if err != nil {
+		return nil, nil, err
+	}
+	checks, details, err := moduleValue.Inspect(ctx, target, credentials, thresholds)
 	return checks, details, redactError(err, credentials)
 }
 

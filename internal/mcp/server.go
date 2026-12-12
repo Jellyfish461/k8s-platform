@@ -19,6 +19,7 @@ import (
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/operations"
 	"k8s-platform/internal/store"
+	"k8s-platform/internal/targetresolve"
 )
 
 const latestProtocolVersion = "2025-06-18"
@@ -114,7 +115,7 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 }
 
 type principal struct {
-	Initiator      string
+	Initiator      operations.Initiator
 	Mode           auth.SessionMode
 	ConversationID string
 }
@@ -132,7 +133,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 		var current principal
 		switch {
 		case auth.MatchInternalToken(s.opts.InternalToken, token):
-			current = principal{Initiator: "system", Mode: auth.SessionModeChat}
+			current = principal{Initiator: operations.SystemInitiator, Mode: auth.SessionModeChat}
 		case s.opts.SessionSigner != nil:
 			identity, err := s.opts.SessionSigner.Verify(token)
 			if err != nil {
@@ -140,7 +141,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 				return
 			}
 			current = principal{
-				Initiator:      "agent:" + identity.ConversationID,
+				Initiator:      operations.AgentInitiator(identity.ConversationID),
 				Mode:           identity.Mode,
 				ConversationID: identity.ConversationID,
 			}
@@ -325,7 +326,7 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request 
 		Tool:       params.Name,
 		Params:     arguments,
 		Target:     json.RawMessage(`{}`),
-		Initiator:  current.Initiator,
+		Initiator:  current.Initiator.String(),
 		IncidentID: incidentID,
 		Status:     operations.StatusExecuting,
 	})
@@ -537,17 +538,16 @@ func (s *Server) queryLogs(ctx context.Context, args queryLogsArguments) (obs.Lo
 		err := obs.InvalidQuery("to 必须是 RFC3339 时间")
 		return obs.LogsResult{}, err.Error(), err
 	}
-	result, err := s.opts.Observability.QueryLogs(
-		ctx,
-		args.TargetID,
-		args.Query,
-		*from,
-		*to,
-		args.Limit,
-		args.Namespace,
-		args.Pod,
-		args.Container,
-	)
+	result, err := s.opts.Observability.QueryLogs(ctx, obs.LogQuery{
+		TargetID:  args.TargetID,
+		Query:     args.Query,
+		From:      *from,
+		To:        *to,
+		Limit:     args.Limit,
+		Namespace: args.Namespace,
+		Pod:       args.Pod,
+		Container: args.Container,
+	})
 	if err != nil {
 		return obs.LogsResult{}, observabilitySummary(err), err
 	}
@@ -592,30 +592,7 @@ func (s *Server) readClusterResource(ctx context.Context, tool string, args reso
 }
 
 func resolveClusterTarget(ctx context.Context, provider TargetProvider, targetID string) (store.Target, error) {
-	if provider == nil {
-		return store.Target{}, fmt.Errorf("集群目标服务未配置")
-	}
-	if targetID != "" {
-		target, err := provider.GetTarget(ctx, targetID)
-		if errors.Is(err, store.ErrNotFound) {
-			return store.Target{}, fmt.Errorf("目标不存在")
-		}
-		if err != nil {
-			return store.Target{}, fmt.Errorf("读取集群目标失败")
-		}
-		if target.Kind != "cluster" {
-			return store.Target{}, fmt.Errorf("目标 %s 不是 cluster 类型", targetID)
-		}
-		return target, nil
-	}
-	page, err := provider.ListTargets(ctx, store.TargetFilter{Kind: "cluster", Page: 1, PageSize: 2})
-	if err != nil {
-		return store.Target{}, fmt.Errorf("读取集群目标失败")
-	}
-	if page.Total != 1 || len(page.Items) != 1 {
-		return store.Target{}, fmt.Errorf("cluster 数量不唯一，必须指定 target_id")
-	}
-	return page.Items[0], nil
+	return targetresolve.Cluster(ctx, provider, targetID)
 }
 
 func toolsForMode(mode auth.SessionMode) []map[string]any {

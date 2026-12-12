@@ -6,10 +6,9 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"sort"
-	"strings"
 	"time"
 
+	"k8s-platform/internal/ruleset"
 	"k8s-platform/internal/store"
 )
 
@@ -80,55 +79,21 @@ func (s *Service) Seed(ctx context.Context, definitions fs.FS) (int, error) {
 }
 
 func Seed(ctx context.Context, ruleStore RuleStore, definitions fs.FS) (int, error) {
-	if definitions == nil {
-		return 0, fmt.Errorf("rule definitions are required")
-	}
-	entries, err := fs.ReadDir(definitions, ".")
-	if err != nil {
-		return 0, fmt.Errorf("read rule directory: %w", err)
-	}
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if strings.HasSuffix(name, ".yaml") || strings.HasSuffix(name, ".yml") {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-	if len(names) == 0 {
-		return 0, fmt.Errorf("no rule YAML files found")
-	}
-
-	records := make([]store.RuleRecord, 0, len(names))
-	seen := map[string]string{}
-	for _, name := range names {
-		data, err := fs.ReadFile(definitions, name)
-		if err != nil {
-			return 0, fmt.Errorf("read rule %s: %w", name, err)
-		}
-		rule, err := Parse(data)
-		if err != nil {
-			return 0, fmt.Errorf("%s: %w", name, err)
-		}
-		if previous, ok := seen[rule.ID]; ok {
-			return 0, fmt.Errorf("%s: rule id %s already used by %s", name, rule.ID, previous)
-		}
-		seen[rule.ID] = name
-		record, err := rule.Record(name)
-		if err != nil {
-			return 0, fmt.Errorf("%s: build rule record: %w", name, err)
-		}
-		record.YAML = string(data)
-		records = append(records, record)
-	}
-	count, err := ruleStore.UpsertRules(ctx, records)
-	if err != nil {
-		return 0, err
-	}
-	return count, nil
+	return ruleset.Seed(
+		ctx,
+		definitions,
+		"diagnosis",
+		Parse,
+		func(rule Rule, name, source string) (store.RuleRecord, error) {
+			record, err := rule.Record(name)
+			if err != nil {
+				return store.RuleRecord{}, err
+			}
+			record.YAML = source
+			return record, nil
+		},
+		ruleStore.UpsertRules,
+	)
 }
 
 func (s *Service) Diagnose(ctx context.Context, incidentID string) (store.Diagnosis, error) {

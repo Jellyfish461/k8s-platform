@@ -14,57 +14,14 @@ import (
 	"k8s-platform/internal/store"
 )
 
-func TestRegistryThresholdDecisions(t *testing.T) {
-	collector := &fakeCollector{checks: []store.TargetCheck{
-		{Key: "used_memory", Value: 820},
-		{Key: "maxmemory", Value: 1000},
-		{Key: "connected_clients", Value: 600},
-	}, details: map[string]any{}, delay: 100 * time.Millisecond}
-	registry := NewRegistry(collector)
-
-	checks, err := registry.Evaluate(context.Background(), store.Target{ID: "tgt-redis", Type: "redis"}, DefaultConfig())
-	if err != nil {
-		t.Fatalf("evaluate redis checks: %v", err)
-	}
-	if len(checks) != 2 {
-		t.Fatalf("check count = %d, want 2", len(checks))
-	}
-	if checks[0].Status != "warn" || checks[0].Observed == nil || *checks[0].Observed != 82 {
-		t.Fatalf("memory check = %+v, want warning at 82%%", checks[0])
-	}
-	if checks[1].Status != "crit" || checks[1].Observed == nil || *checks[1].Observed != 600 {
-		t.Fatalf("connection check = %+v, want critical at 600", checks[1])
-	}
-	if len(registry.Types()) != 4 {
-		t.Fatalf("registered target types = %v, want four current collectors", registry.Types())
-	}
-}
-
-func TestMySQLChecksExposeConnectionThreshold(t *testing.T) {
-	collector := &fakeCollector{checks: []store.TargetCheck{
-		{Key: "connected_threads", Value: 320},
-	}, details: map[string]any{"top_statements": []map[string]any{}}}
-	registry := NewRegistry(collector)
-
-	checks, err := registry.Evaluate(context.Background(), store.Target{ID: "tgt-mysql", Type: "mysql"}, DefaultConfig())
-	if err != nil {
-		t.Fatalf("evaluate mysql checks: %v", err)
-	}
-	if len(checks) != 2 {
-		t.Fatalf("mysql check count = %d, want 2", len(checks))
-	}
-	if checks[1].Key != "mysql.connected_threads" || checks[1].Status != "crit" || checks[1].Observed == nil || *checks[1].Observed != 320 {
-		t.Fatalf("mysql connection check = %+v, want critical at 320", checks[1])
-	}
-}
-
 func TestSchedulerRunOncePersistsReportAndFinding(t *testing.T) {
 	repo := newFakeInspectionRepository()
-	collector := &fakeCollector{checks: []store.TargetCheck{
-		{Key: "consumer_group_lag", Value: 11000},
-	}, details: map[string]any{}}
+	inspector := &fakeInspector{checks: []store.InspectionCheck{
+		inspectionFinding("kafka.consumer_group_lag", "crit", 11000),
+		inspectionFinding("kafka.under_replicated_partitions", "ok", 0),
+	}}
 	ingestor := &fakeIngestor{}
-	scheduler := newTestScheduler(t, repo, NewRegistry(collector), ingestor, nil)
+	scheduler := newTestScheduler(t, repo, inspector, ingestor, nil)
 	now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
 
 	reports, signals, err := scheduler.RunOnce(context.Background(), now)
@@ -97,11 +54,12 @@ func TestSchedulerRedisLockAllowsOnlyOneReplica(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 
 	repo := newFakeInspectionRepository()
-	collector := &fakeCollector{checks: []store.TargetCheck{{Key: "nginx_t", Status: "ok"}}, details: map[string]any{}, delay: 100 * time.Millisecond}
-	registry := NewRegistry(collector)
+	inspector := &fakeInspector{delay: 100 * time.Millisecond, checks: []store.InspectionCheck{
+		inspectionFinding("nginx.config", "ok", 0),
+	}}
 	ingestor := &fakeIngestor{}
-	first := newTestScheduler(t, repo, registry, ingestor, client)
-	second := newTestScheduler(t, repo, registry, ingestor, client)
+	first := newTestScheduler(t, repo, inspector, ingestor, client)
+	second := newTestScheduler(t, repo, inspector, ingestor, client)
 
 	firstDone := make(chan error, 1)
 	go func() {
@@ -124,7 +82,7 @@ func TestSchedulerRedisLockAllowsOnlyOneReplica(t *testing.T) {
 func newTestScheduler(
 	t *testing.T,
 	repo Repository,
-	registry *Registry,
+	inspector Inspector,
 	ingestor Ingestor,
 	client redis.UniversalClient,
 ) *Scheduler {
@@ -134,29 +92,37 @@ func newTestScheduler(
 		client = redis.NewClient(&redis.Options{Addr: server.Addr()})
 		t.Cleanup(func() { _ = client.Close() })
 	}
-	scheduler, err := NewScheduler(repo, registry, ingestor, DefaultConfig(), client, nil)
+	scheduler, err := NewScheduler(repo, inspector, ingestor, DefaultConfig(), client, nil)
 	if err != nil {
 		t.Fatalf("new scheduler: %v", err)
 	}
 	return scheduler
 }
 
-type fakeCollector struct {
-	checks  []store.TargetCheck
+type fakeInspector struct {
+	checks  []store.InspectionCheck
 	details map[string]any
 	err     error
 	delay   time.Duration
 }
 
-func (c *fakeCollector) Collect(ctx context.Context, _ store.Target) ([]store.TargetCheck, map[string]any, error) {
-	if c.delay > 0 {
+func (inspector *fakeInspector) Inspect(ctx context.Context, _ store.Target, _ func(string) store.InspectionThreshold) ([]store.InspectionCheck, map[string]any, error) {
+	if inspector.delay > 0 {
 		select {
 		case <-ctx.Done():
 			return nil, nil, ctx.Err()
-		case <-time.After(c.delay):
+		case <-time.After(inspector.delay):
 		}
 	}
-	return c.checks, c.details, c.err
+	return inspector.checks, inspector.details, inspector.err
+}
+
+func inspectionFinding(key, status string, observed float64) store.InspectionCheck {
+	threshold := observed
+	return store.InspectionCheck{
+		Key: key, Name: key, Status: status, Summary: status,
+		Detail: key, Metric: key, Observed: &observed, Threshold: &threshold,
+	}
 }
 
 type fakeIngestor struct {

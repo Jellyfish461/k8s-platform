@@ -10,6 +10,7 @@ import (
 
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/kube"
+	"k8s-platform/internal/operations"
 	"k8s-platform/internal/teststore"
 )
 
@@ -142,7 +143,8 @@ func TestMCPDiagnoseModeRejectsWriteTool(t *testing.T) {
 		t.Fatalf("unexpected write result: %+v", result)
 	}
 	operation := latestOperation(t, repo)
-	if operation.Tool != "delete_pod" || operation.Status != "failed" || operation.Initiator != "agent:conv-diagnose" {
+	if operation.Tool != "delete_pod" || operation.Status != "failed" || operation.Initiator != "agent:conv-diagnose" ||
+		operation.GuardrailStatus != operations.GuardrailRejected || operation.GuardrailReason == "" {
 		t.Fatalf("rejected write audit mismatch: %+v", operation)
 	}
 }
