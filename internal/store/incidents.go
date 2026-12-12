@@ -831,7 +831,7 @@ func incidentOrder(filter IncidentFilter) string {
 	case "opened_at_asc":
 		return "i.opened_at ASC, i.id ASC"
 	case "severity_desc":
-		return "CASE i.severity WHEN 'critical' THEN 3 WHEN 'warning' THEN 2 ELSE 1 END DESC, i.opened_at DESC"
+		return "i.opened_at DESC, i.id DESC"
 	case "last_signal_at_desc":
 		return "i.last_signal_at DESC, i.opened_at DESC"
 	default:
