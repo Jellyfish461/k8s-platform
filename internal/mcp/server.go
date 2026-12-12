@@ -10,11 +10,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
 	"k8s-platform/internal/auth"
-	"k8s-platform/internal/incidents"
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/operations"
@@ -296,11 +296,7 @@ type toolCallParams struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
-type toolResult struct {
-	Content           []map[string]any `json:"content"`
-	StructuredContent any              `json:"structuredContent,omitempty"`
-	IsError           bool             `json:"isError"`
-}
+type toolResult = operations.ToolResult
 
 func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request rpcRequest) {
 	var params toolCallParams
@@ -315,6 +311,12 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request 
 
 	current, _ := r.Context().Value(principalContextKey{}).(principal)
 	if operations.IsWriteTool(params.Name) {
+		if definition, found := operations.LookupTool(params.Name); found {
+			if err := definition.Decode(arguments); err != nil {
+				writeRPCResult(w, request.ID, toolError(err.Error()))
+				return
+			}
+		}
 		s.handleWriteToolCall(w, r, request.ID, current, params.Name, arguments)
 		return
 	}
@@ -348,153 +350,66 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request 
 	writeRPCResult(w, request.ID, result)
 }
 
+var toolArgumentTypes = map[string]reflect.Type{}
+
+func registerToolHandler[T any](name string, handler func(*Server, context.Context, T, string) (any, string, error)) {
+	toolArgumentTypes[name] = reflect.TypeFor[T]()
+	operations.AttachToolHandler(name, func(ctx context.Context, runtime any, arguments json.RawMessage, operationID string) (operations.ToolResult, string, error) {
+		server, ok := runtime.(*Server)
+		if !ok {
+			return operations.ToolResult{}, "", fmt.Errorf("MCP runtime type mismatch")
+		}
+		var args T
+		if err := json.Unmarshal(arguments, &args); err != nil {
+			return operations.ToolResult{}, "", fmt.Errorf("参数格式不正确")
+		}
+		value, summary, err := handler(server, ctx, args, operationID)
+		if err != nil {
+			return operations.ToolResult{}, "", err
+		}
+		return toolSuccess(value), summary, nil
+	})
+}
+
+func init() {
+	registerToolHandler("get_operation", (*Server).getOperation)
+	registerToolHandler("list_incidents", (*Server).listIncidentsToolCall)
+	registerToolHandler("get_incident", (*Server).getIncident)
+	registerToolHandler("get_events", (*Server).getEventsToolCall)
+	registerToolHandler("search_knowledge", (*Server).searchKnowledge)
+	registerToolHandler("list_inspection_reports", (*Server).listInspectionReportsToolCall)
+	registerToolHandler("query_metrics", (*Server).queryMetricsToolCall)
+	registerToolHandler("query_logs", (*Server).queryLogsToolCall)
+	registerToolHandler("get_target_status", (*Server).getTargetStatusToolCall)
+	registerToolHandler("get_resource", func(s *Server, ctx context.Context, args resourceToolArguments, operationID string) (any, string, error) {
+		return s.readResource(ctx, "get_resource", args, operationID)
+	})
+	registerToolHandler("describe_resource", func(s *Server, ctx context.Context, args resourceToolArguments, operationID string) (any, string, error) {
+		return s.readResource(ctx, "describe_resource", args, operationID)
+	})
+}
+
 func (s *Server) executeTool(ctx context.Context, current principal, name string, arguments json.RawMessage, operationID string) (toolResult, string) {
-	switch name {
-	case "get_operation":
-		var args struct {
-			OperationID string `json:"operation_id"`
-		}
-		if err := json.Unmarshal(arguments, &args); err != nil || strings.TrimSpace(args.OperationID) == "" {
-			return toolError("operation_id 必填"), "operation_id 必填"
-		}
-		operation, err := s.repo.GetOperation(ctx, strings.TrimSpace(args.OperationID))
-		if errors.Is(err, store.ErrNotFound) {
-			return toolError("操作不存在"), "操作不存在"
-		}
-		if err != nil {
-			return toolError("读取操作失败"), "读取操作失败"
-		}
-		return toolSuccess(operation), fmt.Sprintf("操作 %s 状态为 %s", operation.ID, operation.Status)
-	case "list_incidents":
-		page, err := s.listIncidents(ctx, arguments)
-		if err != nil {
-			return toolError(err.Error()), err.Error()
-		}
-		return toolSuccess(page), fmt.Sprintf("返回 %d 个故障（共 %d 个）", len(page.Items), page.Total)
-	case "get_incident":
-		var args struct {
-			IncidentID string `json:"incident_id"`
-		}
-		if err := json.Unmarshal(arguments, &args); err != nil {
-			return toolError("参数格式不正确"), "参数格式不正确"
-		}
-		args.IncidentID = strings.TrimSpace(args.IncidentID)
-		if args.IncidentID == "" {
-			return toolError("incident_id 必填"), "incident_id 必填"
-		}
-		detail, err := s.repo.GetIncident(ctx, args.IncidentID)
-		if errors.Is(err, store.ErrNotFound) {
-			return toolError("故障不存在"), "故障不存在"
-		}
-		if err != nil {
-			return toolError("读取故障失败"), "读取故障失败"
-		}
-		return toolSuccess(detail), fmt.Sprintf(
-			"故障 %s：%d 条信号，%d 条操作",
-			detail.Incident.ID,
-			len(detail.Signals),
-			len(detail.Operations),
-		)
-	case "get_events":
-		page, err := s.getEvents(ctx, arguments)
-		if err != nil {
-			return toolError(err.Error()), err.Error()
-		}
-		return toolSuccess(page), fmt.Sprintf("返回 %d 条 Kubernetes 事件（共 %d 条）", len(page.Items), page.Total)
-	case "search_knowledge":
-		var args struct {
-			Query          string `json:"q"`
-			Type           string `json:"type"`
-			Tag            string `json:"tag"`
-			MiddlewareType string `json:"middleware_type"`
-			IncidentRef    string `json:"incident_ref"`
-			Page           int    `json:"page"`
-			PageSize       int    `json:"page_size"`
-		}
-		if err := json.Unmarshal(arguments, &args); err != nil {
-			return toolError("参数格式不正确"), "参数格式不正确"
-		}
-		args.Query = strings.TrimSpace(args.Query)
-		if args.Query == "" {
-			return toolError("q 必填"), "q 必填"
-		}
-		if args.Page < 1 {
-			args.Page = 1
-		}
-		if args.PageSize < 1 {
-			args.PageSize = 20
-		}
-		if args.PageSize > 100 {
-			args.PageSize = 100
-		}
-		if s.opts.Knowledge == nil {
-			return toolError("知识检索服务未配置"), "知识检索服务未配置"
-		}
-		page, err := s.opts.Knowledge.Search(ctx, store.KnowledgeFilter{
-			Query:          args.Query,
-			Type:           args.Type,
-			Tag:            args.Tag,
-			MiddlewareType: args.MiddlewareType,
-			IncidentRef:    args.IncidentRef,
-			Status:         "published",
-			Role:           "system",
-			Page:           args.Page,
-			PageSize:       args.PageSize,
-		})
-		if err != nil {
-			return toolError("知识检索失败"), "知识检索失败"
-		}
-		return toolSuccess(page), fmt.Sprintf("返回 %d 个知识条目", len(page.Items))
-	case "list_inspection_reports":
-		page, summary, err := s.listInspectionReports(ctx, arguments)
-		if err != nil {
-			return toolError(err.Error()), summary
-		}
-		return toolSuccess(page), summary
-	case "query_metrics":
-		result, summary, err := s.queryMetrics(ctx, arguments)
-		if err != nil {
-			return observabilityToolError(err), summary
-		}
-		return toolSuccess(result), summary
-	case "query_logs":
-		result, summary, err := s.queryLogs(ctx, arguments)
-		if err != nil {
-			return observabilityToolError(err), summary
-		}
-		return toolSuccess(result), summary
-	case "get_target_status":
-		if s.opts.TargetStatus == nil {
-			return toolError("目标状态服务未配置"), "目标状态服务未配置"
-		}
-		status, summary, err := s.targetStatus(ctx, arguments)
-		if err != nil {
-			return toolError(err.Error()), summary
-		}
-		return toolSuccess(status), summary
-	case "get_resource", "describe_resource":
-		if s.opts.Targets == nil || s.opts.Resources == nil {
-			return toolError("集群资源查询服务未配置"), "集群资源查询服务未配置"
-		}
-		result, summary, err := s.readClusterResource(ctx, name, arguments)
-		if err != nil {
-			return toolError(err.Error()), summary
-		}
-		result.OperationID = operationID
-		return toolSuccess(result), summary
-	default:
+	definition, found := operations.LookupTool(name)
+	if !found {
 		message := "未知工具 " + name
 		return toolError(message), message
 	}
+	if err := definition.Decode(arguments); err != nil {
+		return toolError(err.Error()), err.Error()
+	}
+	result, summary, err := definition.Handler(ctx, s, arguments, operationID)
+	if err != nil {
+		var queryError *obs.QueryError
+		if errors.As(err, &queryError) {
+			return observabilityToolError(err), summary
+		}
+		return toolError(err.Error()), err.Error()
+	}
+	return result, summary
 }
 
-func (s *Server) targetStatus(ctx context.Context, arguments json.RawMessage) (store.TargetStatus, string, error) {
-	var args struct {
-		TargetID string `json:"target_id"`
-	}
-	if err := json.Unmarshal(arguments, &args); err != nil {
-		return store.TargetStatus{}, "参数格式不正确", fmt.Errorf("参数格式不正确")
-	}
+func (s *Server) targetStatus(ctx context.Context, args targetStatusArguments) (store.TargetStatus, string, error) {
 	args.TargetID = strings.TrimSpace(args.TargetID)
 	if args.TargetID == "" {
 		return store.TargetStatus{}, "target_id 必填", fmt.Errorf("target_id 必填")
@@ -510,21 +425,7 @@ func (s *Server) targetStatus(ctx context.Context, arguments json.RawMessage) (s
 	return status, summary, nil
 }
 
-func (s *Server) listIncidents(ctx context.Context, arguments json.RawMessage) (store.IncidentPage, error) {
-	var args struct {
-		Page      int      `json:"page"`
-		PageSize  int      `json:"page_size"`
-		Status    []string `json:"status"`
-		Severity  []string `json:"severity"`
-		Namespace []string `json:"namespace"`
-		From      string   `json:"from"`
-		To        string   `json:"to"`
-		Query     string   `json:"q"`
-		Sort      string   `json:"sort"`
-	}
-	if err := json.Unmarshal(arguments, &args); err != nil {
-		return store.IncidentPage{}, fmt.Errorf("参数格式不正确")
-	}
+func (s *Server) listIncidents(ctx context.Context, args listIncidentsArguments) (store.IncidentPage, error) {
 	from, err := parseTime(args.From)
 	if err != nil {
 		return store.IncidentPage{}, fmt.Errorf("from 必须是 RFC3339 时间")
@@ -546,17 +447,7 @@ func (s *Server) listIncidents(ctx context.Context, arguments json.RawMessage) (
 	})
 }
 
-func (s *Server) getEvents(ctx context.Context, arguments json.RawMessage) (store.EventPage, error) {
-	var args struct {
-		Namespace string `json:"namespace"`
-		Pod       string `json:"pod"`
-		From      string `json:"from"`
-		To        string `json:"to"`
-		Limit     int    `json:"limit"`
-	}
-	if err := json.Unmarshal(arguments, &args); err != nil {
-		return store.EventPage{}, fmt.Errorf("参数格式不正确")
-	}
+func (s *Server) getEvents(ctx context.Context, args getEventsArguments) (store.EventPage, error) {
 	from, err := parseTime(args.From)
 	if err != nil {
 		return store.EventPage{}, fmt.Errorf("from 必须是 RFC3339 时间")
@@ -577,18 +468,7 @@ func (s *Server) getEvents(ctx context.Context, arguments json.RawMessage) (stor
 	})
 }
 
-func (s *Server) listInspectionReports(ctx context.Context, arguments json.RawMessage) (store.InspectionReportPage, string, error) {
-	var args struct {
-		Page     int      `json:"page"`
-		PageSize int      `json:"page_size"`
-		TargetID string   `json:"target_id"`
-		Status   []string `json:"status"`
-		From     string   `json:"from"`
-		To       string   `json:"to"`
-	}
-	if err := json.Unmarshal(arguments, &args); err != nil {
-		return store.InspectionReportPage{}, "参数格式不正确", fmt.Errorf("参数格式不正确")
-	}
+func (s *Server) listInspectionReports(ctx context.Context, args listInspectionReportsArguments) (store.InspectionReportPage, string, error) {
 	from, err := parseTime(args.From)
 	if err != nil {
 		return store.InspectionReportPage{}, "from 必须是 RFC3339 时间", fmt.Errorf("from 必须是 RFC3339 时间")
@@ -611,20 +491,9 @@ func (s *Server) listInspectionReports(ctx context.Context, arguments json.RawMe
 	return page, fmt.Sprintf("返回 %d 份巡检报告（共 %d 份）", len(page.Items), page.Total), nil
 }
 
-func (s *Server) queryMetrics(ctx context.Context, arguments json.RawMessage) (obs.MetricsResult, string, error) {
+func (s *Server) queryMetrics(ctx context.Context, args queryMetricsArguments) (obs.MetricsResult, string, error) {
 	if s.opts.Observability == nil {
 		return obs.MetricsResult{}, "可观测查询服务未配置", obs.Unavailable("可观测查询服务未配置")
-	}
-	var args struct {
-		Query    string `json:"query"`
-		Start    string `json:"start"`
-		End      string `json:"end"`
-		Step     string `json:"step"`
-		TargetID string `json:"target_id"`
-	}
-	if err := json.Unmarshal(arguments, &args); err != nil {
-		err := obs.InvalidQuery("参数格式不正确")
-		return obs.MetricsResult{}, err.Error(), err
 	}
 	start, err := parseTime(args.Start)
 	if err != nil || start == nil {
@@ -654,23 +523,9 @@ func (s *Server) queryMetrics(ctx context.Context, arguments json.RawMessage) (o
 	), nil
 }
 
-func (s *Server) queryLogs(ctx context.Context, arguments json.RawMessage) (obs.LogsResult, string, error) {
+func (s *Server) queryLogs(ctx context.Context, args queryLogsArguments) (obs.LogsResult, string, error) {
 	if s.opts.Observability == nil {
 		return obs.LogsResult{}, "可观测查询服务未配置", obs.Unavailable("可观测查询服务未配置")
-	}
-	var args struct {
-		Query     string `json:"query"`
-		Namespace string `json:"namespace"`
-		Pod       string `json:"pod"`
-		Container string `json:"container"`
-		From      string `json:"from"`
-		To        string `json:"to"`
-		Limit     int    `json:"limit"`
-		TargetID  string `json:"target_id"`
-	}
-	if err := json.Unmarshal(arguments, &args); err != nil {
-		err := obs.InvalidQuery("参数格式不正确")
-		return obs.LogsResult{}, err.Error(), err
 	}
 	from, err := parseTime(args.From)
 	if err != nil || from == nil {
@@ -708,17 +563,7 @@ type auditedResourceResult struct {
 	Data        any    `json:"data"`
 }
 
-func (s *Server) readClusterResource(ctx context.Context, tool string, arguments json.RawMessage) (auditedResourceResult, string, error) {
-	var args struct {
-		TargetID   string `json:"target_id"`
-		IncidentID string `json:"incident_id"`
-		Namespace  string `json:"namespace"`
-		Kind       string `json:"kind"`
-		Name       string `json:"name"`
-	}
-	if err := json.Unmarshal(arguments, &args); err != nil {
-		return auditedResourceResult{}, "参数格式不正确", fmt.Errorf("参数格式不正确")
-	}
+func (s *Server) readClusterResource(ctx context.Context, tool string, args resourceToolArguments) (auditedResourceResult, string, error) {
 	args.TargetID = strings.TrimSpace(args.TargetID)
 	args.Kind = strings.TrimSpace(args.Kind)
 	args.Name = strings.TrimSpace(args.Name)
@@ -774,265 +619,17 @@ func resolveClusterTarget(ctx context.Context, provider TargetProvider, targetID
 }
 
 func toolsForMode(mode auth.SessionMode) []map[string]any {
-	tools := []map[string]any{
-		listIncidentsTool(),
-		getIncidentTool(),
-		getEventsTool(),
-		queryMetricsTool(),
-		queryLogsTool(),
-		getTargetStatusTool(),
-		listInspectionReportsTool(),
-		searchKnowledgeTool(),
-		getResourceTool(),
-		describeResourceTool(),
-		getOperationTool(),
-		scaleWorkloadTool(),
-		restartWorkloadTool(),
-		deletePodTool(),
-		rollbackWorkloadTool(),
-		execInPodTool(),
-	}
-	if mode == auth.SessionModeDiagnose {
-		filtered := tools[:0]
-		for _, tool := range tools {
-			if !isWriteTool(fmt.Sprint(tool["name"])) {
-				filtered = append(filtered, tool)
+	catalog := operations.Catalog()
+	tools := make([]map[string]any, 0, len(catalog))
+	for _, definition := range catalog {
+		if mode == auth.SessionModeDiagnose {
+			if definition.Write {
+				continue
 			}
 		}
-		return filtered
+		tools = append(tools, definition.Descriptor())
 	}
 	return tools
-}
-
-func listInspectionReportsTool() map[string]any {
-	return map[string]any{
-		"name":        "list_inspection_reports",
-		"description": "按目标、状态和时间范围分页查询中间件巡检报告。",
-		"inputSchema": map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"page":      map[string]any{"type": "integer", "minimum": 1, "default": 1},
-				"page_size": map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
-				"target_id": map[string]any{"type": "string"},
-				"status": map[string]any{
-					"type":  "array",
-					"items": map[string]any{"type": "string", "enum": []string{"ok", "warn", "crit"}},
-				},
-				"from": map[string]any{"type": "string", "format": "date-time"},
-				"to":   map[string]any{"type": "string", "format": "date-time"},
-			},
-			"additionalProperties": false,
-		},
-		"annotations": map[string]any{
-			"readOnlyHint":    true,
-			"destructiveHint": false,
-			"idempotentHint":  true,
-			"openWorldHint":   false,
-		},
-	}
-}
-
-func getTargetStatusTool() map[string]any {
-	return map[string]any{
-		"name":        "get_target_status",
-		"description": "读取 Redis、Kafka、MySQL 或 Nginx 目标的只读状态与采集摘要。",
-		"inputSchema": map[string]any{
-			"type":                 "object",
-			"required":             []string{"target_id"},
-			"properties":           map[string]any{"target_id": map[string]any{"type": "string"}},
-			"additionalProperties": false,
-		},
-		"annotations": map[string]any{
-			"readOnlyHint":    true,
-			"destructiveHint": false,
-			"idempotentHint":  true,
-			"openWorldHint":   true,
-		},
-	}
-}
-
-func resourceToolSchema(name string) map[string]any {
-	return map[string]any{
-		"type":     "object",
-		"required": []string{"namespace", "kind", "name"},
-		"properties": map[string]any{
-			"namespace":   map[string]any{"type": "string", "description": "cluster-scoped 资源留空"},
-			"kind":        map[string]any{"type": "string", "examples": []string{"Pod", "Deployment", "Service", "Node"}},
-			"name":        map[string]any{"type": "string"},
-			"target_id":   map[string]any{"type": "string", "description": "cluster 目标；仅一个 cluster 目标时可省略"},
-			"incident_id": map[string]any{"type": "string", "description": "诊断时用于审计关联，可选"},
-		},
-		"additionalProperties": false,
-	}
-}
-
-func getResourceTool() map[string]any {
-	return map[string]any{
-		"name":        "get_resource",
-		"description": "读取 Kubernetes 资源的 API 对象（不含 Secret）。",
-		"inputSchema": resourceToolSchema("get_resource"),
-		"annotations": map[string]any{
-			"readOnlyHint":    true,
-			"destructiveHint": false,
-			"idempotentHint":  true,
-			"openWorldHint":   true,
-		},
-	}
-}
-
-func describeResourceTool() map[string]any {
-	return map[string]any{
-		"name":        "describe_resource",
-		"description": "读取 Kubernetes 资源对象，并附带相关 Pod 与 Warning 事件摘要。",
-		"inputSchema": resourceToolSchema("describe_resource"),
-		"annotations": map[string]any{
-			"readOnlyHint":    true,
-			"destructiveHint": false,
-			"idempotentHint":  true,
-			"openWorldHint":   true,
-		},
-	}
-}
-
-func queryMetricsTool() map[string]any {
-	return map[string]any{
-		"name":        "query_metrics",
-		"description": "执行只读 Prometheus range 查询。start/end 使用 RFC3339，step 使用 duration。",
-		"inputSchema": map[string]any{
-			"type":     "object",
-			"required": []string{"query", "start", "end", "step"},
-			"properties": map[string]any{
-				"query":     map[string]any{"type": "string", "description": "PromQL 查询"},
-				"start":     map[string]any{"type": "string", "format": "date-time"},
-				"end":       map[string]any{"type": "string", "format": "date-time"},
-				"step":      map[string]any{"type": "string", "examples": []string{"30s", "1m"}},
-				"target_id": map[string]any{"type": "string", "description": "cluster 目标；仅一个 cluster 目标时可省略"},
-			},
-			"additionalProperties": false,
-		},
-		"annotations": map[string]any{
-			"readOnlyHint":    true,
-			"destructiveHint": false,
-			"idempotentHint":  true,
-			"openWorldHint":   true,
-		},
-	}
-}
-
-func queryLogsTool() map[string]any {
-	return map[string]any{
-		"name":        "query_logs",
-		"description": "执行只读 Loki range 查询，返回最多 500 条日志并支持 namespace/pod/container 约束。",
-		"inputSchema": map[string]any{
-			"type":     "object",
-			"required": []string{"query", "from", "to"},
-			"properties": map[string]any{
-				"query":     map[string]any{"type": "string", "description": "LogQL 流选择器或管道查询"},
-				"namespace": map[string]any{"type": "string"},
-				"pod":       map[string]any{"type": "string"},
-				"container": map[string]any{"type": "string"},
-				"from":      map[string]any{"type": "string", "format": "date-time"},
-				"to":        map[string]any{"type": "string", "format": "date-time"},
-				"limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "default": 200},
-				"target_id": map[string]any{"type": "string", "description": "cluster 目标；仅一个 cluster 目标时可省略"},
-			},
-			"additionalProperties": false,
-		},
-		"annotations": map[string]any{
-			"readOnlyHint":    true,
-			"destructiveHint": false,
-			"idempotentHint":  true,
-			"openWorldHint":   true,
-		},
-	}
-}
-
-func getEventsTool() map[string]any {
-	return map[string]any{
-		"name":        "get_events",
-		"description": "查询已收敛的 Kubernetes Warning 事件信号，可按 namespace、Pod 和时间范围过滤。",
-		"inputSchema": map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"namespace": map[string]any{"type": "string"},
-				"pod":       map[string]any{"type": "string"},
-				"from":      map[string]any{"type": "string", "format": "date-time"},
-				"to":        map[string]any{"type": "string", "format": "date-time"},
-				"limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "default": 100},
-			},
-			"additionalProperties": false,
-		},
-		"annotations": map[string]any{
-			"readOnlyHint":    true,
-			"destructiveHint": false,
-			"idempotentHint":  true,
-			"openWorldHint":   false,
-		},
-	}
-}
-
-func listIncidentsTool() map[string]any {
-	return map[string]any{
-		"name":        "list_incidents",
-		"description": "按时间、状态、严重级别、namespace 等条件分页查询平台故障。",
-		"inputSchema": map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"page":      map[string]any{"type": "integer", "minimum": 1, "default": 1},
-				"page_size": map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
-				"status": map[string]any{
-					"type": "array",
-					"items": map[string]any{"type": "string", "enum": []string{
-						incidents.StatusOpen, incidents.StatusDiagnosed, incidents.StatusClosed,
-					}},
-				},
-				"severity": map[string]any{
-					"type":  "array",
-					"items": map[string]any{"type": "string", "enum": []string{"critical", "warning", "info"}},
-				},
-				"namespace": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"from":      map[string]any{"type": "string", "format": "date-time"},
-				"to":        map[string]any{"type": "string", "format": "date-time"},
-				"q":         map[string]any{"type": "string"},
-				"sort": map[string]any{
-					"type": "string",
-					"enum": []string{"opened_at_desc", "opened_at_asc", "severity_desc", "last_signal_at_desc"},
-				},
-			},
-			"additionalProperties": false,
-		},
-		"annotations": map[string]any{
-			"readOnlyHint":    true,
-			"destructiveHint": false,
-			"idempotentHint":  true,
-			"openWorldHint":   false,
-		},
-	}
-}
-
-func getIncidentTool() map[string]any {
-	return map[string]any{
-		"name":        "get_incident",
-		"description": "读取一个故障的详情，包含信号、诊断、时间线与相关操作。",
-		"inputSchema": map[string]any{
-			"type":     "object",
-			"required": []string{"incident_id"},
-			"properties": map[string]any{
-				"incident_id": map[string]any{"type": "string"},
-			},
-			"additionalProperties": false,
-		},
-		"annotations": map[string]any{
-			"readOnlyHint":    true,
-			"destructiveHint": false,
-			"idempotentHint":  true,
-			"openWorldHint":   false,
-		},
-	}
-}
-
-func isWriteTool(name string) bool {
-	return operations.IsWriteTool(name)
 }
 
 func toolSuccess(value any) toolResult {
@@ -1102,7 +699,11 @@ func observabilitySummary(err error) string {
 }
 
 func incidentIDFromArguments(tool string, arguments json.RawMessage) *string {
-	if tool != "get_incident" && tool != "get_resource" && tool != "describe_resource" {
+	definition, found := operations.LookupTool(tool)
+	if !found {
+		return nil
+	}
+	if _, ok := definition.LookupParameter("incident_id"); !ok {
 		return nil
 	}
 	var args struct {

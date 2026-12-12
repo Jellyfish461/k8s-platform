@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/obs"
+	"k8s-platform/internal/operations"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/teststore"
 )
@@ -235,6 +237,142 @@ func TestMCPListIncidentsFiltersClosed(t *testing.T) {
 	text := result.Content[0]["text"].(string)
 	if !strings.Contains(text, closed.ID) || strings.Contains(text, repo.incident.ID) {
 		t.Fatalf("unexpected filtered content: %s", text)
+	}
+}
+
+func TestCatalogListedReadToolsAreDispatchable(t *testing.T) {
+	handler, repository, _, _ := newTestMCP(t)
+
+	list := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	listResponse := decodeRPC(t, list)
+	var toolsResult struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(listResponse.Result, &toolsResult); err != nil {
+		t.Fatalf("decode tools/list: %v", err)
+	}
+	listed := make(map[string]bool)
+	for _, tool := range toolsResult.Tools {
+		listed[tool.Name] = true
+	}
+
+	for _, definition := range operations.Catalog() {
+		if !listed[definition.Name] {
+			t.Fatalf("catalog tool %s is missing from tools/list", definition.Name)
+		}
+		if definition.Write {
+			continue
+		}
+		payload, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": map[string]any{"name": definition.Name, "arguments": schemaArguments(definition)},
+		})
+		if err != nil {
+			t.Fatalf("marshal %s: %v", definition.Name, err)
+		}
+		call := performMCP(t, handler, testInternalToken, string(payload))
+		response := decodeRPC(t, call)
+		var result toolResult
+		if err := json.Unmarshal(response.Result, &result); err != nil {
+			t.Fatalf("decode %s result: %v", definition.Name, err)
+		}
+		operation := latestOperation(t, repository)
+		if operation.Tool != definition.Name {
+			t.Fatalf("listed tool %s dispatched %s instead", definition.Name, operation.Tool)
+		}
+	}
+}
+
+func TestCatalogHandlerArgumentsMatchSchema(t *testing.T) {
+	for _, definition := range operations.Catalog() {
+		if definition.Write {
+			if definition.Executor == nil {
+				t.Fatalf("write tool %s has no executor", definition.Name)
+			}
+			continue
+		}
+		if definition.Handler == nil {
+			t.Fatalf("read tool %s has no handler", definition.Name)
+		}
+		argumentType, found := toolArgumentTypes[definition.Name]
+		if !found {
+			t.Fatalf("read tool %s has no typed handler arguments", definition.Name)
+		}
+		if argumentType.Kind() != reflect.Struct {
+			t.Fatalf("%s handler argument is %s, not struct", definition.Name, argumentType)
+		}
+		handlerFields := make(map[string]bool)
+		for index := range argumentType.NumField() {
+			field := argumentType.Field(index)
+			tag := field.Tag.Get("json")
+			if tag == "" || tag == "-" {
+				t.Fatalf("%s handler field %s has no JSON contract", definition.Name, field.Name)
+			}
+			name := strings.Split(tag, ",")[0]
+			if handlerFields[name] {
+				t.Fatalf("%s handler repeats JSON field %s", definition.Name, name)
+			}
+			handlerFields[name] = true
+		}
+		for _, parameter := range definition.Parameters {
+			if !handlerFields[parameter.Name] {
+				t.Fatalf("%s schema field %s is absent from handler", definition.Name, parameter.Name)
+			}
+			delete(handlerFields, parameter.Name)
+		}
+		for name := range handlerFields {
+			t.Fatalf("%s handler field %s is absent from schema", definition.Name, name)
+		}
+	}
+}
+
+func schemaArguments(definition operations.ToolDefinition) map[string]any {
+	arguments := make(map[string]any)
+	for _, parameter := range definition.Parameters {
+		if parameter.Default != nil {
+			arguments[parameter.Name] = parameter.Default
+			continue
+		}
+		arguments[parameter.Name] = schemaValue(parameter)
+	}
+	return arguments
+}
+
+func schemaValue(parameter operations.Parameter) any {
+	switch parameter.Type {
+	case "boolean":
+		return false
+	case "integer", "number":
+		value := 1
+		if parameter.Minimum != nil && *parameter.Minimum > value {
+			value = *parameter.Minimum
+		}
+		if parameter.Maximum != nil && value > *parameter.Maximum {
+			value = *parameter.Maximum
+		}
+		return value
+	case "array":
+		if parameter.Items == nil {
+			return []any{}
+		}
+		return []any{schemaValue(*parameter.Items)}
+	case "object":
+		return map[string]any{}
+	default:
+		for _, value := range parameter.Enum {
+			if value != "" {
+				return value
+			}
+		}
+		if len(parameter.Examples) != 0 {
+			return parameter.Examples[0]
+		}
+		if parameter.Format == "date-time" {
+			return "2026-01-01T00:00:00Z"
+		}
+		return "contract-probe"
 	}
 }
 

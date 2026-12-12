@@ -71,6 +71,7 @@ export interface RunEvent {
 
 interface ConversationSession {
   session: AgentSession;
+  writeTools: Set<string>;
   lastUsed: number;
   tokenExpiresAt?: number | undefined;
 }
@@ -146,7 +147,26 @@ function createModelRuntime(): Promise<ModelRuntime> {
   return sharedRuntime;
 }
 
-async function createSession(request: RunRequest): Promise<AgentSession> {
+async function fetchWriteToolNames(mcpToken: string): Promise<Set<string>> {
+  const response = await fetch(process.env.MCP_PLATFORM_URL ?? "http://127.0.0.1:8081/mcp", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${mcpToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  });
+  if (!response.ok) {
+    throw new Error(`MCP tools/list failed with status ${response.status}`);
+  }
+  const payload = await response.json() as { result?: { tools?: Array<{ name?: unknown; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }> } };
+  const writeTools = new Set<string>();
+  for (const tool of payload.result?.tools ?? []) {
+    if (typeof tool.name === "string" && (tool.annotations?.readOnlyHint === false || tool.annotations?.destructiveHint === true)) {
+      writeTools.add(tool.name);
+    }
+  }
+  return writeTools;
+}
+
+async function createSession(request: RunRequest): Promise<ConversationSession> {
   const modelRuntime = await createModelRuntime();
   const providerId = process.env.AGENT_LLM_PROVIDER ?? "platform-llm";
   const modelId = process.env.AGENT_LLM_MODEL ?? "platform-chat";
@@ -154,6 +174,7 @@ async function createSession(request: RunRequest): Promise<AgentSession> {
   if (!model) {
     throw new Error("LLM provider or model is not configured");
   }
+  const writeTools = await fetchWriteToolNames(request.mcp_token);
 
   const workspace = mkdtempSync(join(tmpdir(), "k8s-agent-work-"));
   const agentDir = mkdtempSync(join(tmpdir(), "k8s-agent-home-"));
@@ -170,18 +191,11 @@ async function createSession(request: RunRequest): Promise<AgentSession> {
     settingsManager: SettingsManager.inMemory({ compaction: { enabled: false } }, { projectTrusted: false }),
     extensionFactories: [
       async (pi) => {
-        const writeTools = [
-          "scale_workload",
-          "restart_workload",
-          "delete_pod",
-          "rollback_workload",
-          "exec_in_pod",
-        ];
         pi.registerMcpServer("platform", {
           url: process.env.MCP_PLATFORM_URL ?? "http://127.0.0.1:8081/mcp",
           headers: { Authorization: `Bearer ${request.mcp_token}` },
           exposure: "direct",
-          ...(request.mode === "diagnose" ? { toolExposure: Object.fromEntries(writeTools.map((tool) => [tool, "hidden" as const])) } : {}),
+          ...(request.mode === "diagnose" ? { toolExposure: Object.fromEntries([...writeTools].map((tool) => [tool, "hidden" as const])) } : {}),
         });
         await createMcpExtension({
           startupWaitMs: Number.parseInt(process.env.AGENT_MCP_STARTUP_WAIT ?? "10000", 10),
@@ -213,7 +227,7 @@ async function createSession(request: RunRequest): Promise<AgentSession> {
     session.dispose();
     throw new Error(`non-MCP tool is active: ${nonMcpTool}`);
   }
-  return session;
+  return { session, writeTools, lastUsed: Date.now() };
 }
 
 function systemPrompt(request: RunRequest): string {
@@ -352,9 +366,8 @@ function toolExecutionStatus(result: unknown, isError: boolean): ToolExecution["
   return isError ? "failed" : "executed";
 }
 
-function isWriteTool(tool: string): boolean {
-  return ["scale_workload", "restart_workload", "delete_pod", "rollback_workload", "exec_in_pod"]
-    .includes(tool);
+function isWriteTool(tool: string, writeTools: Set<string>): boolean {
+  return writeTools.has(tool);
 }
 
 function resultText(content: unknown): string | undefined {
@@ -448,6 +461,7 @@ export async function startRun(request: RunRequest): Promise<void> {
     let terminal = false;
     let retryRequested = false;
     const toolExecutions = new Map<string, ToolExecution>();
+    const writeTools = conversationSession.writeTools;
     const unsubscribe = session.subscribe((event: unknown) => {
       const typed = event as Record<string, any>;
       if (typed.type === "message_update" && typed.assistantMessageEvent?.type === "text_delta") {
@@ -471,8 +485,8 @@ export async function startRun(request: RunRequest): Promise<void> {
             tool: toolName(String(typed.toolName)),
             params: typed.args ?? {},
             status: "running",
-            risk: isWriteTool(toolName(String(typed.toolName))) ? "high_risk" : "read",
-            requires_approval: isWriteTool(toolName(String(typed.toolName))),
+            risk: isWriteTool(toolName(String(typed.toolName)), writeTools) ? "high_risk" : "read",
+            requires_approval: isWriteTool(toolName(String(typed.toolName)), writeTools),
           },
         });
         if (toolCalls >= MAX_TOOL_CALLS) {
@@ -500,7 +514,7 @@ export async function startRun(request: RunRequest): Promise<void> {
             summary: resultSummary(typed.result),
             error: typed.isError ? resultSummary(typed.result) : undefined,
             operation_id: execution?.operationId,
-            requires_approval: isWriteTool(toolName(String(typed.toolName))),
+            requires_approval: isWriteTool(toolName(String(typed.toolName)), writeTools),
           },
         });
         return;
@@ -612,13 +626,10 @@ async function conversationSessionFor(request: RunRequest): Promise<Conversation
     }
   }
   const created = await createSession(request);
-  const session: ConversationSession = {
-    session: created,
-    lastUsed: Date.now(),
-    tokenExpiresAt: tokenExpiresAt(request),
-  };
-  sessions.set(request.conversation_id, session);
-  return session;
+  created.lastUsed = Date.now();
+  created.tokenExpiresAt = tokenExpiresAt(request);
+  sessions.set(request.conversation_id, created);
+  return created;
 }
 
 function tokenExpiresAt(request: RunRequest): number | undefined {

@@ -16,6 +16,8 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/remotecommand"
+
+	"k8s-platform/internal/operations"
 )
 
 type ExecutionRequest struct {
@@ -58,35 +60,18 @@ type executionParams struct {
 }
 
 func (e *KubernetesOperationExecutor) Execute(ctx context.Context, request ExecutionRequest) (ExecutionResult, error) {
-	client := e.client
-	if client == nil {
-		loadedClient, err := e.clients.Client(request.Kubeconfig)
-		if err != nil {
-			return ExecutionResult{}, fmt.Errorf("加载业务集群客户端: %w", err)
-		}
-		client = loadedClient
-	}
-	var params executionParams
-	if err := json.Unmarshal(request.Params, &params); err != nil {
-		return ExecutionResult{}, fmt.Errorf("解析操作参数: %w", err)
-	}
-	params.Kind = strings.TrimSpace(params.Kind)
-	params.Container = strings.TrimSpace(params.Container)
-
-	switch request.Tool {
-	case "scale_workload":
-		return e.scale(ctx, client, params)
-	case "restart_workload":
-		return e.restart(ctx, client, params)
-	case "delete_pod":
-		return e.deletePod(ctx, client, params)
-	case "rollback_workload":
-		return e.rollback(ctx, client, params)
-	case "exec_in_pod":
-		return e.exec(ctx, client, request.Kubeconfig, params)
-	default:
+	definition, found := operations.LookupTool(request.Tool)
+	if !found || !definition.Write {
 		return ExecutionResult{}, fmt.Errorf("工具 %s 不是可执行写入工具", request.Tool)
 	}
+	if definition.Executor == nil {
+		return ExecutionResult{}, fmt.Errorf("工具 %s 没有执行器", request.Tool)
+	}
+	outcome, execErr := definition.Executor(ctx, e, request.Kubeconfig, request.Params)
+	if execErr != nil {
+		return ExecutionResult{}, execErr
+	}
+	return ExecutionResult{Summary: outcome.Summary, Detail: outcome.Detail}, nil
 }
 
 func (e *KubernetesOperationExecutor) scale(

@@ -1,0 +1,208 @@
+package mcp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"k8s-platform/internal/store"
+	"strings"
+)
+
+func (s *Server) getOperation(ctx context.Context, args getOperationArguments, _ string) (any, string, error) {
+	operation, err := s.repo.GetOperation(ctx, strings.TrimSpace(args.OperationID))
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, "", fmt.Errorf("操作不存在")
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("读取操作失败")
+	}
+	return operation, fmt.Sprintf("操作 %s 状态为 %s", operation.ID, operation.Status), nil
+}
+
+type getOperationArguments struct {
+	OperationID string `json:"operation_id"`
+}
+
+type listIncidentsArguments struct {
+	Page      int      `json:"page"`
+	PageSize  int      `json:"page_size"`
+	Status    []string `json:"status"`
+	Severity  []string `json:"severity"`
+	Namespace []string `json:"namespace"`
+	From      string   `json:"from"`
+	To        string   `json:"to"`
+	Query     string   `json:"q"`
+	Sort      string   `json:"sort"`
+}
+
+func (s *Server) listIncidentsToolCall(ctx context.Context, args listIncidentsArguments, _ string) (any, string, error) {
+	page, err := s.listIncidents(ctx, args)
+	if err != nil {
+		return nil, "", err
+	}
+	return page, fmt.Sprintf("返回 %d 个故障（共 %d 个）", len(page.Items), page.Total), nil
+}
+
+func (s *Server) getIncident(ctx context.Context, args getIncidentArguments, _ string) (any, string, error) {
+	detail, err := s.repo.GetIncident(ctx, strings.TrimSpace(args.IncidentID))
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, "", fmt.Errorf("故障不存在")
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("读取故障失败")
+	}
+	return detail, fmt.Sprintf(
+		"故障 %s：%d 条信号，%d 条操作",
+		detail.Incident.ID,
+		len(detail.Signals),
+		len(detail.Operations),
+	), nil
+}
+
+type getIncidentArguments struct {
+	IncidentID string `json:"incident_id"`
+}
+
+type getEventsArguments struct {
+	Namespace string `json:"namespace"`
+	Pod       string `json:"pod"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+	Limit     int    `json:"limit"`
+}
+
+func (s *Server) getEventsToolCall(ctx context.Context, args getEventsArguments, _ string) (any, string, error) {
+	page, err := s.getEvents(ctx, args)
+	if err != nil {
+		return nil, "", err
+	}
+	return page, fmt.Sprintf("返回 %d 条 Kubernetes 事件（共 %d 条）", len(page.Items), page.Total), nil
+}
+
+type searchKnowledgeArguments struct {
+	Query          string `json:"q"`
+	Type           string `json:"type"`
+	Tag            string `json:"tag"`
+	MiddlewareType string `json:"middleware_type"`
+	IncidentRef    string `json:"incident_ref"`
+	Page           int    `json:"page"`
+	PageSize       int    `json:"page_size"`
+}
+
+type listInspectionReportsArguments struct {
+	Page     int      `json:"page"`
+	PageSize int      `json:"page_size"`
+	TargetID string   `json:"target_id"`
+	Status   []string `json:"status"`
+	From     string   `json:"from"`
+	To       string   `json:"to"`
+}
+
+type queryMetricsArguments struct {
+	Query    string `json:"query"`
+	Start    string `json:"start"`
+	End      string `json:"end"`
+	Step     string `json:"step"`
+	TargetID string `json:"target_id"`
+}
+
+type queryLogsArguments struct {
+	Query     string `json:"query"`
+	Namespace string `json:"namespace"`
+	Pod       string `json:"pod"`
+	Container string `json:"container"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+	Limit     int    `json:"limit"`
+	TargetID  string `json:"target_id"`
+}
+
+type targetStatusArguments struct {
+	TargetID string `json:"target_id"`
+}
+
+type resourceToolArguments struct {
+	TargetID   string `json:"target_id"`
+	IncidentID string `json:"incident_id"`
+	Namespace  string `json:"namespace"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+}
+
+func (s *Server) searchKnowledge(ctx context.Context, args searchKnowledgeArguments, _ string) (any, string, error) {
+	args.Query = strings.TrimSpace(args.Query)
+	if args.Page < 1 {
+		args.Page = 1
+	}
+	if args.PageSize < 1 {
+		args.PageSize = 20
+	}
+	if args.PageSize > 100 {
+		args.PageSize = 100
+	}
+	if s.opts.Knowledge == nil {
+		return nil, "", fmt.Errorf("知识检索服务未配置")
+	}
+	page, err := s.opts.Knowledge.Search(ctx, store.KnowledgeFilter{
+		Query:          args.Query,
+		Type:           args.Type,
+		Tag:            args.Tag,
+		MiddlewareType: args.MiddlewareType,
+		IncidentRef:    args.IncidentRef,
+		Status:         "published",
+		Role:           "system",
+		Page:           args.Page,
+		PageSize:       args.PageSize,
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("知识检索失败")
+	}
+	return page, fmt.Sprintf("返回 %d 个知识条目", len(page.Items)), nil
+}
+
+func (s *Server) listInspectionReportsToolCall(ctx context.Context, args listInspectionReportsArguments, _ string) (any, string, error) {
+	page, summary, err := s.listInspectionReports(ctx, args)
+	if err != nil {
+		return nil, "", err
+	}
+	return page, summary, nil
+}
+
+func (s *Server) queryMetricsToolCall(ctx context.Context, args queryMetricsArguments, _ string) (any, string, error) {
+	result, summary, err := s.queryMetrics(ctx, args)
+	if err != nil {
+		return nil, "", err
+	}
+	return result, summary, nil
+}
+
+func (s *Server) queryLogsToolCall(ctx context.Context, args queryLogsArguments, _ string) (any, string, error) {
+	result, summary, err := s.queryLogs(ctx, args)
+	if err != nil {
+		return nil, "", err
+	}
+	return result, summary, nil
+}
+
+func (s *Server) getTargetStatusToolCall(ctx context.Context, args targetStatusArguments, _ string) (any, string, error) {
+	if s.opts.TargetStatus == nil {
+		return nil, "", fmt.Errorf("目标状态服务未配置")
+	}
+	status, summary, err := s.targetStatus(ctx, args)
+	if err != nil {
+		return nil, "", err
+	}
+	return status, summary, nil
+}
+
+func (s *Server) readResource(ctx context.Context, name string, args resourceToolArguments, operationID string) (any, string, error) {
+	if s.opts.Targets == nil || s.opts.Resources == nil {
+		return nil, "", fmt.Errorf("集群资源查询服务未配置")
+	}
+	result, summary, err := s.readClusterResource(ctx, name, args)
+	if err != nil {
+		return nil, "", err
+	}
+	result.OperationID = operationID
+	return result, summary, nil
+}
