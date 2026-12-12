@@ -102,6 +102,7 @@ function createModelRuntime(): Promise<ModelRuntime> {
             input: ["text"],
             reasoning: false,
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            samplingParams: { max_tokens: 8192 },
             contextWindow: 128000,
             maxTokens: 8192,
           },

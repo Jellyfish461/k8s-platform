@@ -5,6 +5,7 @@ import { EventEmitter } from "node:events";
 let llmRequests = 0;
 let mcpCalls = 0;
 let systemPrompt = "";
+let llmMaxTokens;
 let diagnosePhase = 0;
 
 function readBody(request) {
@@ -106,6 +107,7 @@ async function startFakeLlm() {
     llmRequests += 1;
     const body = await readBody(request);
     systemPrompt = body.messages?.find((message) => message.role === "system")?.content ?? "";
+    llmMaxTokens = body.max_tokens;
     const prompt = JSON.stringify(body);
     response.writeHead(200, {
       "content-type": "text/event-stream",
@@ -233,6 +235,7 @@ try {
     assert.ok(systemPrompt.includes(section), `system prompt missing ${section}`);
   }
   assert.match(systemPrompt, /inc-1/);
+  assert.equal(llmMaxTokens, 8192);
 
   assert.equal(runtime.sessionCount(), 1);
   assert.equal(runtime.evictIdleSessions(Date.now() + 5000), 1);
