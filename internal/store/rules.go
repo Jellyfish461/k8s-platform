@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"k8s-platform/internal/incidents"
 )
 
 func (p *Postgres) ListRules(ctx context.Context) ([]RuleRecord, error) {
@@ -185,15 +187,31 @@ func (p *Postgres) UpsertDiagnosis(ctx context.Context, diagnosis Diagnosis) (Di
 	}
 	diagnosis.CreatedAt = createdAt.UTC()
 
-	if _, err := tx.ExecContext(ctx, `
+	var status string
+	err = tx.QueryRowContext(ctx, `
+		SELECT status
+		FROM incidents
+		WHERE id = $1
+		FOR UPDATE
+	`, diagnosis.IncidentID).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Diagnosis{}, ErrNotFound
+	}
+	if err != nil {
+		return Diagnosis{}, fmt.Errorf("lock incident for diagnosis: %w", err)
+	}
+	if !incidents.CanStoreDiagnosis(status) {
+		return Diagnosis{}, incidents.ErrInvalidTransition
+	}
+	if _, err = tx.ExecContext(ctx, `
 		UPDATE incidents
-		SET status = 'diagnosed',
+		SET status = $3,
 		    diagnosed_at = COALESCE(diagnosed_at, now()),
 		    updated_at = now()
 		WHERE id = $1
-			AND status = 'open'
+			AND status = $2
 			AND closed_at IS NULL
-	`, diagnosis.IncidentID); err != nil {
+	`, diagnosis.IncidentID, incidents.StatusOpen, incidents.StatusDiagnosed); err != nil {
 		return Diagnosis{}, fmt.Errorf("mark incident diagnosed: %w", err)
 	}
 

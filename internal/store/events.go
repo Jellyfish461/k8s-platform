@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"k8s-platform/internal/incidents"
 )
 
 func (p *Postgres) FindActiveSignal(ctx context.Context, fingerprint string) (Signal, error) {
@@ -15,8 +17,7 @@ func (p *Postgres) FindActiveSignal(ctx context.Context, fingerprint string) (Si
 		WHERE s.fingerprint = $1
 			AND s.kind = 'event'
 			AND s.status = 'active'
-			AND i.sealed_at IS NULL
-			AND i.closed_at IS NULL
+			AND `+incidentOpenPredicate("i")+`
 		ORDER BY s.last_seen DESC, s.id DESC
 		LIMIT 1
 	`, fingerprint)
@@ -113,7 +114,7 @@ func (p *Postgres) RecordEventOccurrence(
 	if err != nil {
 		return Signal{}, Incident{}, fmt.Errorf("lock event incident: %w", err)
 	}
-	if status == "closed" || sealedAt.Valid || closedAt.Valid {
+	if !incidents.CanReceiveSignal(status) {
 		return Signal{}, Incident{}, ErrConflict
 	}
 

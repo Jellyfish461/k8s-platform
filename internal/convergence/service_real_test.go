@@ -32,7 +32,7 @@ func TestConvergenceWindowsAndRecurrenceAgainstRealPostgres(t *testing.T) {
 		}
 	}
 
-	first, err := service.IngestAlert(context.Background(), alert("convergence-clock-real"))
+	first, err := service.SubmitSignal(context.Background(), NewAlertSignal(alert("convergence-clock-real")))
 	if err != nil {
 		t.Fatalf("ingest first signal: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestConvergenceWindowsAndRecurrenceAgainstRealPostgres(t *testing.T) {
 	incidentID := first.Incident.ID
 
 	current = current.Add(time.Minute)
-	deduplicated, err := service.IngestAlert(context.Background(), alert("convergence-clock-real"))
+	deduplicated, err := service.SubmitSignal(context.Background(), NewAlertSignal(alert("convergence-clock-real")))
 	if err != nil {
 		t.Fatalf("ingest deduplicated signal: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestConvergenceWindowsAndRecurrenceAgainstRealPostgres(t *testing.T) {
 	}
 
 	current = current.Add(150 * time.Second)
-	grouped, err := service.IngestAlert(context.Background(), alert("convergence-related-real"))
+	grouped, err := service.SubmitSignal(context.Background(), NewAlertSignal(alert("convergence-related-real")))
 	if err != nil {
 		t.Fatalf("ingest grouped signal: %v", err)
 	}
@@ -60,7 +60,7 @@ func TestConvergenceWindowsAndRecurrenceAgainstRealPostgres(t *testing.T) {
 	}
 
 	current = current.Add(11 * time.Minute)
-	recurrent, err := service.IngestAlert(context.Background(), alert("convergence-clock-real"))
+	recurrent, err := service.SubmitSignal(context.Background(), NewAlertSignal(alert("convergence-clock-real")))
 	if err != nil {
 		t.Fatalf("ingest recurrent signal: %v", err)
 	}

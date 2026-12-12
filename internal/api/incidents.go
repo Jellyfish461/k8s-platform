@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"k8s-platform/internal/convergence"
+	"k8s-platform/internal/incidents"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/store"
 )
@@ -85,9 +86,9 @@ func (s *server) convergenceConfig() convergence.Config {
 
 func (s *server) ingestAlert(ctx context.Context, alert store.AlertInput) (store.AlertIngest, error) {
 	if s.converger != nil {
-		return s.converger.IngestAlert(ctx, alert)
+		return s.converger.SubmitSignal(ctx, convergence.NewAlertSignal(alert))
 	}
-	return s.repo.IngestAlert(ctx, alert)
+	return store.AlertIngest{}, errors.New("convergence service is required")
 }
 
 func alertInput(alert alertmanagerAlert, cfg convergence.Config) store.AlertInput {
@@ -167,7 +168,7 @@ func (s *server) listIncidents(c *gin.Context) {
 	}
 
 	statuses := queryList(c, "status")
-	if !validValues(statuses, "open", "diagnosed", "closed") {
+	if !validValues(statuses, incidents.StatusOpen, incidents.StatusDiagnosed, incidents.StatusClosed) {
 		writeError(c, http.StatusBadRequest, "invalid_request", "status 取值不合法")
 		return
 	}
@@ -203,6 +204,7 @@ func (s *server) listIncidents(c *gin.Context) {
 		RootCauseTags: queryList(c, "root_cause_tag"),
 		Query:         strings.TrimSpace(c.Query("q")),
 		Sort:          strings.TrimSpace(c.Query("sort")),
+		SeverityOrder: s.convergenceConfig().SeverityOrder,
 	})
 	if err != nil {
 		slog.Error("list incidents", "error", err)

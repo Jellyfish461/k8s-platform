@@ -35,12 +35,44 @@ var transitions = map[string]map[string]bool{
 	StatusExecuting:       {StatusSucceeded: true, StatusFailed: true},
 }
 
-func CanTransition(from, to string) bool {
-	return transitions[from][to]
+type EntryKind string
+
+const (
+	EntryReadOnlyTool EntryKind = "read_only_tool"
+	EntryApproval     EntryKind = "approval"
+	EntryAutoApproval EntryKind = "auto_approval"
+	EntryDiagnoseMode EntryKind = "diagnose_mode"
+)
+
+func InitialStatus(entry EntryKind, auto bool) (string, error) {
+	switch entry {
+	case EntryReadOnlyTool:
+		return StatusExecuting, nil
+	case EntryApproval:
+		return StatusPendingApproval, nil
+	case EntryAutoApproval:
+		if !auto {
+			return "", fmt.Errorf("auto entry requires a matching whitelist rule")
+		}
+		return StatusApproved, nil
+	case EntryDiagnoseMode:
+		return StatusFailed, nil
+	default:
+		return "", fmt.Errorf("unknown operation entry %q", entry)
+	}
 }
 
-func IsTerminal(status string) bool {
-	return status == StatusRejected || status == StatusSucceeded || status == StatusFailed
+func IsInitialStatus(status string) bool {
+	switch status {
+	case StatusPendingApproval, StatusApproved, StatusExecuting, StatusFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+func CanTransition(from, to string) bool {
+	return transitions[from][to]
 }
 
 func IsHighRisk(tool string) bool {

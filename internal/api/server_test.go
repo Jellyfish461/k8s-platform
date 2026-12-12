@@ -487,7 +487,7 @@ func TestKubernetesWarningEventGroupsWithAlertAndSyncsCount(t *testing.T) {
 		Labels:      map[string]string{"event_reason": "BackOff"},
 		Annotations: map[string]string{},
 	}
-	result, err := harness.converger.IngestEvent(context.Background(), event)
+	result, err := harness.converger.SubmitSignal(context.Background(), convergence.NewEventSignal(event))
 	if err != nil {
 		t.Fatalf("ingest event: %v", err)
 	}
@@ -501,7 +501,7 @@ func TestKubernetesWarningEventGroupsWithAlertAndSyncsCount(t *testing.T) {
 	harness.clock.Advance(10 * time.Second)
 	event.Count = 4
 	event.LastSeen = harness.clock.Now()
-	result, err = harness.converger.IngestEvent(context.Background(), event)
+	result, err = harness.converger.SubmitSignal(context.Background(), convergence.NewEventSignal(event))
 	if err != nil {
 		t.Fatalf("update event: %v", err)
 	}

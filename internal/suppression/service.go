@@ -135,7 +135,7 @@ func (s *Service) Apply(ctx context.Context, incidentID string) error {
 	if err != nil {
 		return err
 	}
-	if detail.Incident.ClosedAt != nil || detail.Incident.SealedAt != nil {
+	if !detail.Incident.CanReceiveSignal() {
 		return nil
 	}
 	records, err := s.rules.ListSuppressionRules(ctx)

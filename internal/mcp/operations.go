@@ -67,7 +67,12 @@ func (s *Server) handleWriteToolCall(
 
 	if current.Mode == auth.SessionModeDiagnose {
 		message := "diagnose 模式禁止调用写入工具"
-		input.Status = operations.StatusFailed
+		initialStatus, statusErr := operations.InitialStatus(operations.EntryDiagnoseMode, false)
+		if statusErr != nil {
+			writeRPCError(w, id, -32603, statusErr.Error())
+			return
+		}
+		input.Status = initialStatus
 		input.Result = &store.OperationResult{Summary: "操作被拒绝", Error: message}
 		operation, createErr := s.repo.CreateOperation(r.Context(), input)
 		if createErr != nil {
@@ -79,10 +84,16 @@ func (s *Server) handleWriteToolCall(
 		return
 	}
 
-	input.Status = operations.StatusPendingApproval
+	entry := operations.EntryApproval
 	if auto {
-		input.Status = operations.StatusApproved
+		entry = operations.EntryAutoApproval
 	}
+	initialStatus, statusErr := operations.InitialStatus(entry, auto)
+	if statusErr != nil {
+		writeRPCError(w, id, -32603, statusErr.Error())
+		return
+	}
+	input.Status = initialStatus
 	operation, createErr := s.repo.CreateOperation(r.Context(), input)
 	if createErr != nil {
 		s.log.Error("record pending write operation", "tool", tool, "error", createErr)

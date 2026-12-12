@@ -149,10 +149,6 @@ func (c Config) GroupActive(lastSignalAt, now time.Time) bool {
 	return !lastSignalAt.IsZero() && now.Before(lastSignalAt.Add(c.GroupWindow))
 }
 
-func (c Config) IdleExpired(lastSignalAt, now time.Time) bool {
-	return !lastSignalAt.IsZero() && !now.Before(lastSignalAt.Add(c.SealWindow))
-}
-
 func (c Config) severityRanks() map[string]int {
 	rank := make(map[string]int, len(c.SeverityOrder))
 	for index, severity := range c.SeverityOrder {

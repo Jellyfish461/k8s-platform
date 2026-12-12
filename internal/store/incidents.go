@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"k8s-platform/internal/incidents"
 )
 
 const incidentSelect = `
@@ -68,6 +70,12 @@ func newID(prefix string) string {
 }
 
 func (p *Postgres) IngestAlert(ctx context.Context, alert AlertInput) (AlertIngest, error) {
+	if strings.TrimSpace(alert.Kind) == "" {
+		alert.Kind = SignalAlert
+	}
+	if err := validateSignalKind(alert.Kind, SignalAlert); err != nil {
+		return AlertIngest{}, err
+	}
 	if alert.Fingerprint == "" {
 		return AlertIngest{}, errors.New("alert fingerprint is required")
 	}
@@ -415,8 +423,7 @@ func (p *Postgres) RecordSignalHit(
 			last_signal_at = GREATEST(last_signal_at, $3),
 			updated_at = now()
 		WHERE id = $1
-			AND sealed_at IS NULL
-			AND closed_at IS NULL
+			AND `+incidentOpenPredicate("")+`
 	`, signal.IncidentID, incidentSeverity, lastSeen); err != nil {
 		return Signal{}, Incident{}, fmt.Errorf("update incident after signal hit: %w", err)
 	}
@@ -436,9 +443,7 @@ func (p *Postgres) RecordSignalHit(
 
 func (p *Postgres) FindGroupIncident(ctx context.Context, alert AlertInput, groupKey string, since time.Time) (Incident, error) {
 	incident, err := scanIncident(p.db.QueryRowContext(ctx, incidentSelect+`
-		WHERE i.status IN ('open', 'diagnosed')
-			AND i.sealed_at IS NULL
-			AND i.closed_at IS NULL
+		WHERE `+incidentOpenPredicate("i")+`
 			AND i.last_signal_at >= $1
 			AND `+incidentGroupMatchSQL(2)+`
 		ORDER BY i.last_signal_at DESC, i.opened_at DESC, i.id DESC
@@ -556,6 +561,13 @@ func (p *Postgres) CloseIncident(ctx context.Context, id, resolution string) (In
 	if resolution == "" {
 		return Incident{}, errors.New("incident resolution is required")
 	}
+	detail, err := p.GetIncident(ctx, id)
+	if err != nil {
+		return Incident{}, err
+	}
+	if !incidents.CanTransition(detail.Incident.Status, incidents.StatusClosed) {
+		return Incident{}, ErrConflict
+	}
 	if _, err := p.db.ExecContext(ctx, `
 		UPDATE incidents
 		SET status = 'closed',
@@ -588,6 +600,12 @@ func (p *Postgres) CreateIncidentWithSignal(
 	linksToPrevious []string,
 	observedAt time.Time,
 ) (Incident, Signal, error) {
+	if strings.TrimSpace(alert.Kind) == "" {
+		alert.Kind = SignalAlert
+	}
+	if err := validateSubmittedSignalKind(alert.Kind); err != nil {
+		return Incident{}, Signal{}, err
+	}
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Incident{}, Signal{}, fmt.Errorf("begin incident transaction: %w", err)
@@ -640,7 +658,7 @@ func (p *Postgres) AttachSignalToIncident(
 	if err != nil {
 		return Incident{}, Signal{}, fmt.Errorf("lock incident for attach: %w", err)
 	}
-	if status == "closed" || sealedAt.Valid || closedAt.Valid {
+	if !incidents.CanReceiveSignal(status) {
 		return Incident{}, Signal{}, ErrConflict
 	}
 
@@ -711,9 +729,19 @@ func (p *Postgres) ListIncidents(ctx context.Context, filter IncidentFilter) (In
 		return IncidentPage{}, fmt.Errorf("count incident facets: %w", err)
 	}
 
-	queryArgs := append(append([]any{}, args...), filter.PageSize, (filter.Page-1)*filter.PageSize)
-	query := incidentSelect + where + " ORDER BY " + incidentOrder(filter.Sort) +
-		fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
+	orderExpression := incidentOrder(filter)
+	queryArgs := append(args, filter.PageSize, (filter.Page-1)*filter.PageSize)
+	if filter.Sort == "severity_desc" && len(filter.SeverityOrder) > 0 {
+		orderArgIndex := len(args) + 1
+		orderExpression = fmt.Sprintf(
+			"array_position($%d, i.severity) NULLS LAST, i.opened_at DESC",
+			orderArgIndex,
+		)
+		queryArgs = append([]any{filter.SeverityOrder}, args...)
+		queryArgs = append(queryArgs, filter.PageSize, (filter.Page-1)*filter.PageSize)
+	}
+	query := incidentSelect + where + " ORDER BY " + orderExpression +
+		fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(queryArgs)-1, len(queryArgs))
 	rows, err := p.db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return IncidentPage{}, fmt.Errorf("list incidents: %w", err)
@@ -798,8 +826,8 @@ func buildIncidentWhere(filter IncidentFilter) (string, []any) {
 	return " WHERE " + strings.Join(clauses, " AND "), args
 }
 
-func incidentOrder(sortKey string) string {
-	switch sortKey {
+func incidentOrder(filter IncidentFilter) string {
+	switch filter.Sort {
 	case "opened_at_asc":
 		return "i.opened_at ASC, i.id ASC"
 	case "severity_desc":

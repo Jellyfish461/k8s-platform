@@ -16,11 +16,12 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 
+	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/store"
 )
 
 type EventSink interface {
-	IngestEvent(ctx context.Context, event store.AlertInput) (store.AlertIngest, error)
+	SubmitEvent(ctx context.Context, signal convergence.EventSignal) (store.AlertIngest, error)
 }
 
 type EventWatcher struct {
@@ -125,7 +126,7 @@ func (w *EventWatcher) handle(ctx context.Context, target store.Target, obj any,
 		return
 	}
 	input := eventInput(ctx, target, event, w.resolver, w.logger)
-	if _, err := w.sink.IngestEvent(ctx, input); err != nil {
+	if _, err := w.sink.SubmitEvent(ctx, convergence.NewEventSignal(input)); err != nil {
 		w.logger.Warn("ingest kubernetes warning event failed",
 			"target", target.Name,
 			"namespace", input.Namespace,

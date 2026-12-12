@@ -998,12 +998,12 @@ func (e *strictEnvironment) verifySignalLifecycle(t *testing.T) {
 	if recurrenceIncident["status"] != "diagnosed" {
 		t.Fatalf("strict recurrence was not diagnosed: %+v", recurrenceIncident)
 	}
-	eventResult, err := e.convergence.IngestEvent(context.Background(), store.AlertInput{
+	eventResult, err := e.convergence.SubmitSignal(context.Background(), convergence.NewEventSignal(store.AlertInput{
 		Fingerprint: "strict-event-signal", Kind: "event", Name: "KubeContainerFailed",
 		Message: "strict event failed", Summary: "strict event signal", Severity: "critical", Status: "firing",
 		GroupKey: "strict-event-group", Namespace: "strict-event-ns", Workload: "event-only-api",
 		TargetID: businessTargetID,
-	})
+	}))
 	if err != nil {
 		t.Fatalf("ingest strict event: %v", err)
 	}
@@ -1075,7 +1075,7 @@ func (e *strictEnvironment) verifySignalLifecycle(t *testing.T) {
 		Status: "firing", GroupKey: mixedGroup, Namespace: "business", Workload: "mixed-api",
 		TargetID: businessTargetID,
 	}
-	mixed, err := e.convergence.IngestAlert(context.Background(), mixedAlert)
+	mixed, err := e.convergence.SubmitSignal(context.Background(), convergence.NewAlertSignal(mixedAlert))
 	if err != nil || mixed.Incident == nil {
 		t.Fatalf("ingest strict mixed alert: %v result %+v", err, mixed)
 	}
@@ -1085,12 +1085,12 @@ func (e *strictEnvironment) verifySignalLifecycle(t *testing.T) {
 	mixedEvent.Name = "MixedEvent"
 	mixedEvent.Message = "strict mixed event"
 	mixedEvent.Count = 1
-	if _, err := e.convergence.IngestEvent(context.Background(), mixedEvent); err != nil {
+	if _, err := e.convergence.SubmitSignal(context.Background(), convergence.NewEventSignal(mixedEvent)); err != nil {
 		t.Fatalf("ingest strict mixed event: %v", err)
 	}
 	mixedAlert.Status = "resolved"
 	mixedAlert.EndsAt = e.clock.Now()
-	if _, err := e.convergence.IngestAlert(context.Background(), mixedAlert); err != nil {
+	if _, err := e.convergence.SubmitSignal(context.Background(), convergence.NewAlertSignal(mixedAlert)); err != nil {
 		t.Fatalf("resolve strict mixed alert: %v", err)
 	}
 	e.clock.Advance(3 * time.Second)

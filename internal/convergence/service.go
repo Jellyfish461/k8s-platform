@@ -104,7 +104,7 @@ func (s *Service) Config() Config {
 	return s.cfg
 }
 
-func (s *Service) IngestAlert(ctx context.Context, alert store.AlertInput) (store.AlertIngest, error) {
+func (s *Service) submitAlert(ctx context.Context, alert store.AlertInput) (store.AlertIngest, error) {
 	result, err := s.ingestAlert(ctx, alert)
 	if err != nil {
 		return result, err
@@ -132,6 +132,9 @@ func (s *Service) ingestAlert(ctx context.Context, alert store.AlertInput) (stor
 	}
 
 	alert = s.enrichAlertLocation(ctx, alert)
+	if strings.TrimSpace(alert.Kind) == "" {
+		alert.Kind = string(SignalAlert)
+	}
 	if alert.StartsAt.IsZero() {
 		alert.StartsAt = now
 	}
@@ -178,7 +181,7 @@ func (s *Service) ingestAlert(ctx context.Context, alert store.AlertInput) (stor
 	}
 }
 
-func (s *Service) IngestEvent(ctx context.Context, event store.AlertInput) (store.AlertIngest, error) {
+func (s *Service) submitEvent(ctx context.Context, event store.AlertInput) (store.AlertIngest, error) {
 	result, err := s.ingestEvent(ctx, event)
 	if err != nil {
 		return result, err
@@ -224,7 +227,7 @@ func (s *Service) ingestEvent(ctx context.Context, event store.AlertInput) (stor
 	if err == nil {
 		detail, detailErr := s.repo.GetIncident(ctx, active.IncidentID)
 		switch {
-		case detailErr == nil && detail.Incident.SealedAt == nil && detail.Incident.ClosedAt == nil:
+		case detailErr == nil && detail.Incident.CanReceiveSignal():
 			signalSeverity := s.cfg.MaxSeverity(active.Severity, event.Severity)
 			incidentSeverity := s.cfg.MaxSeverity(detail.Incident.Severity, event.Severity)
 			signal, incident, updateErr := s.repo.RecordEventOccurrence(
@@ -379,7 +382,7 @@ func (s *Service) recordSignalHit(
 	if err != nil {
 		return store.AlertIngest{}, false, fmt.Errorf("get incident for signal hit: %w", err)
 	}
-	if incidentDetail.Incident.SealedAt != nil || incidentDetail.Incident.ClosedAt != nil {
+	if !incidentDetail.Incident.CanReceiveSignal() {
 		s.deleteFingerprintWindow(ctx, alert.Fingerprint)
 		return store.AlertIngest{}, false, nil
 	}
@@ -411,8 +414,7 @@ func (s *Service) findGroupIncident(ctx context.Context, alert store.AlertInput,
 	if window, ok := s.getGroupWindow(ctx, alert.GroupKey); ok && s.cfg.GroupActive(window.LastSignalAt, now) {
 		detail, err := s.repo.GetIncident(ctx, window.IncidentID)
 		if err == nil &&
-			detail.Incident.SealedAt == nil &&
-			detail.Incident.ClosedAt == nil &&
+			detail.Incident.CanReceiveSignal() &&
 			s.cfg.GroupActive(detail.Incident.LastSignalAt, now) {
 			return detail.Incident, nil
 		}

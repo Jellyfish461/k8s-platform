@@ -11,6 +11,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/store"
 )
 
@@ -26,8 +27,8 @@ type eventCapture struct {
 	events chan store.AlertInput
 }
 
-func (c *eventCapture) IngestEvent(_ context.Context, event store.AlertInput) (store.AlertIngest, error) {
-	c.events <- event
+func (c *eventCapture) SubmitEvent(_ context.Context, event convergence.EventSignal) (store.AlertIngest, error) {
+	c.events <- event.AlertInput()
 	return store.AlertIngest{}, nil
 }
 

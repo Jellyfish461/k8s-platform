@@ -10,6 +10,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 
+	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/store"
 )
 
@@ -162,7 +163,8 @@ type fakeIngestor struct {
 	alerts []store.AlertInput
 }
 
-func (f *fakeIngestor) IngestAlert(_ context.Context, alert store.AlertInput) (store.AlertIngest, error) {
+func (f *fakeIngestor) SubmitFinding(_ context.Context, finding convergence.FindingSignal) (store.AlertIngest, error) {
+	alert := finding.AlertInput()
 	f.alerts = append(f.alerts, alert)
 	signal := store.Signal{ID: "sig-finding-" + alert.Labels["check"], Fingerprint: alert.Fingerprint}
 	return store.AlertIngest{Signal: signal}, nil

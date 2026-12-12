@@ -216,8 +216,11 @@ func (p *Postgres) CreateOperation(ctx context.Context, input OperationInput) (O
 	if len(input.Target) == 0 {
 		input.Target = json.RawMessage(`{}`)
 	}
-	if input.Status == "" {
-		input.Status = "executing"
+	if strings.TrimSpace(input.Status) == "" {
+		input.Status, _ = operations.InitialStatus(operations.EntryReadOnlyTool, false)
+	}
+	if !operations.IsInitialStatus(input.Status) {
+		return Operation{}, fmt.Errorf("%w: %q is not an initial operation status", ErrConflict, input.Status)
 	}
 	if input.Risk == "" {
 		input.Risk = "read"
@@ -278,7 +281,7 @@ func (input OperationInput) highRisk() bool {
 }
 
 func (p *Postgres) CompleteOperation(ctx context.Context, id, status, result string) (Operation, error) {
-	return p.TransitionOperation(ctx, id, "executing", status, &result, nil)
+	return p.TransitionOperation(ctx, id, operations.StatusExecuting, status, &result, nil)
 }
 
 func (p *Postgres) TransitionOperation(
@@ -350,7 +353,7 @@ func (p *Postgres) notifyOperation(ctx context.Context, id string) error {
 }
 
 func (p *Postgres) SetOperationResult(ctx context.Context, id, status string, result OperationResult) (Operation, error) {
-	if status != "succeeded" && status != "failed" {
+	if status != operations.StatusSucceeded && status != operations.StatusFailed {
 		return Operation{}, fmt.Errorf("invalid operation completion status %q", status)
 	}
 	current, err := p.GetOperation(ctx, id)
@@ -385,10 +388,10 @@ func (p *Postgres) DecideOperation(ctx context.Context, decision Decision) (Oper
 		return Operation{}, ErrConflict
 	}
 
-	nextStatus := "rejected"
+	nextStatus := operations.StatusRejected
 	decisionLabel := "rejected"
 	if decision.Approve {
-		nextStatus = "approved"
+		nextStatus = operations.StatusApproved
 		decisionLabel = "approved"
 	}
 	if _, err := tx.ExecContext(ctx, `

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/incidents"
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/operations"
@@ -324,6 +325,7 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request 
 		Target:     json.RawMessage(`{}`),
 		Initiator:  current.Initiator,
 		IncidentID: incidentID,
+		Status:     operations.StatusExecuting,
 	})
 	if err != nil {
 		s.log.Error("record MCP operation", "tool", params.Name, "error", err)
@@ -332,9 +334,9 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request 
 	}
 
 	result, summary := s.executeTool(r.Context(), current, params.Name, arguments, operation.ID)
-	status := "succeeded"
+	status := operations.StatusSucceeded
 	if result.IsError {
-		status = "failed"
+		status = operations.StatusFailed
 	}
 	result = attachOperationID(result, operation.ID)
 	if _, err := s.repo.CompleteOperation(r.Context(), operation.ID, status, truncate(summary, 500)); err != nil {
@@ -979,8 +981,10 @@ func listIncidentsTool() map[string]any {
 				"page":      map[string]any{"type": "integer", "minimum": 1, "default": 1},
 				"page_size": map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
 				"status": map[string]any{
-					"type":  "array",
-					"items": map[string]any{"type": "string", "enum": []string{"open", "diagnosed", "closed"}},
+					"type": "array",
+					"items": map[string]any{"type": "string", "enum": []string{
+						incidents.StatusOpen, incidents.StatusDiagnosed, incidents.StatusClosed,
+					}},
 				},
 				"severity": map[string]any{
 					"type":  "array",

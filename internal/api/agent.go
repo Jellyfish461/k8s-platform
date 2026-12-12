@@ -17,6 +17,7 @@ import (
 	"k8s-platform/internal/agentclient"
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/knowledge"
+	"k8s-platform/internal/operations"
 	"k8s-platform/internal/store"
 )
 
@@ -864,7 +865,7 @@ func (s *server) followOperationUpdates(events <-chan string) {
 
 func (s *server) publishOperationUpdate(ctx context.Context, operationID string) {
 	operation, err := s.repo.GetOperation(ctx, operationID)
-	if err != nil || operation.Status == "pending_approval" || operation.Status == "approved" {
+	if err != nil || operation.Status == operations.StatusPendingApproval || operation.Status == operations.StatusApproved {
 		return
 	}
 	if s.opts.OperationToolCards == nil {
@@ -908,14 +909,14 @@ func (s *server) publishOperationUpdate(ctx context.Context, operationID string)
 
 func operationToolStatus(status string) string {
 	switch status {
-	case "executing":
-		return "executing"
-	case "succeeded":
-		return "succeeded"
-	case "failed":
-		return "failed"
-	case "rejected":
-		return "rejected"
+	case operations.StatusExecuting:
+		return operations.StatusExecuting
+	case operations.StatusSucceeded:
+		return operations.StatusSucceeded
+	case operations.StatusFailed:
+		return operations.StatusFailed
+	case operations.StatusRejected:
+		return operations.StatusRejected
 	default:
 		return "waiting_approval"
 	}

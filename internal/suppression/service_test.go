@@ -29,7 +29,7 @@ func TestSeedAndApplySuppression(t *testing.T) {
 		Status:     "active",
 	}
 	detail := store.IncidentDetail{
-		Incident: store.Incident{ID: "inc-1", Severity: "critical"},
+		Incident: store.Incident{ID: "inc-1", Status: "open", Severity: "critical"},
 		Signals: []store.Signal{
 			{
 				ID:         "sig-node",
@@ -65,7 +65,7 @@ func TestSeedAndApplySuppression(t *testing.T) {
 
 func TestApplyCorrectsSeverityForExistingSuppression(t *testing.T) {
 	detail := store.IncidentDetail{
-		Incident: store.Incident{ID: "inc-1", Severity: "critical"},
+		Incident: store.Incident{ID: "inc-1", Status: "open", Severity: "critical"},
 		Signals: []store.Signal{
 			{
 				ID:           "sig-suppressed",

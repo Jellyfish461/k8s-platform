@@ -196,7 +196,9 @@ func (s *server) listOperations(c *gin.Context) {
 		return
 	}
 	statuses := queryList(c, "status")
-	if !validValues(statuses, "pending_approval", "approved", "rejected", "executing", "succeeded", "failed") {
+	if !validValues(statuses, operations.StatusPendingApproval, operations.StatusApproved,
+		operations.StatusRejected, operations.StatusExecuting,
+		operations.StatusSucceeded, operations.StatusFailed) {
 		writeError(c, http.StatusBadRequest, "invalid_request", "status 取值不合法")
 		return
 	}
@@ -227,7 +229,7 @@ func (s *server) listOperations(c *gin.Context) {
 func (s *server) listApprovals(c *gin.Context) {
 	page, pageSize := pagination(c)
 	operations, err := s.repo.ListOperations(c.Request.Context(), store.OperationFilter{
-		Statuses: []string{"pending_approval"},
+		Statuses: []string{operations.StatusPendingApproval},
 		Page:     page,
 		PageSize: pageSize,
 	})

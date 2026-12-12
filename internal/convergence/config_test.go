@@ -20,8 +20,6 @@ func TestConfigDecisions(t *testing.T) {
 		{"dedup at boundary", start, start.Add(5 * time.Minute), func() bool { return cfg.DedupActive(start, start.Add(5*time.Minute)) }, false},
 		{"group inside window", start, start.Add(2 * time.Minute), func() bool { return cfg.GroupActive(start, start.Add(2*time.Minute)) }, true},
 		{"group at boundary", start, start.Add(3 * time.Minute), func() bool { return cfg.GroupActive(start, start.Add(3*time.Minute)) }, false},
-		{"seal before idle", start, start.Add(9 * time.Minute), func() bool { return cfg.IdleExpired(start, start.Add(9*time.Minute)) }, false},
-		{"seal at idle boundary", start, start.Add(10 * time.Minute), func() bool { return cfg.IdleExpired(start, start.Add(10*time.Minute)) }, true},
 	}
 
 	for _, test := range tests {

@@ -12,6 +12,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/robfig/cron/v3"
 
+	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/store"
 )
 
@@ -21,7 +22,7 @@ type Repository interface {
 }
 
 type Ingestor interface {
-	IngestAlert(ctx context.Context, alert store.AlertInput) (store.AlertIngest, error)
+	SubmitFinding(ctx context.Context, signal convergence.FindingSignal) (store.AlertIngest, error)
 }
 
 type Runner interface {
@@ -181,7 +182,7 @@ func (s *Scheduler) inspectTarget(ctx context.Context, target store.Target, star
 		if check.Status == "crit" {
 			severity = "critical"
 		}
-		result, err := s.ingestor.IngestAlert(ctx, s.findingAlert(report, check, severity, startedAt))
+		result, err := s.ingestor.SubmitFinding(ctx, convergence.NewFindingSignal(s.findingAlert(report, check, severity, startedAt)))
 		if err != nil {
 			return store.InspectionReport{}, nil, fmt.Errorf("ingest finding %s: %w", check.Key, err)
 		}
@@ -216,7 +217,7 @@ func (s *Scheduler) findingAlert(report store.InspectionReport, check store.Insp
 		Summary:     fmt.Sprintf("%s：%s", report.TargetName, check.Summary),
 		Severity:    severity,
 		Status:      "firing",
-		GroupKey:    fmt.Sprintf("middleware/%s", report.TargetType),
+		GroupKey:    convergence.GroupKey("middleware", report.TargetType, "", ""),
 		Namespace:   "middleware",
 		Workload:    report.TargetType,
 		TargetID:    report.TargetID,

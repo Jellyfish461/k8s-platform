@@ -93,13 +93,18 @@ func (s *server) createRemediationOperation(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	initialStatus, statusErr := operations.InitialStatus(operations.EntryApproval, false)
+	if statusErr != nil {
+		writeError(c, http.StatusInternalServerError, "operation_failed", statusErr.Error())
+		return
+	}
 	operation, err := s.repo.CreateOperation(c.Request.Context(), store.OperationInput{
 		Tool:             request.Tool,
 		Params:           plan.Params,
 		Target:           jsonRawTarget(target),
 		Initiator:        "user:" + identity.UserID,
 		IncidentID:       &detail.Incident.ID,
-		Status:           operations.StatusPendingApproval,
+		Status:           initialStatus,
 		TargetID:         target.ID,
 		TargetName:       target.Name,
 		GuardrailStatus:  operations.GuardrailPassed,

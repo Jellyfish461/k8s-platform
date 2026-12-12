@@ -59,7 +59,7 @@ func TestConvergenceAssemblyAndBuiltInSuppression(t *testing.T) {
 	}
 
 	start := time.Now().UTC()
-	nodeResult, err := assembled.Service.IngestAlert(ctx, store.AlertInput{
+	nodeResult, err := assembled.Service.SubmitSignal(ctx, convergence.NewAlertSignal(store.AlertInput{
 		Fingerprint: "bootstrap-node-notready",
 		Kind:        "alert",
 		Source:      "alertmanager",
@@ -74,12 +74,12 @@ func TestConvergenceAssemblyAndBuiltInSuppression(t *testing.T) {
 		Labels:      map[string]string{"alertname": "KubeNodeNotReady"},
 		StartsAt:    start,
 		LastSeen:    start,
-	})
+	}))
 	if err != nil {
 		t.Fatalf("ingest node alert: %v", err)
 	}
 	podObservedAt := start.Add(time.Second)
-	podResult, err := assembled.Service.IngestAlert(ctx, store.AlertInput{
+	podResult, err := assembled.Service.SubmitSignal(ctx, convergence.NewAlertSignal(store.AlertInput{
 		Fingerprint: "bootstrap-pod-crashloop",
 		Kind:        "alert",
 		Source:      "alertmanager",
@@ -96,7 +96,7 @@ func TestConvergenceAssemblyAndBuiltInSuppression(t *testing.T) {
 		Labels:      map[string]string{"alertname": "KubePodCrashLooping"},
 		StartsAt:    podObservedAt,
 		LastSeen:    podObservedAt,
-	})
+	}))
 	if err != nil {
 		t.Fatalf("ingest pod alert: %v", err)
 	}

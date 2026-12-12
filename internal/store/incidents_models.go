@@ -3,6 +3,8 @@ package store
 import (
 	"encoding/json"
 	"time"
+
+	"k8s-platform/internal/incidents"
 )
 
 type Incident struct {
@@ -30,6 +32,12 @@ type Incident struct {
 	Resolution            string     `json:"resolution,omitempty"`
 	CloseMethod           string     `json:"close_method,omitempty"`
 	LinksToPrevious       []string   `json:"links_to_previous"`
+}
+
+func (incident Incident) CanReceiveSignal() bool {
+	return incidents.CanReceiveSignal(incident.Status) &&
+		incident.SealedAt == nil &&
+		incident.ClosedAt == nil
 }
 
 type Signal struct {
@@ -178,6 +186,7 @@ type IncidentFilter struct {
 	RootCauseTags []string
 	Query         string
 	Sort          string
+	SeverityOrder []string
 }
 
 type IncidentPage struct {
