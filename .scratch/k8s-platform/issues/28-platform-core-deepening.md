@@ -104,14 +104,14 @@
 
 ### 阶段 6 · Agent 运行契约只写一份
 
-- [ ] OpenAPI 文档里有运行请求体、运行事件、诊断输出三组 schema，是唯一来源（可以只作为组件 schema，不必暴露为浏览器路径）；agent 与 web 的 TypeScript 类型由现有生成脚本产出；CI 的漂移检查覆盖 agent
-- [ ] Go 侧有序列化样例与 schema 一致的漂移测试，不引入代码生成依赖；若漂移测试表达不了，在评论里记录并另提决定
-- [ ] agent 入口的手写校验删除，改由契约派生；必填、可选、枚举与 schema 一致（表驱动测试）；未知字段的处理在契约测试里固定
-- [ ] 工具结束事件补齐字段（工具名、参数、是否等待审批）；web 的 reducer 不再按 `tool_call_id` 回查
-- [ ] 严格套件里 agent 产出的事件经 platform 转发后与契约样例逐字段一致
-- [ ] 没有生产者的 `diagnosis.completed` 从契约与 SSE 处理中删除，SSE 结束条件的测试同步更新
-- [ ] 全文检索：agent、platform、web 的 mock 事件生产者、web reducer 四处没有手写的事件形状
-- [ ] ADR-0005 不变：诊断输出的解析与一次重试仍在 agent 运行时
+- [x] OpenAPI 文档里有运行请求体、运行事件、诊断输出三组 schema，是唯一来源（可以只作为组件 schema，不必暴露为浏览器路径）；agent 与 web 的 TypeScript 类型由现有生成脚本产出；CI 的漂移检查覆盖 agent
+- [x] Go 侧有序列化样例与 schema 一致的漂移测试，不引入代码生成依赖；若漂移测试表达不了，在评论里记录并另提决定
+- [x] agent 入口的手写校验删除，改由契约派生；必填、可选、枚举与 schema 一致（表驱动测试）；未知字段的处理在契约测试里固定
+- [x] 工具结束事件补齐字段（工具名、参数、是否等待审批）；web 的 reducer 不再按 `tool_call_id` 回查
+- [x] 严格套件里 agent 产出的事件经 platform 转发后与契约样例逐字段一致
+- [x] 没有生产者的 `diagnosis.completed` 从契约与 SSE 处理中删除，SSE 结束条件的测试同步更新
+- [x] 全文检索：agent、platform、web 的 mock 事件生产者、web reducer 四处没有手写的事件形状
+- [x] ADR-0005 不变：诊断输出的解析与一次重试仍在 agent 运行时
 
 ### 阶段 7 · Web
 
@@ -187,6 +187,7 @@
 - Stage 3 local gates: `make lint`, `make test`, and `make build` all passed on `a34eb48`. CI run [48915999210](https://github.com/Jellyfish461/k8s-platform/actions/runs/48915999210) is green for the same commit; the Go job ran real PG tests, strict suite, and race tests without skipping, and the agent job ran `pnpm test:runtime`.
 - Stage 4 complete in commits `e53019a` and `ccca4aa`. Operations now own entry status and transition policy; convergence owns typed signal envelopes and submission; incident lifecycle owns state advancement, open checks, and configured severity ordering. Representative tests: `TestEveryTransitionRowIsReachable`, `TestCanTransition`, `TestSubmittedSignalTypesCarryOneKind`, `TestIncidentLifecycleOwner`, `TestConvergenceMatchesDimensionsAcrossMemberSignals`, `TestIncidentCloseLifecycle`, and `TestStrictPlatformMCPAgentSuite`. The four `make fake-alert` scenarios completed without protocol errors; recurrence is covered by the strict real-PG suite. `git diff --check`, `make lint`, `make test`, and `make build` passed on `ccca4aa`. CI runs [48918151613](https://github.com/Jellyfish461/k8s-platform/actions/runs/48918151613) and [48919227729](https://github.com/Jellyfish461/k8s-platform/actions/runs/48919227729) are green.
 - 2026-12-12 14:20 +08:00: Stage 5 complete in commit `be25e80`. A typed operations catalog now owns tool names, parameters, read/write ownership, annotations, decode rules, handlers, and Kubernetes executors; MCP listing, mode visibility, dispatch, write policy, and agent write hiding derive from it. Contract tests include `TestToolCatalogHasTypedUniqueDefinitions`, `TestToolCatalogDecodeUsesDefinition`, `TestAddingToolRequiresOnlyDefinitionAndHandler`, `TestCatalogListedReadToolsAreDispatchable`, and `TestCatalogHandlerArgumentsMatchSchema`. Grep found no legacy schema constructors, write-tool sets, write parsing branches, executor switches, or handwritten agent write lists; the only `readOnlyHint`/`destructiveHint` producers and consumers are catalog derivation and the agent annotation check. `git diff --check`, `make lint`, `make test`, and `make build` passed; existing MCP assertions and JSON-RPC error contracts remained unchanged. CI run [48940097737](https://github.com/Jellyfish461/k8s-platform/actions/runs/48940097737) is green, including real PG/strict tests, agent runtime tests, web tests, and image builds.
+- 2026-12-12 15:05 +08:00: Stage 6 complete in code commit `31fe939`, with dependency/parser fix published as `5eff091`. `api/openapi.yaml` now owns `AgentRunRequest`, `RunEvent`, `ToolStartedData`, `ToolFinishedData`, and `DiagnosisOutput`; `make openapi` generates web types, agent types, and the agent runtime validator. Go drift coverage is `TestSerializedAgentContractMatchesOpenAPI`; platform-generated requests are also checked against the schema in `TestAgentRunPersistsEventsMessagesAndReplaysSSE`. Agent validation coverage includes `pnpm test:contracts` (`agent/test/contracts.test.ts`) for required fields, optional context, enums, prompt length, and unknown top-level/nested fields. `TestStrictPlatformMCPAgentSuite` verifies forwarded event envelopes and payload key sets field-by-field, and the separate operation-update SSE check rejects contract-external `tool.finished` fields. Tool finished events now carry tool, params, and approval flag, and the web reducer consumes those fields directly. Full-text search found zero `diagnosis.completed`; ADR-0005 was unchanged. Local `git diff --check`, OpenAPI `--check`, `make lint`, `make test`, and `make build` all passed on the final tree. CI run [48943963573](https://github.com/Jellyfish461/k8s-platform/actions/runs/48943963573) is green, including Go race with real PG/strict suite, agent contract/runtime tests, web OpenAPI drift/type/test/build checks, and all image jobs.
 - 把对外的 JSON 形状从存储记录里彻底拆成 DTO；这次只把记录类型归位。
 - 已批准操作的自动重试、对账器、人工重新触发入口。
 - 新功能、新页面、新工具；MVP spec 已经排除的范围（多租户、HA、SSO 等）。
