@@ -49,15 +49,15 @@
 
 严格套件的形态写死为“三件真实 + 外部替身”，这一阶段把它建起来，并覆盖今天行为已经正确的路径。
 
-- [ ] 套件形态：一条测试里同时运行真实的 platform 与 mcp-server（生产组装函数，在测试进程内监听真实端口）和真实的 agent（Node 子进程），三者之间只走 HTTP / SSE / MCP；PG 来自夹具；LLM、集群、中间件、Prometheus / Loki 是替身
-- [ ] 脚本化的 LLM 假服务可编排（固定回复、按序的工具调用、非法输出一次后合法），并记录它收到的全部提示供断言
-- [ ] 聊天主路径：登录 → 建会话 → 流式回复；SSE 依次收到文本增量、工具开始、工具结束与结束事件，工具卡片拿到工具名与参数
-- [ ] 审批主路径：从处置建议发起处置 → 待审批 → 发起者审批自己被拒 → 另一审批者批准 → 执行器执行（集群替身）→ 终态 → 聊天工具卡片与故障时间线在 3 秒内更新
-- [ ] 模式策略：diagnose 模式下 `tools/list` 不含写入工具；直接调用写入工具被 mcp-server 拒绝
-- [ ] 自动执行：白名单命中且开关打开 → 直接执行并标记 `auto=true`；未命中 → 待审批；开关关闭 → 一律待审批
-- [ ] 信号主路径：告警 webhook、事件、巡检发现进入同一个入口 → 故障 → 规则诊断；封口后同组信号新开并链接旧故障
-- [ ] 护栏：受保护命名空间的写入在创建操作之前被拒
-- [ ] 该套件在 CI 的 Go 作业里实际执行，不跳过；agent 的运行时测试也进入 CI；agent 自己的测试不再直接调运行时函数
+- [x] 套件形态：一条测试里同时运行真实的 platform 与 mcp-server（生产组装函数，在测试进程内监听真实端口）和真实的 agent（Node 子进程），三者之间只走 HTTP / SSE / MCP；PG 来自夹具；LLM、集群、中间件、Prometheus / Loki 是替身
+- [x] 脚本化的 LLM 假服务可编排（固定回复、按序的工具调用、非法输出一次后合法），并记录它收到的全部提示供断言
+- [x] 聊天主路径：登录 → 建会话 → 流式回复；SSE 依次收到文本增量、工具开始、工具结束与结束事件，工具卡片拿到工具名与参数
+- [x] 审批主路径：从处置建议发起处置 → 待审批 → 发起者审批自己被拒 → 另一审批者批准 → 执行器执行（集群替身）→ 终态 → 聊天工具卡片与故障时间线在 3 秒内更新
+- [x] 模式策略：diagnose 模式下 `tools/list` 不含写入工具；直接调用写入工具被 mcp-server 拒绝
+- [x] 自动执行：白名单命中且开关打开 → 直接执行并标记 `auto=true`；未命中 → 待审批；开关关闭 → 一律待审批
+- [x] 信号主路径：告警 webhook、事件、巡检发现进入同一个入口 → 故障 → 规则诊断；封口后同组信号新开并链接旧故障
+- [x] 护栏：受保护命名空间的写入在创建操作之前被拒
+- [x] 该套件在 CI 的 Go 作业里实际执行，不跳过；agent 的运行时测试也进入 CI；agent 自己的测试不再直接调运行时函数
 
 ### 阶段 3 · 使用者可见的缺陷（每条先写复现测试）
 
@@ -191,3 +191,4 @@
 - 2026-12-11 21:15 +08:00: claimed by Codex at 2026-12-11 21:15 +08:00. 用户确认：管理员创建/重置账号；三项 auth 操作补 mock handler；`deploy-build` 记录为例外；指南页计入 6 页；一次性验收栈项目名记录为例外；工单五项默认决定全部接受；已授权提交、CI 与阶段 9 虚拟机验收。
 - 2026-12-11 22:00 +08:00: Stage 0 complete. Main fixture commit `e100893`; lint fix `bd99e11`; CI Redis auth fixture fix `03428dc`. Local `make lint`, `make test`, and `make build` passed. CI run [48796603556](https://github.com/Jellyfish461/k8s-platform/actions/runs/48796603556) is green; `go test -race ./...` reports real-fixture packages executed with no SKIP, including `internal/store`, `internal/convergence`, `internal/inspection`, `internal/mcp`, `internal/middleware`, and `internal/api`. Tests: `TestOperationApprovalInvariantsAgainstPostgres`, `TestConcurrentOperationTransitionHasOneWinner`, `TestResolvedAlertIncidentClosesAutomatically`, `TestFindGroupIncidentPrefersMostRecentActive`, `TestIncidentLifecycleAndGroupingAgainstPostgres`, `TestIncidentGroupDimensionsAgainstPostgres`, `TestRedisWindowStoreRoundTrip`, `TestConvergenceWindowsAndRecurrenceAgainstRealPostgres`, `TestSchedulerRedisLockAgainstRealRedis`, `TestRedisRateLimiterAgainstRealRedis`, `TestRateLimitFailureFailsOpen`, `TestRedisCollectorRealConnection`.
 - 2026-12-12 +08:00: Stage 1 complete in commit `1f59213`. API and MCP storage tests now use the shared real PostgreSQL fixture through the same production assembly; handwritten API/MCP storage fakes and the dead internal session-token endpoint were removed. Added shared convergence/startup assembly tests, production message sequencing migration `00018_message_sequence.sql`, and feature-local storage model files. Local `make lint`, `make test`, and `make build` passed; focused real-PG suites for `internal/store`, `internal/bootstrap`, `internal/mcp`, and `internal/api` passed. Grep gates found no handwritten API/MCP storage fakes, no production aggregate `store.Repository` dependency, no repository type assertions, and no dead session-token endpoint. Representative tests include `TestNewConvergenceSuppressesSignals`, `TestExecuteStartupSeedsRulesAndReplaysEvents`, `TestPlanStartupWithoutSealing`, `TestAgentRunPersistsEventsMessagesAndReplaysSSE`, `TestFirstRegistrationCreatesAdministrator`, `TestOpenRegistrationCreatesViewerAndAdminPromotes`, `TestKnowledgeHybridSearchAndEmbeddingDegradation`, `TestInspectionReportAPIAuthAndRetrieval`, and `TestTargetAPIRoleAndCRUD`.
+- 2026-12-12 +08:00: Stage 2 complete in code commit `c05e06b`. The strict suite runs the real platform, mcp-server, and Node agent over HTTP/SSE/MCP with real PostgreSQL and scripted external replacements. It covers ordered chat events, diagnosis-mode policy, automatic execution, approval and timeline propagation, alert/event/inspection lifecycle, sealing recurrence, and guardrails. Local `make lint`, `make test`, and `make build` passed; `GIN_MODE=release go test ./internal/e2e -run TestStrictPlatformMCPAgentSuite -count=1 -timeout 3m -v` passed; `pnpm test:runtime` passed. CI run [48912155547](https://github.com/Jellyfish461/k8s-platform/actions/runs/48912155547) is green.
