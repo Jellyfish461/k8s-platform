@@ -3216,6 +3216,181 @@ components:
           type: string
           description: diagnose 模式必填；chat 模式在故障页打开时自动带上。
 
+    AgentRunRequest:
+      type: object
+      required: [run_id, conversation_id, mode, prompt, user_id, mcp_token]
+      properties:
+        run_id:
+          type: string
+        conversation_id:
+          type: string
+        mode:
+          $ref: "#/components/schemas/RunMode"
+        prompt:
+          type: string
+          minLength: 1
+        user_id:
+          type: string
+        user_role:
+          type: string
+        incident_id:
+          type: string
+        page_context:
+          $ref: "#/components/schemas/PageContext"
+        context:
+          $ref: "#/components/schemas/AgentRunContext"
+        mcp_token:
+          type: string
+        mcp_token_expires_at:
+          type: string
+          format: date-time
+        previous:
+          type: array
+          items:
+            $ref: "#/components/schemas/AgentPreviousTurn"
+
+    AgentRunContext:
+      type: object
+      properties:
+        targets:
+          type: array
+          items:
+            type: string
+        namespaces:
+          type: array
+          items:
+            type: string
+        incident:
+          $ref: "#/components/schemas/AgentIncidentPrompt"
+        page_context: {}
+
+    AgentIncidentPrompt:
+      type: object
+      required: [id, title, status, severity]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        status:
+          type: string
+        severity:
+          type: string
+        namespace:
+          type: string
+        workload:
+          type: string
+        node:
+          type: string
+        target_name:
+          type: string
+        summary:
+          type: string
+        signals:
+          type: array
+          items:
+            $ref: "#/components/schemas/AgentSignalPrompt"
+        rule_diagnosis:
+          $ref: "#/components/schemas/AgentDiagnosisPrompt"
+        timeline:
+          type: array
+          items:
+            $ref: "#/components/schemas/AgentTimelinePrompt"
+        knowledge_refs:
+          type: array
+          items:
+            $ref: "#/components/schemas/AgentKnowledgePrompt"
+
+    AgentSignalPrompt:
+      type: object
+      properties:
+        kind:
+          type: string
+        name:
+          type: string
+        message:
+          type: string
+        severity:
+          type: string
+        status:
+          type: string
+        namespace:
+          type: string
+        workload:
+          type: string
+        node:
+          type: string
+        pod:
+          type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        count:
+          type: integer
+        first_seen:
+          type: string
+          format: date-time
+        last_seen:
+          type: string
+          format: date-time
+
+    AgentDiagnosisPrompt:
+      type: object
+      properties:
+        summary:
+          type: string
+        root_causes:
+          type: array
+          items:
+            $ref: "#/components/schemas/RootCauseCandidate"
+        steps:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiagnosisStep"
+        remediation:
+          type: array
+          items:
+            $ref: "#/components/schemas/Remediation"
+        kb_refs:
+          type: array
+          items:
+            type: string
+
+    AgentTimelinePrompt:
+      type: object
+      properties:
+        at:
+          type: string
+          format: date-time
+        type:
+          type: string
+        title:
+          type: string
+        detail:
+          type: string
+        status:
+          type: string
+
+    AgentKnowledgePrompt:
+      type: object
+      required: [ref]
+      properties:
+        ref:
+          type: string
+        body:
+          type: string
+
+    AgentPreviousTurn:
+      type: object
+      required: [role, content]
+      properties:
+        role:
+          type: string
+          enum: [user, assistant]
+        content:
+          type: string
+
     RunEventBase:
       type: object
       required: [run_id, seq, at]
@@ -3258,10 +3433,15 @@ components:
 
     ToolFinishedData:
       type: object
-      required: [tool_call_id, status, summary]
+      required: [tool_call_id, tool, params, status, summary, requires_approval]
       properties:
         tool_call_id:
           type: string
+        tool:
+          type: string
+        params:
+          type: object
+          additionalProperties: true
         status:
           $ref: "#/components/schemas/ToolCallStatus"
         summary:
@@ -3270,6 +3450,8 @@ components:
           type: string
         error:
           type: string
+        requires_approval:
+          type: boolean
 
     RunStatusData:
       type: object
@@ -3287,6 +3469,12 @@ components:
           $ref: "#/components/schemas/Message"
         diagnosis:
           $ref: "#/components/schemas/Diagnosis"
+        contract:
+          $ref: "#/components/schemas/DiagnosisOutput"
+        steps_taken:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiagnosisStep"
         summary:
           type: string
 
@@ -3308,13 +3496,6 @@ components:
           type: string
         retryable:
           type: boolean
-
-    DiagnosisCompletedData:
-      type: object
-      required: [diagnosis]
-      properties:
-        diagnosis:
-          $ref: "#/components/schemas/Diagnosis"
 
     MessageDeltaEvent:
       allOf:
@@ -3400,18 +3581,6 @@ components:
             data:
               $ref: "#/components/schemas/RunFailedData"
 
-    DiagnosisCompletedEvent:
-      allOf:
-        - $ref: "#/components/schemas/RunEventBase"
-        - type: object
-          required: [type, data]
-          properties:
-            type:
-              type: string
-              enum: [diagnosis.completed]
-            data:
-              $ref: "#/components/schemas/DiagnosisCompletedData"
-
     RunEvent:
       oneOf:
         - $ref: "#/components/schemas/MessageDeltaEvent"
@@ -3421,7 +3590,6 @@ components:
         - $ref: "#/components/schemas/RunCompletedEvent"
         - $ref: "#/components/schemas/RunAbortedEvent"
         - $ref: "#/components/schemas/RunFailedEvent"
-        - $ref: "#/components/schemas/DiagnosisCompletedEvent"
       discriminator:
         propertyName: type
         mapping:
@@ -3432,4 +3600,23 @@ components:
           run.completed: "#/components/schemas/RunCompletedEvent"
           run.aborted: "#/components/schemas/RunAbortedEvent"
           run.failed: "#/components/schemas/RunFailedEvent"
-          diagnosis.completed: "#/components/schemas/DiagnosisCompletedEvent"
+
+    DiagnosisOutput:
+      type: object
+      required: [root_causes, steps_taken, remediation, summary]
+      properties:
+        root_causes:
+          type: array
+          items:
+            $ref: "#/components/schemas/RootCauseCandidate"
+        steps_taken:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiagnosisStep"
+        remediation:
+          type: array
+          items:
+            $ref: "#/components/schemas/Remediation"
+        summary:
+          type: string
+          minLength: 1

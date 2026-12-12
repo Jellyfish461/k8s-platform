@@ -283,7 +283,7 @@ try {
   assert.equal(diagnose.terminal.type, "run.completed");
   assert.equal(diagnose.terminal.data.contract.summary, "retry contract passed");
   assert.equal(diagnose.terminal.data.steps_taken.length, 1);
-  assert.match(String(diagnose.terminal.data.steps_taken[0].operationId), /^op-/);
+  assert.match(String(diagnose.terminal.data.steps_taken[0].operation_id), /^op-/);
   assert.equal(diagnose.terminal.data.steps_taken[0].tool, "slow_probe");
 
   console.log("runtime fake-LLM boundary tests passed");

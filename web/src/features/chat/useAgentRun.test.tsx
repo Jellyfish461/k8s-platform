@@ -96,8 +96,11 @@ describe("useAgentRun", () => {
       emit?.(
         event("tool.finished", {
           tool_call_id: "tc-1",
+          tool: "query_logs",
+          params: { namespace: "business" },
           status: "executed",
           summary: "命中 4 行 panic 日志",
+          requires_approval: false,
         }),
       );
     });
@@ -137,9 +140,12 @@ describe("useAgentRun", () => {
       emit?.(
         event("tool.finished", {
           tool_call_id: "tc-write",
+          tool: "rollback_workload",
+          params: { namespace: "business", revision: 41 },
           status: "waiting_approval",
           summary: "已创建待审批操作",
           operation_id: "op-test",
+          requires_approval: true,
         }),
       );
       emit?.(

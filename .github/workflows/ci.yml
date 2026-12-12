@@ -103,6 +103,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm build
+      - run: pnpm test:contracts
       - run: pnpm test:runtime
 
   web:

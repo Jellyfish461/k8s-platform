@@ -1,7 +1,14 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { hostname } from "node:os";
 
-import { abortRun, runCount, sessionCount, startRun, subscribeRunEvents, type RunRequest } from "./runtime.js";
+import {
+  abortRun,
+  runCount,
+  sessionCount,
+  startRun,
+  subscribeRunEvents,
+  validateRunRequest,
+} from "./runtime.js";
 
 const host = process.env.AGENT_HOST ?? "0.0.0.0";
 const port = Number.parseInt(process.env.AGENT_PORT ?? "8090", 10);
@@ -113,28 +120,6 @@ async function readJSON(request: IncomingMessage): Promise<unknown> {
   }
   if (chunks.length === 0) return {};
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-}
-
-type Validation = { ok: true; request: RunRequest } | { ok: false; status: number; code: string; message: string };
-
-function validateRunRequest(value: unknown): Validation {
-  if (!value || typeof value !== "object") {
-    return { ok: false, status: 400, code: "invalid_request", message: "JSON object is required" };
-  }
-  const request = value as RunRequest;
-  if (!requiredString(request.run_id) || !requiredString(request.conversation_id) ||
-      !requiredString(request.prompt) || !requiredString(request.user_id) ||
-      !requiredString(request.mcp_token)) {
-    return { ok: false, status: 400, code: "invalid_request", message: "run_id, conversation_id, prompt, user_id and mcp_token are required" };
-  }
-  if (request.mode !== "chat" && request.mode !== "diagnose") {
-    return { ok: false, status: 400, code: "invalid_request", message: "mode must be chat or diagnose" };
-  }
-  return { ok: true, request };
-}
-
-function requiredString(value: unknown): string {
-  return typeof value === "string" && value.trim() ? value.trim() : "";
 }
 
 function writeJSON(response: ServerResponse, status: number, body: unknown): void {

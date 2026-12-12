@@ -1623,6 +1623,85 @@ export interface components {
             /** @description diagnose 模式必填；chat 模式在故障页打开时自动带上。 */
             incident_id?: string;
         };
+        AgentRunRequest: {
+            run_id: string;
+            conversation_id: string;
+            mode: components["schemas"]["RunMode"];
+            prompt: string;
+            user_id: string;
+            user_role?: string;
+            incident_id?: string;
+            page_context?: components["schemas"]["PageContext"];
+            context?: components["schemas"]["AgentRunContext"];
+            mcp_token: string;
+            /** Format: date-time */
+            mcp_token_expires_at?: string;
+            previous?: components["schemas"]["AgentPreviousTurn"][];
+        };
+        AgentRunContext: {
+            targets?: string[];
+            namespaces?: string[];
+            incident?: components["schemas"]["AgentIncidentPrompt"];
+            page_context?: unknown;
+        };
+        AgentIncidentPrompt: {
+            id: string;
+            title: string;
+            status: string;
+            severity: string;
+            namespace?: string;
+            workload?: string;
+            node?: string;
+            target_name?: string;
+            summary?: string;
+            signals?: components["schemas"]["AgentSignalPrompt"][];
+            rule_diagnosis?: components["schemas"]["AgentDiagnosisPrompt"];
+            timeline?: components["schemas"]["AgentTimelinePrompt"][];
+            knowledge_refs?: components["schemas"]["AgentKnowledgePrompt"][];
+        };
+        AgentSignalPrompt: {
+            kind?: string;
+            name?: string;
+            message?: string;
+            severity?: string;
+            status?: string;
+            namespace?: string;
+            workload?: string;
+            node?: string;
+            pod?: string;
+            labels?: {
+                [key: string]: string;
+            };
+            count?: number;
+            /** Format: date-time */
+            first_seen?: string;
+            /** Format: date-time */
+            last_seen?: string;
+        };
+        AgentDiagnosisPrompt: {
+            summary?: string;
+            root_causes?: components["schemas"]["RootCauseCandidate"][];
+            steps?: components["schemas"]["DiagnosisStep"][];
+            remediation?: components["schemas"]["Remediation"][];
+            kb_refs?: string[];
+        };
+        AgentTimelinePrompt: {
+            /** Format: date-time */
+            at?: string;
+            type?: string;
+            title?: string;
+            detail?: string;
+            status?: string;
+        };
+        AgentKnowledgePrompt: {
+            ref: string;
+            body?: string;
+        };
+        AgentPreviousTurn: {
+            /** @enum {string} */
+            role: "user" | "assistant";
+            content: string;
+        };
         RunEventBase: {
             run_id: string;
             seq: number;
@@ -1645,10 +1724,15 @@ export interface components {
         };
         ToolFinishedData: {
             tool_call_id: string;
+            tool: string;
+            params: {
+                [key: string]: unknown;
+            };
             status: components["schemas"]["ToolCallStatus"];
             summary: string;
             operation_id?: string;
             error?: string;
+            requires_approval: boolean;
         };
         RunStatusData: {
             status: components["schemas"]["RunStatus"];
@@ -1657,6 +1741,8 @@ export interface components {
         RunCompletedData: {
             message?: components["schemas"]["Message"];
             diagnosis?: components["schemas"]["Diagnosis"];
+            contract?: components["schemas"]["DiagnosisOutput"];
+            steps_taken?: components["schemas"]["DiagnosisStep"][];
             summary?: string;
         };
         RunAbortedData: {
@@ -1667,9 +1753,6 @@ export interface components {
             error: string;
             message?: string;
             retryable?: boolean;
-        };
-        DiagnosisCompletedData: {
-            diagnosis: components["schemas"]["Diagnosis"];
         };
         MessageDeltaEvent: components["schemas"]["RunEventBase"] & {
             /** @enum {string} */
@@ -1748,18 +1831,13 @@ export interface components {
              */
             type: "run.failed";
         };
-        DiagnosisCompletedEvent: components["schemas"]["RunEventBase"] & {
-            /** @enum {string} */
-            type: "diagnosis.completed";
-            data: components["schemas"]["DiagnosisCompletedData"];
-        } & {
-            /**
-             * @description discriminator enum property added by openapi-typescript
-             * @enum {string}
-             */
-            type: "diagnosis.completed";
+        RunEvent: components["schemas"]["MessageDeltaEvent"] | components["schemas"]["ToolStartedEvent"] | components["schemas"]["ToolFinishedEvent"] | components["schemas"]["RunStatusEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunAbortedEvent"] | components["schemas"]["RunFailedEvent"];
+        DiagnosisOutput: {
+            root_causes: components["schemas"]["RootCauseCandidate"][];
+            steps_taken: components["schemas"]["DiagnosisStep"][];
+            remediation: components["schemas"]["Remediation"][];
+            summary: string;
         };
-        RunEvent: components["schemas"]["MessageDeltaEvent"] | components["schemas"]["ToolStartedEvent"] | components["schemas"]["ToolFinishedEvent"] | components["schemas"]["RunStatusEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunAbortedEvent"] | components["schemas"]["RunFailedEvent"] | components["schemas"]["DiagnosisCompletedEvent"];
     };
     responses: {
         /** @description 请求参数不合法 */

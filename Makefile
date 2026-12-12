@@ -81,6 +81,7 @@ test:
 	go test ./...
 	cd demo/order-system && go test ./...
 	cd agent && pnpm typecheck
+	cd agent && pnpm test:contracts
 	cd agent && pnpm test:runtime
 	@if [ -d web ]; then cd web && pnpm test; fi
 

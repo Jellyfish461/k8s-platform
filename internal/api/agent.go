@@ -53,20 +53,32 @@ type toolStartedData struct {
 }
 
 type toolFinishedData struct {
-	ToolCallID  string          `json:"tool_call_id"`
-	Tool        string          `json:"tool"`
-	Params      json.RawMessage `json:"params"`
-	Status      string          `json:"status"`
-	Summary     string          `json:"summary"`
-	OperationID string          `json:"operation_id"`
-	Error       string          `json:"error"`
+	ToolCallID       string          `json:"tool_call_id"`
+	Tool             string          `json:"tool"`
+	Params           json.RawMessage `json:"params"`
+	Status           string          `json:"status"`
+	Summary          string          `json:"summary"`
+	OperationID      string          `json:"operation_id"`
+	Error            string          `json:"error"`
+	RequiresApproval bool            `json:"requires_approval"`
+}
+
+type messageDeltaData struct {
+	MessageID string `json:"message_id"`
+	Delta     string `json:"delta"`
+}
+
+type runStatusData struct {
+	Status  string `json:"status"`
+	Message string `json:"message,omitempty"`
 }
 
 type runCompletedData struct {
-	Message   *store.Message   `json:"message"`
-	Diagnosis *store.Diagnosis `json:"diagnosis,omitempty"`
-	Contract  json.RawMessage  `json:"contract,omitempty"`
-	Summary   string           `json:"summary"`
+	Message    *store.Message   `json:"message"`
+	Diagnosis  *store.Diagnosis `json:"diagnosis,omitempty"`
+	Contract   json.RawMessage  `json:"contract,omitempty"`
+	StepsTaken json.RawMessage  `json:"steps_taken,omitempty"`
+	Summary    string           `json:"summary"`
 }
 
 type diagnosisContract struct {
@@ -351,7 +363,7 @@ func (s *server) startAgentRun(c *gin.Context) {
 		writeError(c, http.StatusInternalServerError, "run_failed", "保存消息失败")
 		return
 	}
-	s.persistAndPublish(c.Request.Context(), run.ID, "run.status", mustJSON(map[string]any{"status": "running"}))
+	s.persistAndPublish(c.Request.Context(), run.ID, "run.status", mustJSON(runStatusData{Status: "running"}))
 
 	history, _ := s.repo.ListConversationHistory(c.Request.Context(), conversationID, 40)
 	previous := make([]agentclient.PreviousTurn, 0, len(history))
@@ -563,7 +575,7 @@ func (s *server) handleAgentEvent(ctx context.Context, runID, eventType string, 
 				}
 				_ = s.repo.SetRunDiagnosis(ctx, runID, saved.ID)
 				message := &store.Message{Role: "assistant", Content: saved.Summary, Status: "complete"}
-				_, _ = s.repo.AppendMessage(ctx, store.MessageInput{
+				persistedMessage, appendErr := s.repo.AppendMessage(ctx, store.MessageInput{
 					ConversationID: run.ConversationID,
 					RunID:          runID,
 					Role:           message.Role,
@@ -571,11 +583,17 @@ func (s *server) handleAgentEvent(ctx context.Context, runID, eventType string, 
 					Status:         "complete",
 					DiagnosisID:    saved.ID,
 				})
+				if appendErr != nil {
+					s.finishFromPlatform(ctx, runID, "failed", "diagnosis_message_write_failed", appendErr.Error())
+					return
+				}
 				_, _ = s.repo.FinishAgentRun(ctx, runID, "completed", "", "")
 				s.persistAndPublish(ctx, runID, eventType, mustJSON(runCompletedData{
-					Message:   message,
-					Diagnosis: &saved,
-					Summary:   saved.Summary,
+					Message:    &persistedMessage,
+					Diagnosis:  &saved,
+					Contract:   payload.Contract,
+					StepsTaken: payload.StepsTaken,
+					Summary:    saved.Summary,
 				}))
 				return
 			}
@@ -584,15 +602,24 @@ func (s *server) handleAgentEvent(ctx context.Context, runID, eventType string, 
 			if message == nil {
 				message = &store.Message{Role: "assistant", Content: content, Status: "complete"}
 			}
-			_, _ = s.repo.AppendMessage(ctx, store.MessageInput{
+			persistedMessage, appendErr := s.repo.AppendMessage(ctx, store.MessageInput{
 				ConversationID: run.ConversationID,
 				RunID:          runID,
 				Role:           message.Role,
 				Content:        message.Content,
 				Status:         "complete",
 			})
+			if appendErr != nil {
+				s.finishFromPlatform(ctx, runID, "failed", "message_write_failed", appendErr.Error())
+				return
+			}
 			_, _ = s.repo.FinishAgentRun(ctx, runID, "completed", "", "")
-			s.persistAndPublish(ctx, runID, eventType, data)
+			s.persistAndPublish(ctx, runID, eventType, mustJSON(runCompletedData{
+				Message:    &persistedMessage,
+				Contract:   payload.Contract,
+				StepsTaken: payload.StepsTaken,
+				Summary:    content,
+			}))
 			return
 		}
 	case "run.aborted":
@@ -824,7 +851,7 @@ func (s *server) streamAgentRunEvents(c *gin.Context) {
 			}
 			writeSSEEvent(c.Writer, flusher, event)
 			lastSeq = event.Seq
-			if strings.HasPrefix(event.Type, "run.") || event.Type == "diagnosis.completed" {
+			if strings.HasPrefix(event.Type, "run.") {
 				return
 			}
 		}
@@ -891,19 +918,16 @@ func (s *server) publishOperationUpdate(ctx context.Context, operationID string)
 		if _, err := s.repo.UpsertToolCard(ctx, message.RunID, card); err != nil {
 			continue
 		}
-		payload := map[string]any{
-			"tool_call_id":      card.ID,
-			"tool":              card.Tool,
-			"params":            card.Args,
-			"status":            card.Status,
-			"summary":           card.ResultSummary,
-			"error":             card.Error,
-			"operation_id":      operation.ID,
-			"started_at":        operation.StartedAt,
-			"finished_at":       operation.FinishedAt,
-			"requires_approval": card.RequiresApproval,
-		}
-		s.persistAndPublish(ctx, message.RunID, "tool.finished", mustJSON(payload))
+		s.persistAndPublish(ctx, message.RunID, "tool.finished", mustJSON(toolFinishedData{
+			ToolCallID:       card.ID,
+			Tool:             card.Tool,
+			Params:           card.Args,
+			Status:           card.Status,
+			Summary:          card.ResultSummary,
+			Error:            card.Error,
+			OperationID:      operation.ID,
+			RequiresApproval: card.RequiresApproval,
+		}))
 	}
 }
 

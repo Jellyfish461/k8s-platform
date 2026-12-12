@@ -99,14 +99,8 @@ export function useAgentRun({
             ...current,
             tools: upsertTool(current.tools, {
               id: event.data.tool_call_id,
-              tool:
-                current.tools.find(
-                  (tool) => tool.id === event.data.tool_call_id,
-                )?.tool ?? "tool",
-              params:
-                current.tools.find(
-                  (tool) => tool.id === event.data.tool_call_id,
-                )?.params ?? {},
+              tool: event.data.tool,
+              params: event.data.params,
               status: event.data.status,
               summary: event.data.summary,
               error: event.data.error,
@@ -154,9 +148,6 @@ export function useAgentRun({
             error: event.data.message ?? event.data.error,
             finishedAt: event.at,
           };
-        case "diagnosis.completed":
-          diagnosisRef.current?.(event.data.diagnosis);
-          return { ...current, diagnosis: event.data.diagnosis };
         default:
           return current;
       }

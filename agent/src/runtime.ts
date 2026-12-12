@@ -14,45 +14,20 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { ServerResponse } from "node:http";
 
-export interface RunRequest {
-  run_id: string;
-  conversation_id: string;
-  mode: "chat" | "diagnose";
-  prompt: string;
-  user_id: string;
-  user_role?: string | undefined;
-  incident_id?: string | undefined;
-  page_context?: unknown;
-  context?: {
-    targets?: string[];
-    namespaces?: string[];
-    incident?: {
-      id: string;
-      title: string;
-      status: string;
-      severity: string;
-      namespace?: string;
-      workload?: string;
-      node?: string;
-      summary?: string;
-      signals?: Array<Record<string, unknown>>;
-      rule_diagnosis?: Record<string, unknown>;
-      timeline?: Array<Record<string, unknown>>;
-      knowledge_refs?: Array<{ ref?: string; body?: string }>;
-    };
-    page_context?: unknown;
-  };
-  mcp_token: string;
-  mcp_token_expires_at?: string | undefined;
-  previous?: Array<{ role: string; content: string }>;
-}
+import {
+  validateAgentRunRequest,
+  type AgentRunRequest,
+  type DiagnosisOutput,
+  type RunEvent,
+} from "./api/generated/contracts.js";
 
-interface DiagnosisContract {
-  root_causes?: unknown[];
-  steps_taken?: unknown[];
-  remediation?: unknown[];
-  summary?: unknown;
-}
+export type RunRequest = AgentRunRequest;
+type RunEventInput = {
+  [Type in RunEvent as Type["type"]]: Omit<Type, "run_id" | "seq" | "at">;
+}[RunEvent["type"]];
+type RunCompletedInput = Extract<RunEventInput, { type: "run.completed" }>;
+type Message = NonNullable<RunCompletedInput["data"]["message"]>;
+type DiagnosisStepStatus = NonNullable<RunCompletedInput["data"]["steps_taken"]>[number]["status"];
 
 interface ToolExecution {
   id: string;
@@ -62,11 +37,6 @@ interface ToolExecution {
   operationId?: string | undefined;
   result?: string | undefined;
   error?: string | undefined;
-}
-
-export interface RunEvent {
-  type: string;
-  data: unknown;
 }
 
 interface ConversationSession {
@@ -89,7 +59,6 @@ interface AgentRun {
   finishedAt?: number;
   prompt?: Promise<void>;
   timer?: NodeJS.Timeout;
-  retrying?: boolean;
 }
 
 const IDLE_SESSION_MS = Number.parseInt(process.env.AGENT_SESSION_IDLE_TIMEOUT ?? "1800000", 10);
@@ -311,12 +280,12 @@ function systemPrompt(request: RunRequest): string {
   ].filter(Boolean).join("\n");
 }
 
-function jsonContract(text: string): DiagnosisContract | undefined {
+function jsonContract(text: string): DiagnosisOutput | undefined {
   const trimmed = text.trim();
   const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]+?)\s*```$/i);
   const raw = fenced?.[1] ?? trimmed;
   try {
-    const parsed = JSON.parse(raw) as DiagnosisContract;
+    const parsed = JSON.parse(raw) as DiagnosisOutput;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
     if (!Array.isArray(parsed.root_causes) || !Array.isArray(parsed.steps_taken) ||
         !Array.isArray(parsed.remediation) || typeof parsed.summary !== "string" || !parsed.summary.trim()) {
@@ -402,29 +371,43 @@ function writeSSE(client: NodeJS.WritableStream, payload: string): void {
   client.write(payload);
 }
 
-function addEvent(run: AgentRun, event: RunEvent): void {
-  const id = run.nextSeq++;
-  run.events.push({ id, event });
-  const frame = serializeRunEvent(event, id);
+function addEvent(run: AgentRun, event: RunEventInput): void {
+  const seq = run.nextSeq++;
+  const storedEvent: RunEvent = {
+    ...event,
+    run_id: run.id,
+    seq,
+    at: new Date().toISOString(),
+  } as RunEvent;
+  run.events.push({ id: seq, event: storedEvent });
+  const frame = serializeRunEvent(storedEvent, seq);
   for (const client of run.clients) {
     writeSSE(client, frame);
   }
 }
 
-function finishRun(run: AgentRun, status: AgentRun["status"], data: unknown): void {
+function finishRun(run: AgentRun, status: AgentRun["status"], event: RunEventInput): void {
   if (run.status !== "running") return;
   run.status = status;
   if (run.timer) clearTimeout(run.timer);
   run.finishedAt = Date.now();
-  addEvent(run, {
-    type: status === "completed" ? "run.completed" : status === "aborted" ? "run.aborted" : "run.failed",
-    data,
-  });
+  addEvent(run, event);
   setTimeout(() => runs.delete(run.id), 10 * 60_000).unref();
 }
 
 function toolName(name: string): string {
   return name.replace(/^mcp__platform__/, "");
+}
+
+function assistantMessage(request: RunRequest, content: string): Message {
+  return {
+    id: `${request.run_id}-assistant`,
+    conversation_id: request.conversation_id,
+    role: "assistant",
+    content,
+    status: "complete",
+    created_at: new Date().toISOString(),
+  };
 }
 
 function resultSummary(result: unknown): string {
@@ -447,9 +430,10 @@ export async function startRun(request: RunRequest): Promise<void> {
   }
   const run = getOrCreateRun(request);
   run.timer = setTimeout(() => {
+    const reason = "运行超过 3 分钟，已自动中止；请缩小问题范围后重试。";
     run.abortRequested = true;
-    run.abortReason = "运行超过 3 分钟，已自动中止；请缩小问题范围后重试。";
-    abortRun(run.id).catch(() => finishRun(run, "aborted", { reason: run.abortReason }));
+    run.abortReason = reason;
+    abortRun(run.id).catch(() => finishRun(run, "aborted", { type: "run.aborted", data: { reason } }));
   }, RUN_TIMEOUT_MS);
 
   const conversationSession = await conversationSessionFor(request);
@@ -460,6 +444,7 @@ export async function startRun(request: RunRequest): Promise<void> {
     let toolCalls = 0;
     let terminal = false;
     let retryRequested = false;
+    let activePrompt: Promise<void> | undefined;
     const toolExecutions = new Map<string, ToolExecution>();
     const writeTools = conversationSession.writeTools;
     const unsubscribe = session.subscribe((event: unknown) => {
@@ -512,8 +497,8 @@ export async function startRun(request: RunRequest): Promise<void> {
             params: typed.args ?? {},
             status: execution?.status ?? (typed.isError ? "failed" : "executed"),
             summary: resultSummary(typed.result),
-            error: typed.isError ? resultSummary(typed.result) : undefined,
-            operation_id: execution?.operationId,
+            ...(typed.isError ? { error: resultSummary(typed.result) } : {}),
+            ...(execution?.operationId ? { operation_id: execution.operationId } : {}),
             requires_approval: isWriteTool(toolName(String(typed.toolName)), writeTools),
           },
         });
@@ -527,12 +512,8 @@ export async function startRun(request: RunRequest): Promise<void> {
       if (typed.type === "agent_settled") {
         if (typed.aborted || run.abortRequested) {
           terminal = true;
-          finishRun(run, "aborted", { reason: run.abortReason ?? "已按用户请求中止运行" });
+          finishRun(run, "aborted", { type: "run.aborted", data: { reason: run.abortReason ?? "已按用户请求中止运行" } });
           return;
-        }
-        if (run.retrying) {
-          run.retrying = false;
-          retryRequested = false;
         }
         const lastAssistant = [...session.messages].reverse().find((message: unknown) => {
           const record = message as Record<string, unknown>;
@@ -547,31 +528,53 @@ export async function startRun(request: RunRequest): Promise<void> {
           if (contract) {
             terminal = true;
             const toolExecutionsSnapshot = Array.from(toolExecutions.values());
-            const stepsTaken = toolExecutionsSnapshot.map((execution) => ({
-              order: 0,
+            const stepsTaken = toolExecutionsSnapshot.map((execution, index) => {
+              const status: DiagnosisStepStatus = execution.status === "failed"
+                ? "failed"
+                : execution.status === "rejected"
+                  ? "skipped"
+                  : "completed";
+              return {
+              order: index + 1,
               title: execution.tool,
               tool: execution.tool,
               tool_call_id: execution.id,
               operation_id: execution.operationId ?? "",
-              status: execution.status === "executed" ? "completed" : execution.status,
-            }));
+                status,
+              };
+            });
             const auditedContract = { ...contract, steps_taken: stepsTaken };
             finishRun(run, "completed", {
-              message: { role: "assistant", content: assistantText, status: "complete" },
-              summary: contract.summary,
-              contract: auditedContract,
-              steps_taken: toolExecutionsSnapshot,
+              type: "run.completed",
+              data: {
+                message: assistantMessage(request, assistantText),
+                summary: contract.summary,
+                contract: auditedContract,
+                steps_taken: stepsTaken,
+              },
             });
           } else if (!retryRequested) {
             retryRequested = true;
-            run.retrying = true;
-            void promptFor("上一次最终回答不是合法的诊断 JSON，或缺少 root_causes/steps_taken/remediation/summary。请重新输出且只输出符合契约的 JSON。", false);
+            void (activePrompt ?? Promise.resolve()).then(() => {
+              if (terminal) return;
+              const retryText = "上一次最终回答不是合法的诊断 JSON，或缺少 root_causes/steps_taken/remediation/summary。请重新输出且只输出符合契约的 JSON。";
+              return session.isStreaming
+                ? session.followUp(retryText).catch((error: unknown) => {
+                    logError("diagnosis_retry", error);
+                  })
+                : session.prompt(retryText, { streamingBehavior: "followUp" }).catch((error: unknown) => {
+                    logError("diagnosis_retry", error);
+                  });
+            });
           } else {
             terminal = true;
             finishRun(run, "failed", {
-              error: "diagnosis_contract_invalid",
-              message: "Agent 诊断输出连续两次不是合法 JSON，未写回诊断；可重试一次只读诊断。",
-              retryable: false,
+              type: "run.failed",
+              data: {
+                error: "diagnosis_contract_invalid",
+                message: "Agent 诊断输出连续两次不是合法 JSON，未写回诊断；可重试一次只读诊断。",
+                retryable: false,
+              },
             });
           }
           return;
@@ -579,38 +582,49 @@ export async function startRun(request: RunRequest): Promise<void> {
         terminal = true;
         {
           finishRun(run, "completed", {
-            message: { role: "assistant", content: assistantText, status: "complete" },
-            summary: assistantText,
+            type: "run.completed",
+            data: {
+              message: assistantMessage(request, assistantText),
+              summary: assistantText,
+            },
           });
         }
       }
     });
 
     const promptFor = (retryText?: string, canComplete = true): Promise<void> => {
-      const promise = session.prompt(retryText ?? request.prompt).then(() => {
+      const promptOptions = session.isStreaming ? { streamingBehavior: "followUp" as const } : undefined;
+      const promise = session.prompt(retryText ?? request.prompt, promptOptions).then(() => {
         if (terminal) {
           unsubscribe();
         } else if (canComplete && !retryRequested && !run.abortRequested) {
           unsubscribe();
           terminal = true;
           finishRun(run, "completed", {
-            message: { role: "assistant", content: assistantText, status: "complete" },
-            summary: assistantText,
+            type: "run.completed",
+            data: {
+              message: assistantMessage(request, assistantText),
+              summary: assistantText,
+            },
           });
         }
       }).catch((error: unknown) => {
         unsubscribe();
         logError("run_prompt", error);
         terminal = true;
-        finishRun(run, "failed", { error: error instanceof Error ? error.message : String(error), retryable: true });
+        finishRun(run, "failed", {
+          type: "run.failed",
+          data: { error: error instanceof Error ? error.message : String(error), retryable: true },
+        });
       });
+      activePrompt = promise;
       run.prompt = promise;
       return promise;
     };
     void promptFor();
   } catch (error) {
     logError("create_session", error);
-    finishRun(run, "failed", { error: error instanceof Error ? error.message : String(error) });
+    finishRun(run, "failed", { type: "run.failed", data: { error: error instanceof Error ? error.message : String(error) } });
   }
 }
 
@@ -650,7 +664,7 @@ export async function abortRun(runID: string): Promise<void> {
     await session?.session.abort();
     return;
   }
-  finishRun(run, "aborted", { reason: "已请求中止" });
+  finishRun(run, "aborted", { type: "run.aborted", data: { reason: "已请求中止" } });
 }
 
 export function subscribeRunEvents(runID: string, client: ServerResponse): void {
@@ -666,6 +680,12 @@ export function subscribeRunEvents(runID: string, client: ServerResponse): void 
   client.on("close", () => {
     run.clients.delete(client);
   });
+}
+
+export function validateRunRequest(value: unknown): { ok: true; request: RunRequest } | { ok: false; status: number; code: string; message: string } {
+  const result = validateAgentRunRequest(value);
+  if (result.ok) return { ok: true, request: result.request };
+  return { ok: false, status: 400, code: "invalid_request", message: result.message };
 }
 
 export function evictIdleSessions(now = Date.now()): number {

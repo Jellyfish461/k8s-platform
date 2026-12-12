@@ -195,9 +195,12 @@ export function streamMockRun({
           "tool.finished",
           {
             tool_call_id: toolCallId,
+            tool: toolName,
+            params,
             status,
             summary,
-            operation_id: operationId,
+            ...(operationId ? { operation_id: operationId } : {}),
+            requires_approval: status === "waiting_approval",
           },
           run.id,
         ),
@@ -286,7 +289,6 @@ export function streamMockRun({
     diagnosis.run_id = run.id;
     schedule(4550, () => {
       demoDiagnoses.push(diagnosis);
-      onEvent(event("diagnosis.completed", { diagnosis }, run.id));
     });
   }
 

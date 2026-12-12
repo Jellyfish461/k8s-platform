@@ -881,6 +881,20 @@ func (e *strictEnvironment) assertOperationUpdates(t *testing.T, runID, operatio
 		if envelope.Type != "tool.finished" {
 			continue
 		}
+		toolFinishedKeys := map[string]struct{}{
+			"tool_call_id": {}, "tool": {}, "params": {}, "status": {}, "summary": {},
+			"operation_id": {}, "error": {}, "requires_approval": {},
+		}
+		for name := range envelope.Data {
+			if _, found := toolFinishedKeys[name]; !found {
+				t.Fatalf("strict operation tool.finished has unknown field %s: %+v", name, envelope.Data)
+			}
+		}
+		for _, name := range []string{"tool_call_id", "tool", "params", "status", "summary", "requires_approval"} {
+			if _, found := envelope.Data[name]; !found {
+				t.Fatalf("strict operation tool.finished missing %s: %+v", name, envelope.Data)
+			}
+		}
 		operationValue, _ := envelope.Data["operation_id"].(string)
 		toolValue, _ := envelope.Data["tool"].(string)
 		statusValue, _ := envelope.Data["status"].(string)
@@ -1135,13 +1149,14 @@ func (e *strictEnvironment) startRunAndCollect(t *testing.T, token, mode, prompt
 	var run map[string]any
 	status := e.doJSON(t, http.MethodPost, e.platform.URL+"/api/v1/runs", token, string(body), &run)
 	if status != http.StatusAccepted {
-		t.Fatalf("start strict run status %d body %+v", status, run)
+		t.Fatalf("start strict run status %d body %+v; agent logs %s", status, run, e.agent.logs.String())
 	}
 	runID, _ := run["id"].(string)
 	events := e.collectRunEvents(t, token, runID)
 	if len(events) == 0 {
 		t.Fatalf("strict run %s produced no SSE events; agent logs %s", runID, e.agent.logs.String())
 	}
+	verifyStrictRunEventContracts(t, runID, events)
 	final, _ := e.getRun(t, token, runID)
 	return final, events
 }
@@ -1189,6 +1204,96 @@ func (e *strictEnvironment) collectRunEvents(t *testing.T, token, runID string) 
 	}
 	t.Fatalf("strict SSE ended without terminal event: %+v", events)
 	return nil
+}
+
+func verifyStrictRunEventContracts(t *testing.T, runID string, events []map[string]any) {
+	t.Helper()
+	dataKeys := map[string][]string{
+		"message.delta": {"message_id", "delta"},
+		"tool.started":  {"tool_call_id", "tool", "params", "status", "risk", "requires_approval"},
+		"tool.finished": {"tool_call_id", "tool", "params", "status", "summary", "requires_approval", "operation_id", "error"},
+		"run.status":    {"status", "message"},
+		"run.completed": {"message", "diagnosis", "summary", "contract", "steps_taken"},
+		"run.aborted":   {"reason"},
+		"run.failed":    {"error", "message", "retryable"},
+	}
+	requiredDataKeys := map[string][]string{
+		"message.delta": {"message_id", "delta"},
+		"tool.started":  {"tool_call_id", "tool", "params", "status", "risk", "requires_approval"},
+		"tool.finished": {"tool_call_id", "tool", "params", "status", "summary", "requires_approval"},
+		"run.status":    {"status"},
+		"run.aborted":   {"reason"},
+		"run.failed":    {"error"},
+	}
+	for index, event := range events {
+		if len(event) != 5 {
+			t.Fatalf("strict event %d has unexpected envelope fields: %+v", index, event)
+		}
+		for _, name := range []string{"run_id", "seq", "at", "type", "data"} {
+			if _, found := event[name]; !found {
+				t.Fatalf("strict event %d missing envelope field %s: %+v", index, name, event)
+			}
+		}
+		eventRunID, _ := event["run_id"].(string)
+		sequence, _ := event["seq"].(float64)
+		timestamp, _ := event["at"].(string)
+		kind, _ := event["type"].(string)
+		data, _ := event["data"].(map[string]any)
+		if eventRunID != runID || sequence != float64(index) {
+			t.Fatalf("strict event %d has wrong identity: run_id=%s seq=%v", index, eventRunID, event["seq"])
+		}
+		if _, err := time.Parse(time.RFC3339Nano, timestamp); err != nil {
+			t.Fatalf("strict event %d has invalid timestamp %q: %v", index, timestamp, err)
+		}
+		if data == nil {
+			t.Fatalf("strict %s event %d has non-object data: %+v", kind, index, event)
+		}
+		allowed, found := dataKeys[kind]
+		if !found {
+			t.Fatalf("strict event %d has unknown type %s", index, kind)
+		}
+		for _, name := range allowed {
+			if strictOptional(kind, name) {
+				continue
+			}
+			if _, found := data[name]; !found && strictRequired(requiredDataKeys[kind], name) {
+				t.Fatalf("strict %s event %d missing %s: %+v", kind, index, name, data)
+			}
+		}
+		for name := range data {
+			if !strictAllowed(allowed, name) {
+				t.Fatalf("strict %s event %d has unknown field %s: %+v", kind, index, name, data)
+			}
+		}
+	}
+}
+
+func strictRequired(required []string, name string) bool {
+	for _, item := range required {
+		if item == name {
+			return true
+		}
+	}
+	return false
+}
+
+func strictAllowed(allowed []string, name string) bool {
+	return strictRequired(allowed, name)
+}
+
+func strictOptional(kind, name string) bool {
+	switch kind {
+	case "run.status":
+		return name == "message"
+	case "run.completed":
+		return true
+	case "run.failed":
+		return name == "message" || name == "retryable"
+	case "tool.finished":
+		return name == "operation_id" || name == "error"
+	default:
+		return false
+	}
 }
 
 func (e *strictEnvironment) getRun(t *testing.T, token, runID string) (map[string]any, bool) {

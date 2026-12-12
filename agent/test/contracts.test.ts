@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+
+import { validateAgentRunRequest } from "../src/api/generated/contracts.js";
+
+const validRequest = {
+  run_id: "run-contract",
+  conversation_id: "conv-contract",
+  mode: "chat",
+  prompt: "检查 checkout-api",
+  user_id: "user-1",
+  user_role: "admin",
+  incident_id: "inc-1",
+  page_context: { route: "/incidents/inc-1", page_title: "故障详情" },
+  context: {
+    targets: ["business"],
+    namespaces: ["business"],
+    incident: {
+      id: "inc-1",
+      title: "checkout-api CrashLoopBackOff",
+      status: "open",
+      severity: "critical",
+      namespace: "business",
+      workload: "checkout-api",
+      node: "k8s-worker1",
+      summary: "12 次重启",
+      signals: [{ kind: "alert", message: "CrashLoopBackOff" }],
+      rule_diagnosis: { summary: "配置引用缺失" },
+      timeline: [{ title: "告警触发" }],
+      knowledge_refs: [{ ref: "kb-sop-crashloop", body: "先检查 envFrom" }],
+    },
+    page_context: { route: "/incidents/inc-1", page_title: "故障详情" },
+  },
+  mcp_token: "mcp-token",
+  mcp_token_expires_at: "2026-12-12T10:00:00Z",
+  previous: [{ role: "user", content: "上一轮问题" }],
+};
+
+assert.equal(validateAgentRunRequest(validRequest).ok, true);
+
+const cases = [
+  { path: "run_id" },
+  { path: "conversation_id" },
+  { path: "mode" },
+  { path: "prompt" },
+  { path: "user_id" },
+  { path: "mcp_token" },
+] as const;
+
+for (const { path } of cases) {
+  const request = structuredClone(validRequest) as Record<string, unknown>;
+  delete request[path];
+  const result = validateAgentRunRequest(request);
+  assert.equal(result.ok, false);
+  assert.ok(result.ok === false && result.message.includes(`request.${path} is required`));
+}
+
+const invalidCases = [
+  {
+    name: "mode enum",
+    request: { ...validRequest, mode: "inspect" },
+    expected: "request.mode must be one of chat, diagnose",
+  },
+  {
+    name: "empty prompt",
+    request: { ...validRequest, prompt: "" },
+    expected: "request.prompt must be at least 1 characters",
+  },
+  {
+    name: "unknown top-level field",
+    request: { ...validRequest, internal_flag: true },
+    expected: "request.internal_flag is unknown",
+  },
+  {
+    name: "unknown context field",
+    request: {
+      ...validRequest,
+      context: { ...validRequest.context, hidden_token: "value" },
+    },
+    expected: "request.context.hidden_token is unknown",
+  },
+] as const;
+
+for (const { name, request, expected } of invalidCases) {
+  const result = validateAgentRunRequest(request);
+  assert.equal(result.ok, false, name);
+  assert.ok(result.ok === false && result.message.includes(expected), name);
+}
+
+console.log("agent run request contract table tests passed");

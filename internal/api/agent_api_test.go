@@ -93,13 +93,13 @@ func TestAgentRunPersistsEventsMessagesAndReplaysSSE(t *testing.T) {
 		`data: {"tool_call_id":"tc-1","tool":"mcp__platform__list_incidents","params":{"status":"open"},"status":"running","risk":"read","requires_approval":false}`,
 		``,
 		`event: tool.finished`,
-		`data: {"tool_call_id":"tc-1","tool":"mcp__platform__list_incidents","params":{"status":"open"},"status":"executed","summary":"返回 2 个故障"}`,
+		`data: {"tool_call_id":"tc-1","tool":"mcp__platform__list_incidents","params":{"status":"open"},"status":"executed","summary":"返回 2 个故障","requires_approval":false}`,
 		``,
 		`event: message.delta`,
 		`data: {"message_id":"run-assistant","delta":"当前"}`,
 		``,
 		`event: run.completed`,
-		`data: {"message":{"role":"assistant","content":"当前有两个故障。","status":"complete"},"summary":"当前有两个故障。"}`,
+		`data: {"message":{"id":"msg-fake","conversation_id":"conv-fake","role":"assistant","content":"当前有两个故障。","status":"complete","created_at":"2026-12-12T10:00:00Z"},"summary":"当前有两个故障。"}`,
 		``,
 	}, "\n")
 
@@ -116,6 +116,7 @@ func TestAgentRunPersistsEventsMessagesAndReplaysSSE(t *testing.T) {
 		t.Fatalf("agent starts = %d, want 1", len(harness.agentClient.starts))
 	}
 	agentRequest := harness.agentClient.starts[0]
+	validateContractJSON(t, loadContractSchemas(t), "AgentRunRequest", mustContractJSON(t, agentRequest))
 	sessionIdentity, err := harness.sessionSigner.Verify(agentRequest.MCPToken)
 	if err != nil {
 		t.Fatalf("verify MCP token: %v", err)
@@ -232,7 +233,10 @@ func TestAgentDiagnoseParsesContractAndWritesBack(t *testing.T) {
 	}
 	contractRaw, _ := json.Marshal(contract)
 	payload, _ := json.Marshal(map[string]any{
-		"message":  map[string]any{"role": "assistant", "content": string(contractRaw), "status": "complete"},
+		"message": map[string]any{
+			"id": "msg-fake", "conversation_id": "conv-fake", "role": "assistant",
+			"content": string(contractRaw), "status": "complete", "created_at": "2026-12-12T10:00:00Z",
+		},
 		"contract": json.RawMessage(contractRaw),
 		"summary":  "Deployment 配置异常导致容器启动失败",
 	})
@@ -241,7 +245,7 @@ func TestAgentDiagnoseParsesContractAndWritesBack(t *testing.T) {
 		`data: {"tool_call_id":"tc-1","tool":"mcp__platform__describe_resource","params":{"namespace":"business"},"status":"running","risk":"read","requires_approval":false}`,
 		``,
 		`event: tool.finished`,
-		`data: {"tool_call_id":"tc-1","tool":"mcp__platform__describe_resource","status":"executed","summary":"描述 Deployment","operation_id":"` + operation.ID + `"}`,
+		`data: {"tool_call_id":"tc-1","tool":"mcp__platform__describe_resource","params":{"namespace":"business"},"status":"executed","summary":"描述 Deployment","operation_id":"` + operation.ID + `","requires_approval":false}`,
 		``,
 		`event: run.completed`,
 		`data: ` + string(payload),
@@ -296,7 +300,7 @@ func TestAgentDiagnoseInvalidContractFailsExplicitly(t *testing.T) {
 	incident := seedIncident(t, harness.repo, "invalid contract", "open", "warning")
 	harness.agentClient.stream = strings.Join([]string{
 		`event: run.completed`,
-		`data: {"message":{"role":"assistant","content":"not json","status":"complete"},"summary":"not json"}`,
+		`data: {"message":{"id":"msg-invalid","conversation_id":"conv-invalid","role":"assistant","content":"not json","status":"complete","created_at":"2026-12-12T10:00:00Z"},"summary":"not json"}`,
 		``,
 	}, "\n")
 	token := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
