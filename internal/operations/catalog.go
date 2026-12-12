@@ -455,6 +455,16 @@ func Catalog() []ToolDefinition {
 	return catalog
 }
 
+func WriteToolNames() []string {
+	names := make([]string, 0)
+	for _, definition := range toolCatalog {
+		if definition.Write {
+			names = append(names, definition.Name)
+		}
+	}
+	return names
+}
+
 func LookupTool(name string) (ToolDefinition, bool) {
 	for _, definition := range toolCatalog {
 		if definition.Name == name {

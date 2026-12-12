@@ -53,6 +53,24 @@ func TestToolCatalogDecodeUsesDefinition(t *testing.T) {
 	}
 }
 
+func TestWriteToolNamesDeriveFromCatalog(t *testing.T) {
+	expected := make(map[string]bool)
+	for _, definition := range Catalog() {
+		if definition.Write {
+			expected[definition.Name] = true
+		}
+	}
+	actual := WriteToolNames()
+	if len(actual) != len(expected) {
+		t.Fatalf("write tool count = %d, expected %d", len(actual), len(expected))
+	}
+	for _, name := range actual {
+		if !expected[name] {
+			t.Fatalf("unexpected write tool %s", name)
+		}
+	}
+}
+
 func TestAddingToolRequiresOnlyDefinitionAndHandler(t *testing.T) {
 	definition := ToolDefinition{
 		Name:        "test_probe",

@@ -39,8 +39,10 @@ intentionally implemented alongside it:
 `mcp-server` exposes MCP Streamable HTTP at `POST /mcp`. It accepts either the
 same internal token (initiator `system`) or a platform-issued session token
 (initiator `agent:<conversation_id>`). `initialize`, `tools/list`,
-`tools/call`, and `ping` are supported; every `tools/call` creates an
-`executing` operation and completes it as `succeeded` or `failed`.
+`tools/call`, and `ping` are supported. Executable `tools/call` creates an
+operation and completes it as `succeeded` or `failed`; guardrail and
+diagnose-mode rejections persist a terminal `failed` operation with a reason,
+while invalid arguments are rejected without creating an operation.
 Read-only tools include `list_incidents`, `get_incident`, and `get_events`
 (namespace / pod / time range over converged Warning event signals).
 

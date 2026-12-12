@@ -203,7 +203,7 @@ func (s *server) listOperations(c *gin.Context) {
 		return
 	}
 	tools := queryList(c, "tool")
-	if !validValues(tools, "scale_workload", "restart_workload", "delete_pod", "rollback_workload", "exec_in_pod") {
+	if !validValues(tools, operations.WriteToolNames()...) {
 		writeError(c, http.StatusBadRequest, "invalid_request", "tool 取值不合法")
 		return
 	}

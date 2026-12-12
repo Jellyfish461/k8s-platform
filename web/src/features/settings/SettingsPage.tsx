@@ -31,7 +31,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 
 import { ApiError } from "@/api/client";
-import { protectedNamespaces } from "@/api/generated/operations";
+import { operationTools, protectedNamespaces } from "@/api/generated/operations";
 import { api } from "@/api/endpoints";
 import type { Role, Setting, User } from "@/api/types";
 import type { CreateUserRequest, ResetPasswordRequest } from "@/api/types";
@@ -78,12 +78,7 @@ function snapshot(enabled: boolean, whitelist: WhitelistEntry[]): string {
   });
 }
 
-const commonTools = [
-  "restart_workload",
-  "delete_pod",
-  "scale_workload",
-  "rollback_workload",
-];
+const commonTools = operationTools.filter((tool) => tool !== "exec_in_pod");
 
 export function SettingsPage() {
   const { user } = useAuth();

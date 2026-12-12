@@ -53,6 +53,9 @@ export const operations = [
   { operationId: "abortAgentRun", method: "POST", path: "/api/v1/runs/{runId}/abort", summary: "中止运行", real: false, mockHandler: true },
 ] as const;
 
+export const operationTools = ["scale_workload","restart_workload","delete_pod","rollback_workload","exec_in_pod"] as const;
+export type OperationTool = (typeof operationTools)[number];
+
 export type Operation = (typeof operations)[number];
 export type OperationId = (typeof operations)[number]["operationId"];
 export type MockHandlerOperationId = Extract<Operation, { mockHandler: true }>["operationId"];
