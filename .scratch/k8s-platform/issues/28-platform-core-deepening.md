@@ -129,26 +129,26 @@
 
 走读里七个 Strong 候选之外的十项在这张票里的去向：“组装只做一次”已在阶段 1 完成，“Web 契约是单向的”已在阶段 6、7 完成，死 interface 的一部分已随阶段 4、6 删除；其余在这里。
 
-- [ ] 每种中间件一个 module：采集、阈值、状态判定同处；采集器发出带类型的读数与阈值判定，巡检直接消费，不再按字符串键二次解读；阈值不再以零值传入后被丢弃；注册表若只有一个实现，就去掉这层假想 seam
-- [ ] Kafka、MySQL、Nginx 采集器各有直接测试（今天没有）；真实采集器接到巡检的路径有测试（今天只有重新类型化的假采集器）；SPDY exec 的两份实现合一
-- [ ] 巡检排期与 `docs/DESIGN.md` §8 一致：核实后不符就补齐，相符就在评论里写明依据
-- [ ] 诊断规则与抑制规则共用一个规则集 module：字符串列表类型、all / any 校验、匹配递归、记录序列化、seed 循环、upsert 只写一次，只有两个求值函数不同；收敛接抑制的路径有测试（今天没有测试覆盖）
-- [ ] 护栏判定有自己的表示：护栏拦截、参数非法、模式拒绝三种审计结果可区分；拦截原因有写入方；“被护栏拦截”不再是永不置位的字段
-- [ ] 审批 → 执行 → 回写与工具卡片投影只有一个 owner：`tool.finished` 只有一个产出形状（今天是两个生产者、载荷不同）；状态到卡片的映射只有一份；通知通道满了不丢，断开后能恢复
-- [ ] 一个签名器、一个发起者类型：两种签名器合一；哪种凭据在哪被接受、产生什么主体，只在一处判定；角色的审批 / 管理判定用起来或删除；发起者的拼装与前缀解析收成一个类型
-- [ ] 可观测查询模板与传输分离：故障范围的查询模板挪到用它的地方；mcp-server 不再带着用不到的事件提供者；日志查询的九个位置参数收成结构；两个目标解析函数合一或写明差异
-- [ ] 知识条目可见性只判一次：草稿可见性只在 SQL 或只在服务层判一处；MCP 侧不再用魔法字符串表示系统角色
-- [ ] 死 interface 清零：没有调用方的辅助函数（只做转发的写入判定等）删除
+- [x] 每种中间件一个 module：采集、阈值、状态判定同处；采集器发出带类型的读数与阈值判定，巡检直接消费，不再按字符串键二次解读；阈值不再以零值传入后被丢弃；注册表若只有一个实现，就去掉这层假想 seam
+- [x] Kafka、MySQL、Nginx 采集器各有直接测试（今天没有）；真实采集器接到巡检的路径有测试（今天只有重新类型化的假采集器）；SPDY exec 的两份实现合一
+- [x] 巡检排期与 `docs/DESIGN.md` §8 一致：核实后不符就补齐，相符就在评论里写明依据
+- [x] 诊断规则与抑制规则共用一个规则集 module：字符串列表类型、all / any 校验、匹配递归、记录序列化、seed 循环、upsert 只写一次，只有两个求值函数不同；收敛接抑制的路径有测试（今天没有测试覆盖）
+- [x] 护栏判定有自己的表示：护栏拦截、参数非法、模式拒绝三种审计结果可区分；拦截原因有写入方；“被护栏拦截”不再是永不置位的字段
+- [x] 审批 → 执行 → 回写与工具卡片投影只有一个 owner：`tool.finished` 只有一个产出形状（今天是两个生产者、载荷不同）；状态到卡片的映射只有一份；通知通道满了不丢，断开后能恢复
+- [x] 一个签名器、一个发起者类型：两种签名器合一；哪种凭据在哪被接受、产生什么主体，只在一处判定；角色的审批 / 管理判定用起来或删除；发起者的拼装与前缀解析收成一个类型
+- [x] 可观测查询模板与传输分离：故障范围的查询模板挪到用它的地方；mcp-server 不再带着用不到的事件提供者；日志查询的九个位置参数收成结构；两个目标解析函数合一或写明差异
+- [x] 知识条目可见性只判一次：草稿可见性只在 SQL 或只在服务层判一处；MCP 侧不再用魔法字符串表示系统角色
+- [x] 死 interface 清零：没有调用方的辅助函数（只做转发的写入判定等）删除
 
 ### 阶段 9 · 整单验收
 
-- [ ] `make lint`、`make test`、`make build` 全绿；CI 全绿；真实 PG 测试与严格套件在 CI 里没有跳过
-- [ ] 严格套件的场景清单齐了：聊天、一键诊断（含上下文到达）、审批主路径、审批后触发失败、模式策略、自动执行、信号主路径、护栏（含拦截记录）
-- [ ] 全文检索复核：无手写存储 fake、无联合存储 interface、无对仓库的类型断言、无手列工具清单、无手写真实切片名单与开关判定、状态与迁移只在 owner module、`diagnosis.completed` 为 0 处
-- [ ] 文档与实现一致：`docs/DESIGN.md`（§15 写明两条缝、严格套件的形态与允许的替身；§5.2 生命周期；§6 工具策略双重实施）、`README.md`、`api/README.md`（声称的“生成的 mock handler”与“每端点开关”属实）、`GLOSSARY.md`（新术语入表）逐条核对并更新
+- [x] `make lint`、`make test`、`make build` 全绿；CI 全绿；真实 PG 测试与严格套件在 CI 里没有跳过
+- [x] 严格套件的场景清单齐了：聊天、一键诊断（含上下文到达）、审批主路径、审批后触发失败、模式策略、自动执行、信号主路径、护栏（含拦截记录）
+- [x] 全文检索复核：无手写存储 fake、无联合存储 interface、无对仓库的类型断言、无手列工具清单、无手写真实切片名单与开关判定、状态与迁移只在 owner module、`diagnosis.completed` 为 0 处
+- [x] 文档与实现一致：`docs/DESIGN.md`（§15 写明两条缝、严格套件的形态与允许的替身；§5.2 生命周期；§6 工具策略双重实施）、`README.md`、`api/README.md`（声称的“生成的 mock handler”与“每端点开关”属实）、`GLOSSARY.md`（新术语入表）逐条核对并更新
 - [ ] 演示 #1–#5 按 `docs/DEMO.md` 仍可复现；需要连运维机，须用户授权后做，未获授权时在评论里写明并转 `ready-for-human`
 - [ ] 每条通过点在评论里都有证据（测试名、命令输出摘要、CI 链接或提交号）
-- [ ] 提交前检查：无密钥、无内网地址（仓库公开）
+- [x] 提交前检查：无密钥、无内网地址（仓库公开）
 
 ## 测试标准
 
@@ -203,3 +203,5 @@
 - 2026-12-11 22:00 +08:00: Stage 0 complete. Main fixture commit `e100893`; lint fix `bd99e11`; CI Redis auth fixture fix `03428dc`. Local `make lint`, `make test`, and `make build` passed. CI run [48796603556](https://github.com/Jellyfish461/k8s-platform/actions/runs/48796603556) is green; `go test -race ./...` reports real-fixture packages executed with no SKIP, including `internal/store`, `internal/convergence`, `internal/inspection`, `internal/mcp`, `internal/middleware`, and `internal/api`. Tests: `TestOperationApprovalInvariantsAgainstPostgres`, `TestConcurrentOperationTransitionHasOneWinner`, `TestResolvedAlertIncidentClosesAutomatically`, `TestFindGroupIncidentPrefersMostRecentActive`, `TestIncidentLifecycleAndGroupingAgainstPostgres`, `TestIncidentGroupDimensionsAgainstPostgres`, `TestRedisWindowStoreRoundTrip`, `TestConvergenceWindowsAndRecurrenceAgainstRealPostgres`, `TestSchedulerRedisLockAgainstRealRedis`, `TestRedisRateLimiterAgainstRealRedis`, `TestRateLimitFailureFailsOpen`, `TestRedisCollectorRealConnection`.
 - 2026-12-12 +08:00: Stage 1 complete in commit `1f59213`. API and MCP storage tests now use the shared real PostgreSQL fixture through the same production assembly; handwritten API/MCP storage fakes and the dead internal session-token endpoint were removed. Added shared convergence/startup assembly tests, production message sequencing migration `00018_message_sequence.sql`, and feature-local storage model files. Local `make lint`, `make test`, and `make build` passed; focused real-PG suites for `internal/store`, `internal/bootstrap`, `internal/mcp`, and `internal/api` passed. Grep gates found no handwritten API/MCP storage fakes, no production aggregate `store.Repository` dependency, no repository type assertions, and no dead session-token endpoint. Representative tests include `TestNewConvergenceSuppressesSignals`, `TestExecuteStartupSeedsRulesAndReplaysEvents`, `TestPlanStartupWithoutSealing`, `TestAgentRunPersistsEventsMessagesAndReplaysSSE`, `TestFirstRegistrationCreatesAdministrator`, `TestOpenRegistrationCreatesViewerAndAdminPromotes`, `TestKnowledgeHybridSearchAndEmbeddingDegradation`, `TestInspectionReportAPIAuthAndRetrieval`, and `TestTargetAPIRoleAndCRUD`.
 - 2026-12-12 +08:00: Stage 2 complete in code commit `c05e06b`. The strict suite runs the real platform, mcp-server, and Node agent over HTTP/SSE/MCP with real PostgreSQL and scripted external replacements. It covers ordered chat events, diagnosis-mode policy, automatic execution, approval and timeline propagation, alert/event/inspection lifecycle, sealing recurrence, and guardrails. Local `make lint`, `make test`, and `make build` passed; `GIN_MODE=release go test ./internal/e2e -run TestStrictPlatformMCPAgentSuite -count=1 -timeout 3m -v` passed; `pnpm test:runtime` passed. CI run [48912155547](https://github.com/Jellyfish461/k8s-platform/actions/runs/48912155547) is green.
+- 2026-12-12 16:25 +08:00: Stage 8 complete in remote code commit `6b25a49` (local equivalent `18cde37`; first equivalent `7aeb19d`). Middleware modules own typed readings and threshold decisions; Kafka/MySQL/Nginx coverage is in `TestKafkaModuleReadsAndJudgesTypedMetrics`, `TestMySQLModuleReadsAndJudgesTypedMetrics`, and `TestNginxModuleReadsAndJudgesConfigTest`; inspection consumption is covered by `TestSchedulerRunOncePersistsReportAndFinding`. Shared rulesets are covered by `TestConditionsValidateAndMatchRecursively`, and suppression assembly retains `TestConvergenceAssemblyAndBuiltInSuppression`. Guardrails now distinguish `passed`, `guardrail_blocked`, `invalid_params`, and `mode_rejected`; MCP/API coverage includes `TestParseWriteArgumentsDetailedClassifiesGuardrail`, `TestMCPInvalidWriteDoesNotCreateOperation`, `TestMCPProtectedWritePersistsBlockedReason`, `TestMCPDiagnoseWritePersistsFailedWithoutExecution`, and `TestRemediationProtectedNamespacePersistsBlockedReason`; migration `00019_guardrail_mode_rejection.sql` is included. Unified signing/initiator, observability query templates, target resolution, and knowledge draft role visibility are covered by the focused suites, including `TestKnowledgeDraftVisibilityIsDecidedByRole`. `make lint`, `make test`, and `make build` passed on the final tree; CI run [48950996416](https://github.com/Jellyfish461/k8s-platform/actions/runs/48950996416) is green for `6b25a49`, including real PG/strict suite, agent contract/runtime with scripted fake LLM, web tests, and all image jobs.
+- 2026-12-12 16:25 +08:00: Stage 9 in progress. Final gates and CI are green. Grep gates report zero repository type assertions, zero aggregate store interface in production dependencies, zero `diagnosis.completed`, and zero handwritten `REAL_SLICE_OPERATIONS` outside generated files; operation tool allowlists and status comparisons now derive from `internal/operations`. Docs were updated for the configured close/seal window, event/inspection closure semantics, inspection schedule, executable-tool audit outcomes, and the guardrail-outcome glossary term. The six-service ops stack was refreshed from the final images and is healthy; smoke auth passed with initialized platform, registration closed, admin role, and three accounts. The scripted live demo did not get far enough to claim #1–#5: the unique Alertmanager webhook request was accepted, but automated incident lookup was inconclusive because the incident list does not embed signals and the title filter may not match. Next session must inspect the latest signals/details and platform logs before retrying, then complete demos #1–#5 and add per-checkbox evidence. Tests still use only the scripted fake LLM; live LLM is used only on the authorized ops deployment demo path.
