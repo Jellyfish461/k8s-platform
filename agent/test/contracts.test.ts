@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 
 import { validateAgentRunRequest } from "../src/api/generated/contracts.js";
+import { normalizeLLMBaseURL } from "../src/runtime.js";
 
 const validRequest = {
   run_id: "run-contract",
@@ -36,6 +37,11 @@ const validRequest = {
 };
 
 assert.equal(validateAgentRunRequest(validRequest).ok, true);
+
+assert.equal(normalizeLLMBaseURL(), "https://api.deepseek.com/v1");
+assert.equal(normalizeLLMBaseURL("https://llm.example.invalid"), "https://llm.example.invalid/v1");
+assert.equal(normalizeLLMBaseURL("https://llm.example.invalid/"), "https://llm.example.invalid/v1");
+assert.equal(normalizeLLMBaseURL("https://llm.example.invalid/v1/"), "https://llm.example.invalid/v1");
 
 const cases = [
   { path: "run_id" },

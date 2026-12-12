@@ -90,7 +90,7 @@ function createModelRuntime(): Promise<ModelRuntime> {
       const modelId = process.env.AGENT_LLM_MODEL ?? "platform-chat";
       runtime.registerProvider(providerId, {
         name: "k8s-platform",
-        baseUrl: process.env.AGENT_LLM_BASE_URL ?? "https://api.deepseek.com/v1",
+        baseUrl: normalizeLLMBaseURL(process.env.AGENT_LLM_BASE_URL),
         apiKey: apiKey ?? "",
         api: "openai-completions",
         authHeader: true,
@@ -114,6 +114,11 @@ function createModelRuntime(): Promise<ModelRuntime> {
     });
   }
   return sharedRuntime;
+}
+
+export function normalizeLLMBaseURL(value?: string): string {
+  const baseURL = (value ?? "https://api.deepseek.com").trim().replace(/\/+$/, "");
+  return baseURL.endsWith("/v1") ? baseURL : `${baseURL}/v1`;
 }
 
 async function fetchWriteToolNames(mcpToken: string): Promise<Set<string>> {
