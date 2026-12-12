@@ -1,7 +1,7 @@
 import { getToken } from "@/api/client";
+import { api } from "@/api/endpoints";
 import type { CreateRunRequest, RunEvent } from "@/api/types";
-import { mockRunContexts } from "@/api/mock/handlers";
-import { streamMockRun } from "@/api/mock/runEvents";
+import { mockEnabled } from "@/env";
 import type { AgentRun } from "@/api/types";
 
 export function subscribeRunEvents({
@@ -19,14 +19,28 @@ export function subscribeRunEvents({
   onDone?: () => void;
   onError?: (error: Error) => void;
 }): () => void {
-  if (mock) {
-    const original = mockRunContexts.get(run.id) ?? request;
-    return streamMockRun({
-      run,
-      request: original,
-      onEvent,
-      onDone,
-    });
+  if (mock && mockEnabled) {
+    let stopped = false;
+    let stop: () => void = () => {};
+    void (async () => {
+      const [{ mockRunContexts }, { streamMockRun }] = await Promise.all([
+        import("@/api/mock/handlers"),
+        import("@/api/mock/runEvents"),
+      ]);
+      const original = mockRunContexts.get(run.id) ?? request;
+      const nextStop = streamMockRun({
+        run,
+        request: original,
+        onEvent,
+        onDone,
+      });
+      if (stopped) nextStop();
+      else stop = nextStop;
+    })();
+    return () => {
+      stopped = true;
+      stop();
+    };
   }
 
   const controller = new AbortController();
@@ -45,10 +59,7 @@ async function consumeSse(
   onEvent: (event: RunEvent) => void,
 ) {
   const token = getToken();
-  const response = await fetch(`/api/v1/runs/${encodeURIComponent(runId)}/events`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-    signal,
-  });
+  const response = await api.streamAgentRunEvents(runId, signal);
   if (!response.ok || !response.body) {
     throw new Error(`事件流连接失败 (${response.status})`);
   }

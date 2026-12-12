@@ -163,7 +163,7 @@ export function useAgentRun({
         startedAt: new Date().toISOString(),
       });
       try {
-        const run = await api.startRun(request);
+        const run = await api.startAgentRun(request);
         stateRef.current = {
           ...initialState,
           run,
@@ -209,7 +209,7 @@ export function useAgentRun({
     if (!run) return;
     stopRef.current?.();
     try {
-      await api.abortRun(run.id);
+      await api.abortAgentRun(run.id);
     } finally {
       setState((current) => ({
         ...current,

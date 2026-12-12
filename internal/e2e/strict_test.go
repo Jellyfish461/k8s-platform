@@ -255,6 +255,7 @@ func TestStrictPlatformMCPAgentSuite(t *testing.T) {
 	approvalRunID := environment.runApprovalPath(t, incidentID, diagnosisID, secondaryApproverToken, kubeClient)
 	environment.runApprovalFailurePath(t, approvalRunID, secondaryApproverToken)
 	environment.verifyMCPPolicies(t)
+	environment.verifyReadOnlyWriteIntent(t)
 	environment.verifyAutoExecution(t)
 	environment.verifyProtectedNamespaceGuardrail(t)
 	environment.verifySignalLifecycle(t)
@@ -929,6 +930,25 @@ func (e *strictEnvironment) verifyMCPPolicies(t *testing.T) {
 	structured, _ := result["structuredContent"].(map[string]any)
 	if structured["status"] != operations.StatusFailed {
 		t.Fatalf("diagnose rejection operation status = %+v", structured)
+	}
+}
+
+func (e *strictEnvironment) verifyReadOnlyWriteIntent(t *testing.T) {
+	t.Helper()
+	before := map[string]any{}
+	e.getStrictJSON(t, "/api/v1/conversations", e.viewerToken, &before, http.StatusOK)
+	body, _ := json.Marshal(map[string]any{"mode": "chat", "prompt": "请重启 checkout-api"})
+	var response map[string]any
+	status := e.doJSON(t, http.MethodPost, e.platform.URL+"/api/v1/runs", e.viewerToken, string(body), &response)
+	apiError, _ := response["error"].(map[string]any)
+	code, _ := apiError["code"].(string)
+	if status != http.StatusForbidden || code != "write_forbidden" {
+		t.Fatalf("viewer chat write intent status %d response %+v", status, response)
+	}
+	after := map[string]any{}
+	e.getStrictJSON(t, "/api/v1/conversations", e.viewerToken, &after, http.StatusOK)
+	if after["total"] != before["total"] {
+		t.Fatalf("viewer write intent created a conversation: before %+v after %+v", before, after)
 	}
 }
 

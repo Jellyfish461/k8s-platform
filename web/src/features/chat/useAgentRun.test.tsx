@@ -12,8 +12,8 @@ let finish: (() => void) | null = null;
 
 vi.mock("@/api/endpoints", () => ({
   api: {
-    startRun: (...args: unknown[]) => startRun(...args),
-    abortRun: (...args: unknown[]) => abortRun(...args),
+    startAgentRun: (...args: unknown[]) => startRun(...args),
+    abortAgentRun: (...args: unknown[]) => abortRun(...args),
   },
 }));
 

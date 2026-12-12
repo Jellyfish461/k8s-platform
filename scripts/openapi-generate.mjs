@@ -24,8 +24,8 @@ const agentContractsPath = join(agentOutDir, "contracts.ts");
 const checkOnly = process.argv.includes("--check");
 const npx = process.platform === "win32" ? "npx.cmd" : "npx";
 
-const require = createRequire(join(root, "web", "package.json"));
-const parseYAML = require("yaml").parse;
+const webRequire = createRequire(join(root, "web", "package.json"));
+const parseYAML = webRequire("yaml").parse;
 
 mkdirSync(outDir, { recursive: true });
 
@@ -63,88 +63,83 @@ function generateSchema(targetPath) {
 }
 
 function parseOperations(source) {
+  const spec = parseYAML(source);
   const operations = [];
-  let inPaths = false;
-  let currentPath = null;
-  let current = null;
+  const seen = new Set();
 
-  const flush = () => {
-    if (current?.operationId && current.method && current.path) {
+  for (const [path, pathItem] of Object.entries(spec.paths ?? {})) {
+    for (const method of [
+      "get", "post", "put", "patch", "delete", "head", "options", "trace",
+    ]) {
+      const operation = pathItem[method];
+      if (!operation?.operationId) continue;
+      if (seen.has(operation.operationId)) {
+        throw new Error(`duplicate operationId: ${operation.operationId}`);
+      }
+      seen.add(operation.operationId);
+      const real = operation["x-real-slice"];
+      if (real !== undefined && typeof real !== "boolean") {
+        throw new Error(`x-real-slice must be boolean: ${operation.operationId}`);
+      }
       operations.push({
-        operationId: current.operationId,
-        method: current.method,
-        path: current.path,
-        summary: current.summary || "",
+        operationId: operation.operationId,
+        method: method.toUpperCase(),
+        path,
+        summary: operation.summary || "",
+        real: real === true,
       });
     }
-    current = null;
-  };
-
-  for (const rawLine of source.split(/\r?\n/)) {
-    if (rawLine === "paths:") {
-      inPaths = true;
-      continue;
-    }
-    if (inPaths && rawLine === "components:") {
-      break;
-    }
-    if (!inPaths) {
-      continue;
-    }
-
-    const pathMatch = rawLine.match(/^ {2}(\/[^:]+):\s*$/);
-    if (pathMatch) {
-      flush();
-      currentPath = pathMatch[1];
-      continue;
-    }
-
-    const methodMatch = rawLine.match(
-      /^ {4}(get|post|put|patch|delete|head|options|trace):\s*$/,
-    );
-    if (methodMatch) {
-      flush();
-      current = {
-        method: methodMatch[1].toUpperCase(),
-        path: currentPath,
-        operationId: null,
-        summary: "",
-      };
-      continue;
-    }
-
-    const operationMatch = rawLine.match(/^ {6}operationId:\s*([A-Za-z0-9_.-]+)\s*$/);
-    if (operationMatch && current) {
-      current.operationId = operationMatch[1];
-      continue;
-    }
-
-    const summaryMatch = rawLine.match(/^ {6}summary:\s*(.+?)\s*$/);
-    if (summaryMatch && current) {
-      current.summary = summaryMatch[1].replace(/^['"]|['"]$/g, "");
-    }
   }
-  flush();
 
-  const seen = new Set();
-  for (const operation of operations) {
-    if (seen.has(operation.operationId)) {
-      throw new Error(`duplicate operationId: ${operation.operationId}`);
-    }
-    seen.add(operation.operationId);
-  }
   if (operations.length === 0) {
     throw new Error("no operations found in api/openapi.yaml");
   }
   return operations;
 }
 
-function renderOperations(operations) {
+function parseMockHandlerIds() {
+  const source = readFileSync(
+    join(root, "web", "src", "api", "mock", "handlers.ts"),
+    "utf8",
+  );
+  return new Set([...source.matchAll(/gate\("([A-Za-z0-9_.-]+)"/g)].map((match) => match[1]));
+}
+
+function parseProtectedNamespaces() {
+  const source = readFileSync(
+    join(root, "internal", "operations", "policy.go"),
+    "utf8",
+  );
+  const isProtectedBody = source.match(
+    /func IsProtectedNamespace\(namespace string\) bool \{\s*return namespace == ([^}]+)\}/,
+  );
+  if (!isProtectedBody) {
+    throw new Error("cannot derive protected namespaces from operations policy");
+  }
+  const names = [...isProtectedBody[1].matchAll(/([A-Za-z0-9_]+)/g)]
+    .map((match) => match[1])
+    .filter((name) => name.startsWith("Target"));
+  if (names.length === 0) {
+    throw new Error("operations policy has no protected namespaces");
+  }
+  return names.map((name) => {
+    const match = source.match(new RegExp(`const (?:\\([^)]*?)?${name}\\s+=\\s+"([^"]+)"`)) ??
+      source.match(new RegExp(`${name}\\s+=\\s+"([^"]+)"`));
+    if (!match) throw new Error(`cannot resolve protected namespace constant: ${name}`);
+    return match[1];
+  });
+}
+
+function renderOperations(operations, mockHandlerIds, protectedNamespaces) {
   const rows = operations
     .map(
-      ({ operationId, method, path, summary }) =>
-        `  { operationId: ${JSON.stringify(operationId)}, method: ${JSON.stringify(method)}, path: ${JSON.stringify(path)}, summary: ${JSON.stringify(summary)} },`,
+      ({ operationId, method, path, summary, real }) =>
+        `  { operationId: ${JSON.stringify(operationId)}, method: ${JSON.stringify(method)}, path: ${JSON.stringify(path)}, summary: ${JSON.stringify(summary)}, real: ${real}, mockHandler: ${mockHandlerIds.has(operationId)} },`,
     )
+    .join("\n");
+  const operationMap = operations
+    .map((operation, index) =>
+      `  [${JSON.stringify(operation.operationId)}]: operations[${index}],`)
     .join("\n");
 
   return `// Code generated by scripts/openapi-generate.mjs. DO NOT EDIT.
@@ -154,7 +149,54 @@ export const operations = [
 ${rows}
 ] as const;
 
+export type Operation = (typeof operations)[number];
 export type OperationId = (typeof operations)[number]["operationId"];
+export type MockHandlerOperationId = Extract<Operation, { mockHandler: true }>["operationId"];
+
+const operationsById = {
+${operationMap}
+} as const;
+
+export function getOperation<T extends OperationId>(operationId: T): Extract<Operation, { operationId: T }> {
+  const operation = operationsById[operationId];
+  if (!operation) throw new Error(\`unknown operation: \${operationId}\`);
+  return operation as unknown as Extract<Operation, { operationId: T }>;
+}
+
+type PathParameterNames<Path extends string> =
+  Path extends \`\${string}{\${infer name}}/\${infer rest}\`
+    ? name | PathParameterNames<rest>
+    : Path extends \`\${string}{\${infer name}}\`
+      ? name
+      : never;
+
+export type OperationParameters<T extends OperationId> =
+  [PathParameterNames<Extract<Operation, { operationId: T }>["path"]>] extends [never]
+    ? Record<string, never>
+    : Record<PathParameterNames<Extract<Operation, { operationId: T }>["path"]>, string | number>;
+
+export function operationPath<T extends OperationId>(
+  operationId: T,
+  parameters: OperationParameters<T> = {} as OperationParameters<T>,
+): string {
+  return getOperation(operationId).path.replace(
+    /\{([^}]+)\}/g,
+    (_, name) => encodeURIComponent(String((parameters as Record<string, string | number>)[name])),
+  );
+}
+
+export function operationInit<T extends OperationId>(
+  operationId: T,
+  init: RequestInit = {},
+): RequestInit {
+  return { ...init, method: getOperation(operationId).method };
+}
+
+export const protectedNamespaces = ${JSON.stringify(protectedNamespaces)} as const;
+
+export function isProtectedNamespace(namespace: string): boolean {
+  return (protectedNamespaces as readonly string[]).includes(namespace);
+}
 `;
 }
 
@@ -274,7 +316,9 @@ export function validateAgentRunRequest(value: unknown): { ok: true; request: Ag
 
 const spec = readFileSync(specPath, "utf8");
 const operations = parseOperations(spec);
-const renderedOperations = renderOperations(operations);
+const mockHandlerIds = parseMockHandlerIds();
+const protectedNamespaces = parseProtectedNamespaces();
+const renderedOperations = renderOperations(operations, mockHandlerIds, protectedNamespaces);
 
 if (checkOnly) {
   const tempDir = mkdtempSync(join(tmpdir(), "k8s-platform-openapi-"));

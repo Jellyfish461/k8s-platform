@@ -311,6 +311,10 @@ func (s *server) startAgentRun(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_request", "mode 只能是 chat 或 diagnose")
 		return
 	}
+	if identity.Role == auth.RoleViewer && operations.IsWriteIntent(request.Prompt) {
+		writeError(c, http.StatusForbidden, "write_forbidden", "只读角色不能发起处置")
+		return
+	}
 	if request.Mode == "diagnose" && request.IncidentID == "" {
 		writeError(c, http.StatusBadRequest, "incident_required", "diagnose 模式必须关联故障")
 		return

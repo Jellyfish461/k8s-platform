@@ -205,8 +205,12 @@ PY
 
 echo "checking the shipped bundle for demo artefacts"
 if docker compose --project-name "$project" -f "$tmp_dir/compose.yml" --env-file "$tmp_dir/.env" \
-  exec -T web sh -c 'grep -R "演示账号\|PLATFORM_ADMIN_PASSWORD\|管理员密码" /usr/share/nginx/html' >/dev/null 2>&1; then
-  echo "production bundle still exposes demo credentials" >&2
+  exec -T web sh -c '
+    test -e /usr/share/nginx/html/mockServiceWorker.js ||
+      grep -R -E "mockRunContexts|streamMockRun|setupWorker|demoIncidents|演示账号|演示数据|PLATFORM_ADMIN_PASSWORD|管理员密码" \
+        /usr/share/nginx/html
+  ' >/dev/null 2>&1; then
+  echo "production bundle still contains mock code or demo data" >&2
   exit 1
 fi
 

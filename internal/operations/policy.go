@@ -29,6 +29,12 @@ const (
 
 var namespacePattern = regexp.MustCompile(`^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$`)
 
+var writeIntentPattern = regexp.MustCompile(`回滚|处置|恢复|重启|删除|扩容|缩容|执行`)
+
+func IsWriteIntent(prompt string) bool {
+	return writeIntentPattern.MatchString(prompt)
+}
+
 var transitions = map[string]map[string]bool{
 	StatusPendingApproval: {StatusApproved: true, StatusRejected: true},
 	StatusApproved:        {StatusExecuting: true},

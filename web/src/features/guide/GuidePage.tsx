@@ -12,6 +12,7 @@ import {
 import { Alert, Button } from "antd";
 import { Link, useSearchParams } from "react-router-dom";
 
+import { protectedNamespaces } from "@/api/generated/operations";
 import { useAuth } from "@/auth/AuthProvider";
 import { PageHead, StatusPill } from "@/components/Primitives";
 
@@ -165,8 +166,10 @@ export function GuidePage() {
           </div>
           <ul className="guide-list">
             <li>
-              <code>kube-system</code> 与 <code>monitoring</code> 的写入由工具层硬拒绝，
-              审批与白名单都不能绕过。
+              {protectedNamespaces.map((namespace) => (
+                <code key={namespace}>{namespace}</code>
+              ))}
+              的写入由工具层硬拒绝，审批与白名单都不能绕过。
             </li>
             <li>高风险操作默认进入审批；发起者不能审批自己的操作。</li>
             <li>低风险白名单自动执行默认关闭，开启后仍保留完整操作记录。</li>

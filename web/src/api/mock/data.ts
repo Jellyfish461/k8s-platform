@@ -1,3 +1,5 @@
+import { protectedNamespaces } from "@/api/generated/operations";
+
 import type {
   AgentRun,
   Conversation,
@@ -382,7 +384,7 @@ export const demoIncidents: Incident[] = [
     title: "k8s-worker2 NodeNotReady",
     status: "open",
     severity: "critical",
-    namespace: "kube-system",
+    namespace: protectedNamespaces[0],
     workload: "node/k8s-worker2",
     node: "k8s-worker2",
     target_id: "tgt-cluster-business",
@@ -875,7 +877,7 @@ export const demoSignalsByIncident: Record<string, Signal[]> = {
       count: 4,
       suppressed: false,
       labels: { node: "k8s-worker2" },
-      namespace: "kube-system",
+      namespace: protectedNamespaces[0],
       node: "k8s-worker2",
       target_id: "tgt-cluster-business",
       first_seen: minutesAgo(6),

@@ -9,7 +9,8 @@ import {
   type PropsWithChildren,
 } from "react";
 
-import { API_BASE, ApiError, request, setToken, clearToken, getToken } from "@/api/client";
+import { API_BASE, ApiError, setToken, clearToken, getToken } from "@/api/client";
+import { api } from "@/api/endpoints";
 import type { LoginResponse, RegisterRequest, User } from "@/api/types";
 
 interface AuthContextValue {
@@ -34,7 +35,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       return;
     }
     try {
-      const me = await request<User>("/auth/me", {}, "getCurrentUser");
+      const me = await api.getCurrentUser();
       setUser(me);
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) clearToken();
@@ -49,28 +50,14 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }, [refresh]);
 
   const login = useCallback(async (email: string, password: string) => {
-    const response = await request<LoginResponse>(
-      "/auth/login",
-      {
-        method: "POST",
-        body: JSON.stringify({ email, password }),
-      },
-      "login",
-    );
+    const response = await api.login(email, password);
     setToken(response.token);
     setUser(response.user);
     return response.user;
   }, []);
 
   const register = useCallback(async (input: RegisterRequest) => {
-    const response = await request<LoginResponse>(
-      "/auth/register",
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-      },
-      "register",
-    );
+    const response = await api.register(input);
     setToken(response.token);
     setUser(response.user);
     return response.user;
@@ -78,7 +65,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
   const logout = useCallback(async () => {
     try {
-      await request<void>("/auth/logout", { method: "POST" }, "logout");
+      await api.logout();
     } finally {
       clearToken();
       setUser(null);

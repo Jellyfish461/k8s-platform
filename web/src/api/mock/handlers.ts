@@ -1,6 +1,11 @@
-import { delay, http, HttpResponse, passthrough } from "msw";
+import { delay, http, HttpResponse, passthrough, type RequestHandler } from "msw";
 
-import type { OperationId } from "@/api/generated/operations";
+import {
+  isProtectedNamespace,
+  getOperation,
+  type MockHandlerOperationId,
+  type OperationId,
+} from "@/api/generated/operations";
 import type {
   AgentRun,
   Conversation,
@@ -770,7 +775,7 @@ export const handlers = [
     if (isResponse(user)) return user;
     if (user.role === "viewer") return forbidden();
     const body = (await request.json()) as CreateOperationRequest;
-    if (body.params.namespace === "kube-system" || body.params.namespace === "monitoring") {
+    if (isProtectedNamespace(String(body.params.namespace ?? ""))) {
       return error(409, "guardrail_blocked", "受保护命名空间禁止写入。");
     }
     const operation: Operation = {
@@ -1279,6 +1284,70 @@ export const handlers = [
     return HttpResponse.json(run);
   }),
 ];
+
+function handlerFor(operationId: MockHandlerOperationId): RequestHandler {
+  const operation = getOperation(operationId);
+  const path = `*/${operation.path
+    .replace(/^\//, "")
+    .replace(/\{([^}]+)\}/g, ":$1")}`;
+  const handler = handlers.find(
+    (candidate) =>
+      candidate.info.method === operation.method && candidate.info.path === path,
+  );
+  if (!handler) throw new Error(`missing mock handler: ${operationId}`);
+  return handler;
+}
+
+export const mockHandlers = {
+  healthz: handlerFor("healthz"),
+  login: handlerFor("login"),
+  getAuthBootstrap: handlerFor("getAuthBootstrap"),
+  register: handlerFor("register"),
+  getCurrentUser: handlerFor("getCurrentUser"),
+  logout: handlerFor("logout"),
+  listUsers: handlerFor("listUsers"),
+  createUser: handlerFor("createUser"),
+  updateUserRole: handlerFor("updateUserRole"),
+  resetUserPassword: handlerFor("resetUserPassword"),
+  listIncidents: handlerFor("listIncidents"),
+  getIncident: handlerFor("getIncident"),
+  closeIncident: handlerFor("closeIncident"),
+  createIncidentCaseDraft: handlerFor("createIncidentCaseDraft"),
+  createDiagnosis: handlerFor("createDiagnosis"),
+  getIncidentLogs: handlerFor("getIncidentLogs"),
+  getIncidentMetrics: handlerFor("getIncidentMetrics"),
+  listSignals: handlerFor("listSignals"),
+  listTargets: handlerFor("listTargets"),
+  createTarget: handlerFor("createTarget"),
+  getTarget: handlerFor("getTarget"),
+  updateTarget: handlerFor("updateTarget"),
+  deleteTarget: handlerFor("deleteTarget"),
+  testTargetConnection: handlerFor("testTargetConnection"),
+  getTargetStatus: handlerFor("getTargetStatus"),
+  listOperations: handlerFor("listOperations"),
+  getOperation: handlerFor("getOperation"),
+  createRemediationOperation: handlerFor("createRemediationOperation"),
+  approveOperation: handlerFor("approveOperation"),
+  rejectOperation: handlerFor("rejectOperation"),
+  listApprovals: handlerFor("listApprovals"),
+  getAutoExecutionSetting: handlerFor("getAutoExecutionSetting"),
+  updateAutoExecutionSetting: handlerFor("updateAutoExecutionSetting"),
+  listInspectionReports: handlerFor("listInspectionReports"),
+  getInspectionReport: handlerFor("getInspectionReport"),
+  listKnowledgeEntries: handlerFor("listKnowledgeEntries"),
+  createKnowledgeEntry: handlerFor("createKnowledgeEntry"),
+  getKnowledgeEntry: handlerFor("getKnowledgeEntry"),
+  updateKnowledgeEntry: handlerFor("updateKnowledgeEntry"),
+  deleteKnowledgeEntry: handlerFor("deleteKnowledgeEntry"),
+  searchKnowledge: handlerFor("searchKnowledge"),
+  listConversations: handlerFor("listConversations"),
+  createConversation: handlerFor("createConversation"),
+  getConversation: handlerFor("getConversation"),
+  listConversationMessages: handlerFor("listConversationMessages"),
+  startAgentRun: handlerFor("startAgentRun"),
+  getAgentRun: handlerFor("getAgentRun"),
+  abortAgentRun: handlerFor("abortAgentRun"),
+} satisfies Record<MockHandlerOperationId, RequestHandler>;
 
 const demoAutoSetting = {
   auto_execution_enabled: false,

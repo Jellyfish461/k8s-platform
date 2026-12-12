@@ -2,55 +2,150 @@
 // Source: api/openapi.yaml
 
 export const operations = [
-  { operationId: "healthz", method: "GET", path: "/healthz", summary: "健康检查" },
-  { operationId: "login", method: "POST", path: "/api/v1/auth/login", summary: "使用邮箱和密码登录" },
-  { operationId: "getAuthBootstrap", method: "GET", path: "/api/v1/auth/bootstrap", summary: "读取平台初始化与注册状态" },
-  { operationId: "register", method: "POST", path: "/api/v1/auth/register", summary: "注册平台账号；首位注册者成为管理员" },
-  { operationId: "getCurrentUser", method: "GET", path: "/api/v1/auth/me", summary: "获取当前用户" },
-  { operationId: "logout", method: "POST", path: "/api/v1/auth/logout", summary: "注销当前会话" },
-  { operationId: "listUsers", method: "GET", path: "/api/v1/users", summary: "用户列表（仅 admin）" },
-  { operationId: "createUser", method: "POST", path: "/api/v1/users", summary: "创建成员账号（仅 admin）" },
-  { operationId: "updateUserRole", method: "PATCH", path: "/api/v1/users/{userId}/role", summary: "更新成员角色（仅 admin）" },
-  { operationId: "resetUserPassword", method: "POST", path: "/api/v1/users/{userId}/password", summary: "重置成员口令（仅 admin）" },
-  { operationId: "listIncidents", method: "GET", path: "/api/v1/incidents", summary: "按多维条件查询故障" },
-  { operationId: "getIncident", method: "GET", path: "/api/v1/incidents/{incidentId}", summary: "故障详情（信号、诊断、时间线、操作）" },
-  { operationId: "closeIncident", method: "POST", path: "/api/v1/incidents/{incidentId}/close", summary: "手动关闭故障" },
-  { operationId: "createIncidentCaseDraft", method: "POST", path: "/api/v1/incidents/{incidentId}/case-draft", summary: "把已关闭故障沉淀为案例草稿" },
-  { operationId: "createDiagnosis", method: "POST", path: "/api/v1/incidents/{incidentId}/diagnoses", summary: "写回规则诊断或 Agent 诊断（内部接口）" },
-  { operationId: "getIncidentLogs", method: "GET", path: "/api/v1/incidents/{incidentId}/logs", summary: "按故障作用域查询相关 Pod 日志" },
-  { operationId: "getIncidentMetrics", method: "GET", path: "/api/v1/incidents/{incidentId}/metrics", summary: "按故障作用域查询关键指标" },
-  { operationId: "listSignals", method: "GET", path: "/api/v1/signals", summary: "查询故障下的信号" },
-  { operationId: "listTargets", method: "GET", path: "/api/v1/targets", summary: "目标列表" },
-  { operationId: "createTarget", method: "POST", path: "/api/v1/targets", summary: "新增目标（仅 admin）" },
-  { operationId: "getTarget", method: "GET", path: "/api/v1/targets/{targetId}", summary: "目标详情" },
-  { operationId: "updateTarget", method: "PATCH", path: "/api/v1/targets/{targetId}", summary: "编辑目标（仅 admin）" },
-  { operationId: "deleteTarget", method: "DELETE", path: "/api/v1/targets/{targetId}", summary: "删除目标（仅 admin）" },
-  { operationId: "testTargetConnection", method: "POST", path: "/api/v1/targets/{targetId}/test-connection", summary: "测试目标连接" },
-  { operationId: "getTargetStatus", method: "GET", path: "/api/v1/targets/{targetId}/status", summary: "获取目标最近状态与检查明细" },
-  { operationId: "listOperations", method: "GET", path: "/api/v1/operations", summary: "操作列表" },
-  { operationId: "getOperation", method: "GET", path: "/api/v1/operations/{operationId}", summary: "操作详情" },
-  { operationId: "createRemediationOperation", method: "POST", path: "/api/v1/operations/remediation", summary: "从诊断处置建议发起操作" },
-  { operationId: "approveOperation", method: "POST", path: "/api/v1/operations/{operationId}/approve", summary: "批准并触发执行（approver / admin）" },
-  { operationId: "rejectOperation", method: "POST", path: "/api/v1/operations/{operationId}/reject", summary: "拒绝操作（approver / admin）" },
-  { operationId: "listApprovals", method: "GET", path: "/api/v1/approvals", summary: "审批队列（approver / admin）" },
-  { operationId: "getAutoExecutionSetting", method: "GET", path: "/api/v1/settings/auto-execution", summary: "读取低风险白名单自动执行设置（仅 admin）" },
-  { operationId: "updateAutoExecutionSetting", method: "PUT", path: "/api/v1/settings/auto-execution", summary: "更新低风险白名单自动执行设置（仅 admin）" },
-  { operationId: "listInspectionReports", method: "GET", path: "/api/v1/inspection-reports", summary: "巡检报告列表" },
-  { operationId: "getInspectionReport", method: "GET", path: "/api/v1/inspection-reports/{reportId}", summary: "巡检报告详情" },
-  { operationId: "listKnowledgeEntries", method: "GET", path: "/api/v1/knowledge", summary: "知识条目列表与全文搜索" },
-  { operationId: "createKnowledgeEntry", method: "POST", path: "/api/v1/knowledge", summary: "新建 SOP 或案例" },
-  { operationId: "getKnowledgeEntry", method: "GET", path: "/api/v1/knowledge/{entryId}", summary: "知识条目详情" },
-  { operationId: "updateKnowledgeEntry", method: "PUT", path: "/api/v1/knowledge/{entryId}", summary: "编辑知识条目" },
-  { operationId: "deleteKnowledgeEntry", method: "DELETE", path: "/api/v1/knowledge/{entryId}", summary: "删除知识条目" },
-  { operationId: "searchKnowledge", method: "POST", path: "/api/v1/knowledge/search", summary: "全文与语义混合检索" },
-  { operationId: "listConversations", method: "GET", path: "/api/v1/conversations", summary: "当前用户的会话列表" },
-  { operationId: "createConversation", method: "POST", path: "/api/v1/conversations", summary: "创建会话" },
-  { operationId: "getConversation", method: "GET", path: "/api/v1/conversations/{conversationId}", summary: "会话详情（含页面上下文）" },
-  { operationId: "listConversationMessages", method: "GET", path: "/api/v1/conversations/{conversationId}/messages", summary: "恢复会话消息与工具卡片" },
-  { operationId: "startAgentRun", method: "POST", path: "/api/v1/runs", summary: "启动 chat 或 diagnose 运行" },
-  { operationId: "getAgentRun", method: "GET", path: "/api/v1/runs/{runId}", summary: "运行状态" },
-  { operationId: "streamAgentRunEvents", method: "GET", path: "/api/v1/runs/{runId}/events", summary: "订阅运行事件（SSE）" },
-  { operationId: "abortAgentRun", method: "POST", path: "/api/v1/runs/{runId}/abort", summary: "中止运行" },
+  { operationId: "healthz", method: "GET", path: "/healthz", summary: "健康检查", real: false, mockHandler: true },
+  { operationId: "login", method: "POST", path: "/api/v1/auth/login", summary: "使用邮箱和密码登录", real: true, mockHandler: true },
+  { operationId: "getAuthBootstrap", method: "GET", path: "/api/v1/auth/bootstrap", summary: "读取平台初始化与注册状态", real: false, mockHandler: true },
+  { operationId: "register", method: "POST", path: "/api/v1/auth/register", summary: "注册平台账号；首位注册者成为管理员", real: false, mockHandler: true },
+  { operationId: "getCurrentUser", method: "GET", path: "/api/v1/auth/me", summary: "获取当前用户", real: true, mockHandler: true },
+  { operationId: "logout", method: "POST", path: "/api/v1/auth/logout", summary: "注销当前会话", real: true, mockHandler: true },
+  { operationId: "listUsers", method: "GET", path: "/api/v1/users", summary: "用户列表（仅 admin）", real: false, mockHandler: true },
+  { operationId: "createUser", method: "POST", path: "/api/v1/users", summary: "创建成员账号（仅 admin）", real: false, mockHandler: true },
+  { operationId: "updateUserRole", method: "PATCH", path: "/api/v1/users/{userId}/role", summary: "更新成员角色（仅 admin）", real: false, mockHandler: true },
+  { operationId: "resetUserPassword", method: "POST", path: "/api/v1/users/{userId}/password", summary: "重置成员口令（仅 admin）", real: false, mockHandler: true },
+  { operationId: "listIncidents", method: "GET", path: "/api/v1/incidents", summary: "按多维条件查询故障", real: true, mockHandler: true },
+  { operationId: "getIncident", method: "GET", path: "/api/v1/incidents/{incidentId}", summary: "故障详情（信号、诊断、时间线、操作）", real: true, mockHandler: true },
+  { operationId: "closeIncident", method: "POST", path: "/api/v1/incidents/{incidentId}/close", summary: "手动关闭故障", real: false, mockHandler: true },
+  { operationId: "createIncidentCaseDraft", method: "POST", path: "/api/v1/incidents/{incidentId}/case-draft", summary: "把已关闭故障沉淀为案例草稿", real: false, mockHandler: true },
+  { operationId: "createDiagnosis", method: "POST", path: "/api/v1/incidents/{incidentId}/diagnoses", summary: "写回规则诊断或 Agent 诊断（内部接口）", real: false, mockHandler: true },
+  { operationId: "getIncidentLogs", method: "GET", path: "/api/v1/incidents/{incidentId}/logs", summary: "按故障作用域查询相关 Pod 日志", real: true, mockHandler: true },
+  { operationId: "getIncidentMetrics", method: "GET", path: "/api/v1/incidents/{incidentId}/metrics", summary: "按故障作用域查询关键指标", real: true, mockHandler: true },
+  { operationId: "listSignals", method: "GET", path: "/api/v1/signals", summary: "查询故障下的信号", real: false, mockHandler: true },
+  { operationId: "listTargets", method: "GET", path: "/api/v1/targets", summary: "目标列表", real: true, mockHandler: true },
+  { operationId: "createTarget", method: "POST", path: "/api/v1/targets", summary: "新增目标（仅 admin）", real: true, mockHandler: true },
+  { operationId: "getTarget", method: "GET", path: "/api/v1/targets/{targetId}", summary: "目标详情", real: true, mockHandler: true },
+  { operationId: "updateTarget", method: "PATCH", path: "/api/v1/targets/{targetId}", summary: "编辑目标（仅 admin）", real: true, mockHandler: true },
+  { operationId: "deleteTarget", method: "DELETE", path: "/api/v1/targets/{targetId}", summary: "删除目标（仅 admin）", real: true, mockHandler: true },
+  { operationId: "testTargetConnection", method: "POST", path: "/api/v1/targets/{targetId}/test-connection", summary: "测试目标连接", real: true, mockHandler: true },
+  { operationId: "getTargetStatus", method: "GET", path: "/api/v1/targets/{targetId}/status", summary: "获取目标最近状态与检查明细", real: true, mockHandler: true },
+  { operationId: "listOperations", method: "GET", path: "/api/v1/operations", summary: "操作列表", real: false, mockHandler: true },
+  { operationId: "getOperation", method: "GET", path: "/api/v1/operations/{operationId}", summary: "操作详情", real: false, mockHandler: true },
+  { operationId: "createRemediationOperation", method: "POST", path: "/api/v1/operations/remediation", summary: "从诊断处置建议发起操作", real: false, mockHandler: true },
+  { operationId: "approveOperation", method: "POST", path: "/api/v1/operations/{operationId}/approve", summary: "批准并触发执行（approver / admin）", real: false, mockHandler: true },
+  { operationId: "rejectOperation", method: "POST", path: "/api/v1/operations/{operationId}/reject", summary: "拒绝操作（approver / admin）", real: false, mockHandler: true },
+  { operationId: "listApprovals", method: "GET", path: "/api/v1/approvals", summary: "审批队列（approver / admin）", real: false, mockHandler: true },
+  { operationId: "getAutoExecutionSetting", method: "GET", path: "/api/v1/settings/auto-execution", summary: "读取低风险白名单自动执行设置（仅 admin）", real: false, mockHandler: true },
+  { operationId: "updateAutoExecutionSetting", method: "PUT", path: "/api/v1/settings/auto-execution", summary: "更新低风险白名单自动执行设置（仅 admin）", real: false, mockHandler: true },
+  { operationId: "listInspectionReports", method: "GET", path: "/api/v1/inspection-reports", summary: "巡检报告列表", real: true, mockHandler: true },
+  { operationId: "getInspectionReport", method: "GET", path: "/api/v1/inspection-reports/{reportId}", summary: "巡检报告详情", real: true, mockHandler: true },
+  { operationId: "listKnowledgeEntries", method: "GET", path: "/api/v1/knowledge", summary: "知识条目列表与全文搜索", real: false, mockHandler: true },
+  { operationId: "createKnowledgeEntry", method: "POST", path: "/api/v1/knowledge", summary: "新建 SOP 或案例", real: false, mockHandler: true },
+  { operationId: "getKnowledgeEntry", method: "GET", path: "/api/v1/knowledge/{entryId}", summary: "知识条目详情", real: false, mockHandler: true },
+  { operationId: "updateKnowledgeEntry", method: "PUT", path: "/api/v1/knowledge/{entryId}", summary: "编辑知识条目", real: false, mockHandler: true },
+  { operationId: "deleteKnowledgeEntry", method: "DELETE", path: "/api/v1/knowledge/{entryId}", summary: "删除知识条目", real: false, mockHandler: true },
+  { operationId: "searchKnowledge", method: "POST", path: "/api/v1/knowledge/search", summary: "全文与语义混合检索", real: false, mockHandler: true },
+  { operationId: "listConversations", method: "GET", path: "/api/v1/conversations", summary: "当前用户的会话列表", real: false, mockHandler: true },
+  { operationId: "createConversation", method: "POST", path: "/api/v1/conversations", summary: "创建会话", real: false, mockHandler: true },
+  { operationId: "getConversation", method: "GET", path: "/api/v1/conversations/{conversationId}", summary: "会话详情（含页面上下文）", real: false, mockHandler: true },
+  { operationId: "listConversationMessages", method: "GET", path: "/api/v1/conversations/{conversationId}/messages", summary: "恢复会话消息与工具卡片", real: false, mockHandler: true },
+  { operationId: "startAgentRun", method: "POST", path: "/api/v1/runs", summary: "启动 chat 或 diagnose 运行", real: false, mockHandler: true },
+  { operationId: "getAgentRun", method: "GET", path: "/api/v1/runs/{runId}", summary: "运行状态", real: false, mockHandler: true },
+  { operationId: "streamAgentRunEvents", method: "GET", path: "/api/v1/runs/{runId}/events", summary: "订阅运行事件（SSE）", real: false, mockHandler: false },
+  { operationId: "abortAgentRun", method: "POST", path: "/api/v1/runs/{runId}/abort", summary: "中止运行", real: false, mockHandler: true },
 ] as const;
 
+export type Operation = (typeof operations)[number];
 export type OperationId = (typeof operations)[number]["operationId"];
+export type MockHandlerOperationId = Extract<Operation, { mockHandler: true }>["operationId"];
+
+const operationsById = {
+  ["healthz"]: operations[0],
+  ["login"]: operations[1],
+  ["getAuthBootstrap"]: operations[2],
+  ["register"]: operations[3],
+  ["getCurrentUser"]: operations[4],
+  ["logout"]: operations[5],
+  ["listUsers"]: operations[6],
+  ["createUser"]: operations[7],
+  ["updateUserRole"]: operations[8],
+  ["resetUserPassword"]: operations[9],
+  ["listIncidents"]: operations[10],
+  ["getIncident"]: operations[11],
+  ["closeIncident"]: operations[12],
+  ["createIncidentCaseDraft"]: operations[13],
+  ["createDiagnosis"]: operations[14],
+  ["getIncidentLogs"]: operations[15],
+  ["getIncidentMetrics"]: operations[16],
+  ["listSignals"]: operations[17],
+  ["listTargets"]: operations[18],
+  ["createTarget"]: operations[19],
+  ["getTarget"]: operations[20],
+  ["updateTarget"]: operations[21],
+  ["deleteTarget"]: operations[22],
+  ["testTargetConnection"]: operations[23],
+  ["getTargetStatus"]: operations[24],
+  ["listOperations"]: operations[25],
+  ["getOperation"]: operations[26],
+  ["createRemediationOperation"]: operations[27],
+  ["approveOperation"]: operations[28],
+  ["rejectOperation"]: operations[29],
+  ["listApprovals"]: operations[30],
+  ["getAutoExecutionSetting"]: operations[31],
+  ["updateAutoExecutionSetting"]: operations[32],
+  ["listInspectionReports"]: operations[33],
+  ["getInspectionReport"]: operations[34],
+  ["listKnowledgeEntries"]: operations[35],
+  ["createKnowledgeEntry"]: operations[36],
+  ["getKnowledgeEntry"]: operations[37],
+  ["updateKnowledgeEntry"]: operations[38],
+  ["deleteKnowledgeEntry"]: operations[39],
+  ["searchKnowledge"]: operations[40],
+  ["listConversations"]: operations[41],
+  ["createConversation"]: operations[42],
+  ["getConversation"]: operations[43],
+  ["listConversationMessages"]: operations[44],
+  ["startAgentRun"]: operations[45],
+  ["getAgentRun"]: operations[46],
+  ["streamAgentRunEvents"]: operations[47],
+  ["abortAgentRun"]: operations[48],
+} as const;
+
+export function getOperation<T extends OperationId>(operationId: T): Extract<Operation, { operationId: T }> {
+  const operation = operationsById[operationId];
+  if (!operation) throw new Error(`unknown operation: ${operationId}`);
+  return operation as unknown as Extract<Operation, { operationId: T }>;
+}
+
+type PathParameterNames<Path extends string> =
+  Path extends `${string}{${infer name}}/${infer rest}`
+    ? name | PathParameterNames<rest>
+    : Path extends `${string}{${infer name}}`
+      ? name
+      : never;
+
+export type OperationParameters<T extends OperationId> =
+  [PathParameterNames<Extract<Operation, { operationId: T }>["path"]>] extends [never]
+    ? Record<string, never>
+    : Record<PathParameterNames<Extract<Operation, { operationId: T }>["path"]>, string | number>;
+
+export function operationPath<T extends OperationId>(
+  operationId: T,
+  parameters: OperationParameters<T> = {} as OperationParameters<T>,
+): string {
+  return getOperation(operationId).path.replace(
+    /{([^}]+)}/g,
+    (_, name) => encodeURIComponent(String((parameters as Record<string, string | number>)[name])),
+  );
+}
+
+export function operationInit<T extends OperationId>(
+  operationId: T,
+  init: RequestInit = {},
+): RequestInit {
+  return { ...init, method: getOperation(operationId).method };
+}
+
+export const protectedNamespaces = ["kube-system","monitoring"] as const;
+
+export function isProtectedNamespace(namespace: string): boolean {
+  return (protectedNamespaces as readonly string[]).includes(namespace);
+}

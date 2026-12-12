@@ -30,8 +30,6 @@ import { relativeTime } from "@/components/Primitives";
 import { useChatUi, type ChatPageContext } from "@/features/chat/ChatContext";
 import { useAgentRun } from "@/features/chat/useAgentRun";
 
-const writeIntent = /回滚|处置|恢复|重启|删除|扩容|缩容|执行/;
-
 function toPageContext(
   context: ChatPageContext,
   route: string,
@@ -199,7 +197,7 @@ export function ChatDrawer() {
 
   const messages = useQuery({
     queryKey: ["messages", selectedId],
-    queryFn: () => api.listMessages(selectedId!),
+    queryFn: () => api.listConversationMessages(selectedId!),
     enabled: open && Boolean(selectedId),
     staleTime: 0,
   });
@@ -299,10 +297,6 @@ export function ChatDrawer() {
   const send = async (value: string) => {
     const prompt = value.trim();
     if (!prompt || run.running || !user) return;
-    if (user.role === "viewer" && writeIntent.test(prompt)) {
-      antdMessage.warning("只读角色不能发起处置；可以继续查看诊断与巡检结论。");
-      return;
-    }
     setInput("");
     try {
       const started = await run.start({

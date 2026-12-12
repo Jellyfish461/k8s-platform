@@ -457,7 +457,7 @@ export function TargetsPage() {
       ) : targetsQuery.isError ? (
         <ErrorState
           title="目标列表暂时不可用"
-          copy="检查 mock / 真实接口开关，确认后端或演示数据可用后重试。"
+          copy="确认后端服务可用后重试。"
           onRetry={() => void targetsQuery.refetch()}
         />
       ) : targets.length === 0 ? (

@@ -1,4 +1,9 @@
-import { request } from "@/api/client";
+import { API_BASE, getToken, request } from "@/api/client";
+import {
+  operationInit,
+  operationPath,
+  type OperationId,
+} from "@/api/generated/operations";
 import type {
   AgentRun,
   ApprovalDecisionRequest,
@@ -23,6 +28,7 @@ import type {
   MessagePage,
   Operation,
   OperationPage,
+  LoginResponse,
   RegisterRequest,
   CreateUserRequest,
   ResetPasswordRequest,
@@ -62,6 +68,19 @@ function qs(query?: Query): string {
   return value ? `?${value}` : "";
 }
 
+function requestOperation<T>(
+  operationId: OperationId,
+  init: RequestInit = {},
+  parameters: Record<string, string | number> = {},
+  query?: Query,
+) {
+  return request<T>(
+    `${operationPath(operationId, parameters).slice(API_BASE.length)}${qs(query)}`,
+    operationInit(operationId, init),
+    operationId,
+  );
+}
+
 export type IncidentListQuery = NonNullable<
   paths["/api/v1/incidents"]["get"]["parameters"]["query"]
 >;
@@ -91,74 +110,90 @@ export type IncidentMetricsQuery = NonNullable<
 >;
 
 export const api = {
-  getAuthBootstrap() {
-    return request<AuthBootstrap>("/auth/bootstrap", {}, "getAuthBootstrap");
+  healthz() {
+    return requestOperation<unknown>("healthz");
   },
 
-  register(body: RegisterRequest) {
-    return request<{ token: string; expires_at: string; user: User }>(
-      "/auth/register",
-      { method: "POST", body: JSON.stringify(body) },
-      "register",
+  login(email: string, password: string) {
+    return requestOperation<LoginResponse>(
+      "login",
+      { body: JSON.stringify({ email, password }) },
     );
   },
 
+  getAuthBootstrap() {
+    return requestOperation<AuthBootstrap>("getAuthBootstrap");
+  },
+
+  register(body: RegisterRequest) {
+    return requestOperation<LoginResponse>(
+      "register",
+      { body: JSON.stringify(body) },
+    );
+  },
+
+  getCurrentUser() {
+    return requestOperation<User>("getCurrentUser");
+  },
+
+  logout() {
+    return requestOperation<void>("logout");
+  },
+
   listUsers(query?: { page?: number; page_size?: number }) {
-    return request<UserPage>(`/users${qs(query)}`, {}, "listUsers");
+    return requestOperation<UserPage>("listUsers", {}, {}, query);
   },
 
   createUser(body: CreateUserRequest) {
-    return request<User>(
-      "/users",
-      { method: "POST", body: JSON.stringify(body) },
+    return requestOperation<User>(
       "createUser",
+      { body: JSON.stringify(body) },
     );
   },
 
   updateUserRole(userId: string, role: Role) {
-    return request<User>(
-      `/users/${encodeURIComponent(userId)}/role`,
-      { method: "PATCH", body: JSON.stringify({ role }) },
+    return requestOperation<User>(
       "updateUserRole",
+      { body: JSON.stringify({ role }) },
+      { userId },
     );
   },
 
   resetUserPassword(userId: string, body: ResetPasswordRequest) {
-    return request<User>(
-      `/users/${encodeURIComponent(userId)}/password`,
-      { method: "POST", body: JSON.stringify(body) },
+    return requestOperation<User>(
       "resetUserPassword",
+      { body: JSON.stringify(body) },
+      { userId },
     );
   },
 
   listIncidents(query?: IncidentListQuery) {
-    return request<IncidentPage>(`/incidents${qs(query)}`, {}, "listIncidents");
+    return requestOperation<IncidentPage>("listIncidents", {}, {}, query);
   },
 
   getIncident(incidentId: string) {
-    return request<IncidentDetail>(
-      `/incidents/${encodeURIComponent(incidentId)}`,
-      {},
+    return requestOperation<IncidentDetail>(
       "getIncident",
+      {},
+      { incidentId },
     );
   },
 
   closeIncident(incidentId: string, body: CloseIncidentRequest) {
-    return request<Incident>(
-      `/incidents/${encodeURIComponent(incidentId)}/close`,
-      { method: "POST", body: JSON.stringify(body) },
+    return requestOperation<Incident>(
       "closeIncident",
+      { body: JSON.stringify(body) },
+      { incidentId },
     );
   },
 
-  createCaseDraft(
+  createIncidentCaseDraft(
     incidentId: string,
     body: Partial<Omit<KnowledgeDraftFromIncidentRequest, "incident_id">> = {},
   ) {
-    return request<KnowledgeEntry>(
-      `/incidents/${encodeURIComponent(incidentId)}/case-draft`,
+    return requestOperation<KnowledgeEntry>(
+      "createIncidentCaseDraft",
       {
-        method: "POST",
         body: JSON.stringify({
           incident_id: incidentId,
           include_signals: true,
@@ -167,204 +202,180 @@ export const api = {
           ...body,
         }),
       },
-      "createIncidentCaseDraft",
+      { incidentId },
     );
   },
 
   createDiagnosis(incidentId: string, body: CreateDiagnosisRequest) {
-    return request<Diagnosis>(
-      `/incidents/${encodeURIComponent(incidentId)}/diagnoses`,
-      { method: "POST", body: JSON.stringify(body) },
+    return requestOperation<Diagnosis>(
       "createDiagnosis",
+      { body: JSON.stringify(body) },
+      { incidentId },
     );
   },
 
   getIncidentLogs(incidentId: string, query?: IncidentLogsQuery) {
-    return request<IncidentLogs>(
-      `/incidents/${encodeURIComponent(incidentId)}/logs${qs(query)}`,
-      {},
+    return requestOperation<IncidentLogs>(
       "getIncidentLogs",
+      {},
+      { incidentId },
+      query,
     );
   },
 
   getIncidentMetrics(incidentId: string, query?: IncidentMetricsQuery) {
-    return request<IncidentMetrics>(
-      `/incidents/${encodeURIComponent(incidentId)}/metrics${qs(query)}`,
-      {},
+    return requestOperation<IncidentMetrics>(
       "getIncidentMetrics",
+      {},
+      { incidentId },
+      query,
     );
   },
 
   listSignals(query: SignalListQuery) {
-    return request<SignalPage>(`/signals${qs(query)}`, {}, "listSignals");
+    return requestOperation<SignalPage>("listSignals", {}, {}, query);
   },
 
   listTargets(query?: TargetListQuery) {
-    return request<TargetPage>(`/targets${qs(query)}`, {}, "listTargets");
+    return requestOperation<TargetPage>("listTargets", {}, {}, query);
   },
 
   getTarget(targetId: string) {
-    return request<Target>(
-      `/targets/${encodeURIComponent(targetId)}`,
-      {},
-      "getTarget",
-    );
+    return requestOperation<Target>("getTarget", {}, { targetId });
   },
 
   createTarget(body: TargetWrite) {
-    return request<Target>(
-      "/targets",
-      { method: "POST", body: JSON.stringify(body) },
+    return requestOperation<Target>(
       "createTarget",
+      { body: JSON.stringify(body) },
     );
   },
 
   updateTarget(targetId: string, body: TargetWrite) {
-    return request<Target>(
-      `/targets/${encodeURIComponent(targetId)}`,
-      { method: "PATCH", body: JSON.stringify(body) },
+    return requestOperation<Target>(
       "updateTarget",
+      { body: JSON.stringify(body) },
+      { targetId },
     );
   },
 
   deleteTarget(targetId: string) {
-    return request<void>(
-      `/targets/${encodeURIComponent(targetId)}`,
-      { method: "DELETE" },
-      "deleteTarget",
-    );
+    return requestOperation<void>("deleteTarget", {}, { targetId });
   },
 
   testTargetConnection(targetId: string) {
-    return request<TargetConnectionResult>(
-      `/targets/${encodeURIComponent(targetId)}/test-connection`,
-      { method: "POST" },
+    return requestOperation<TargetConnectionResult>(
       "testTargetConnection",
+      {},
+      { targetId },
     );
   },
 
   getTargetStatus(targetId: string) {
-    return request<TargetStatus>(
-      `/targets/${encodeURIComponent(targetId)}/status`,
-      {},
+    return requestOperation<TargetStatus>(
       "getTargetStatus",
+      {},
+      { targetId },
     );
   },
 
   listOperations(query?: OperationListQuery) {
-    return request<OperationPage>(`/operations${qs(query)}`, {}, "listOperations");
+    return requestOperation<OperationPage>("listOperations", {}, {}, query);
   },
 
   getOperation(operationId: string) {
-    return request<Operation>(
-      `/operations/${encodeURIComponent(operationId)}`,
-      {},
-      "getOperation",
-    );
+    return requestOperation<Operation>("getOperation", {}, { operationId });
   },
 
   createRemediationOperation(body: CreateOperationRequest) {
-    return request<Operation>(
-      "/operations/remediation",
-      { method: "POST", body: JSON.stringify(body) },
+    return requestOperation<Operation>(
       "createRemediationOperation",
+      { body: JSON.stringify(body) },
     );
   },
 
   approveOperation(operationId: string, body: ApprovalDecisionRequest) {
-    return request<Operation>(
-      `/operations/${encodeURIComponent(operationId)}/approve`,
-      { method: "POST", body: JSON.stringify(body) },
+    return requestOperation<Operation>(
       "approveOperation",
+      { body: JSON.stringify(body) },
+      { operationId },
     );
   },
 
   rejectOperation(operationId: string, body: ApprovalDecisionRequest) {
-    return request<Operation>(
-      `/operations/${encodeURIComponent(operationId)}/reject`,
-      { method: "POST", body: JSON.stringify(body) },
+    return requestOperation<Operation>(
       "rejectOperation",
+      { body: JSON.stringify(body) },
+      { operationId },
     );
   },
 
   listApprovals(query?: ApprovalListQuery) {
-    return request<OperationPage>(
-      `/approvals${qs(query)}`,
-      {},
-      "listApprovals",
-    );
+    return requestOperation<OperationPage>("listApprovals", {}, {}, query);
   },
 
   getAutoExecutionSetting() {
-    return request<Setting>(
-      "/settings/auto-execution",
-      {},
-      "getAutoExecutionSetting",
-    );
+    return requestOperation<Setting>("getAutoExecutionSetting");
   },
 
   updateAutoExecutionSetting(body: AutoExecutionSettingRequest) {
-    return request<Setting>(
-      "/settings/auto-execution",
-      { method: "PUT", body: JSON.stringify(body) },
+    return requestOperation<Setting>(
       "updateAutoExecutionSetting",
+      { body: JSON.stringify(body) },
     );
   },
 
   listInspectionReports(query?: InspectionListQuery) {
-    return request<InspectionReportPage>(
-      `/inspection-reports${qs(query)}`,
-      {},
+    return requestOperation<InspectionReportPage>(
       "listInspectionReports",
+      {},
+      {},
+      query,
     );
   },
 
   getInspectionReport(reportId: string) {
-    return request<InspectionReportDetail>(
-      `/inspection-reports/${encodeURIComponent(reportId)}`,
-      {},
+    return requestOperation<InspectionReportDetail>(
       "getInspectionReport",
+      {},
+      { reportId },
     );
   },
 
   listKnowledgeEntries(query?: KnowledgeListQuery) {
-    return request<KnowledgeEntryPage>(
-      `/knowledge${qs(query)}`,
-      {},
+    return requestOperation<KnowledgeEntryPage>(
       "listKnowledgeEntries",
+      {},
+      {},
+      query,
     );
   },
 
   getKnowledgeEntry(entryId: string) {
-    return request<KnowledgeEntry>(
-      `/knowledge/${encodeURIComponent(entryId)}`,
-      {},
+    return requestOperation<KnowledgeEntry>(
       "getKnowledgeEntry",
+      {},
+      { entryId },
     );
   },
 
   createKnowledgeEntry(body: KnowledgeEntryWrite) {
-    return request<KnowledgeEntry>(
-      "/knowledge",
-      { method: "POST", body: JSON.stringify(body) },
+    return requestOperation<KnowledgeEntry>(
       "createKnowledgeEntry",
+      { body: JSON.stringify(body) },
     );
   },
 
   updateKnowledgeEntry(entryId: string, body: KnowledgeEntryWrite) {
-    return request<KnowledgeEntry>(
-      `/knowledge/${encodeURIComponent(entryId)}`,
-      { method: "PUT", body: JSON.stringify(body) },
+    return requestOperation<KnowledgeEntry>(
       "updateKnowledgeEntry",
+      { body: JSON.stringify(body) },
+      { entryId },
     );
   },
 
   deleteKnowledgeEntry(entryId: string) {
-    return request<void>(
-      `/knowledge/${encodeURIComponent(entryId)}`,
-      { method: "DELETE" },
-      "deleteKnowledgeEntry",
-    );
+    return requestOperation<void>("deleteKnowledgeEntry", {}, { entryId });
   },
 
   searchKnowledge(body: {
@@ -376,18 +387,18 @@ export const api = {
     page?: number;
     page_size?: number;
   }) {
-    return request<KnowledgeEntryPage>(
-      "/knowledge/search",
-      { method: "POST", body: JSON.stringify(body) },
+    return requestOperation<KnowledgeEntryPage>(
       "searchKnowledge",
+      { body: JSON.stringify(body) },
     );
   },
 
   listConversations(page = 1, pageSize = 30) {
-    return request<ConversationPage>(
-      `/conversations${qs({ page, page_size: pageSize })}`,
-      {},
+    return requestOperation<ConversationPage>(
       "listConversations",
+      {},
+      {},
+      { page, page_size: pageSize },
     );
   },
 
@@ -396,45 +407,56 @@ export const api = {
     mode?: Conversation["mode"];
     page_context?: Conversation["page_context"];
   }) {
-    return request<Conversation>(
-      "/conversations",
-      { method: "POST", body: JSON.stringify(body) },
+    return requestOperation<Conversation>(
       "createConversation",
+      { body: JSON.stringify(body) },
     );
   },
 
-  listMessages(conversationId: string, page = 1, pageSize = 100) {
-    return request<MessagePage>(
-      `/conversations/${encodeURIComponent(conversationId)}/messages${qs({
-        page,
-        page_size: pageSize,
-      })}`,
+  getConversation(conversationId: string) {
+    return requestOperation<Conversation>(
+      "getConversation",
       {},
+      { conversationId },
+    );
+  },
+
+  listConversationMessages(conversationId: string, page = 1, pageSize = 100) {
+    return requestOperation<MessagePage>(
       "listConversationMessages",
-    );
-  },
-
-  startRun(body: CreateRunRequest) {
-    return request<AgentRun>(
-      "/runs",
-      { method: "POST", body: JSON.stringify(body) },
-      "startAgentRun",
-    );
-  },
-
-  getRun(runId: string) {
-    return request<AgentRun>(
-      `/runs/${encodeURIComponent(runId)}`,
       {},
-      "getAgentRun",
+      { conversationId },
+      { page, page_size: pageSize },
     );
   },
 
-  abortRun(runId: string) {
-    return request<AgentRun>(
-      `/runs/${encodeURIComponent(runId)}/abort`,
-      { method: "POST" },
-      "abortAgentRun",
+  startAgentRun(body: CreateRunRequest) {
+    return requestOperation<AgentRun>(
+      "startAgentRun",
+      { body: JSON.stringify(body) },
     );
+  },
+
+  getAgentRun(runId: string) {
+    return requestOperation<AgentRun>("getAgentRun", {}, { runId });
+  },
+
+  abortAgentRun(runId: string) {
+    return requestOperation<AgentRun>("abortAgentRun", {}, { runId });
+  },
+
+  streamAgentRunEvents(runId: string, signal?: AbortSignal) {
+    const token = getToken();
+    return fetch(operationPath("streamAgentRunEvents", { runId }), {
+      signal,
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
   },
 };
+
+const endpointContract = api satisfies Record<
+  OperationId,
+  (...args: never[]) => Promise<unknown> | Response
+>;
+
+export type Endpoints = typeof endpointContract;

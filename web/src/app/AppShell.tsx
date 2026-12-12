@@ -34,11 +34,13 @@ const roleLabels: Record<Role, string> = {
   viewer: "只读",
 };
 
-const LazyMockControls = lazy(() =>
-  import("@/components/MockControls").then((module) => ({
-    default: module.MockControls,
-  })),
-);
+const LazyMockControls = mockEnabled
+  ? lazy(() =>
+      import("@/components/MockControls").then((module) => ({
+        default: module.MockControls,
+      })),
+    )
+  : null;
 
 interface NavEntry {
   path: string;
@@ -288,7 +290,7 @@ export function AppShell() {
         </main>
       </div>
 
-      {mockEnabled ? (
+      {mockEnabled && LazyMockControls ? (
         <Suspense fallback={null}>
           <LazyMockControls open={mockOpen} onClose={() => setMockOpen(false)} />
         </Suspense>

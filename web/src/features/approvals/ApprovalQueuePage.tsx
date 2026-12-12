@@ -19,6 +19,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
+import { protectedNamespaces } from "@/api/generated/operations";
 import { api } from "@/api/endpoints";
 import type { Operation, User } from "@/api/types";
 import { useAuth } from "@/auth/AuthProvider";
@@ -705,7 +706,7 @@ function OperationDetail({
           <div>
             <strong>护栏在审批之后仍然生效</strong>
             <p>
-              kube-system 与 monitoring 的写入在工具层硬拒绝。批准不会改变这个结果，
+              {protectedNamespaces.join(" 与 ")} 的写入在工具层硬拒绝。批准不会改变这个结果，
               审批也无法绕过护栏。
             </p>
           </div>

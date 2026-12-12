@@ -10,9 +10,9 @@ import { useEffect, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
+import { operations } from "@/api/generated/operations";
 import { api } from "@/api/endpoints";
 import {
-  REAL_SLICE_OPERATIONS,
   useMockSettings,
 } from "@/api/mock/MockProvider";
 import type { RegisterRequest, Role } from "@/api/types";
@@ -90,7 +90,11 @@ export function LoginPage() {
   const [mode, setMode] = useState<AuthMode>("login");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const mockAuth = mockEnabled && isMocked("login");
+  const mockAuth =
+    mockEnabled &&
+    isMocked("getAuthBootstrap") &&
+    isMocked("login") &&
+    isMocked("register");
 
   const bootstrapQuery = useQuery({
     queryKey: ["auth", "bootstrap"],
@@ -172,8 +176,8 @@ export function LoginPage() {
   };
 
   const switchToReal = () => {
-    for (const operation of REAL_SLICE_OPERATIONS) {
-      setMocked(operation, false);
+    for (const realOperation of operations.filter((item) => item.real)) {
+      setMocked(realOperation.operationId, false);
     }
     setError(null);
   };

@@ -34,6 +34,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 
 import { api } from "@/api/endpoints";
+import {
+  isProtectedNamespace as isProtectedNamespaceValue,
+  protectedNamespaces,
+} from "@/api/generated/operations";
 import type {
   Diagnosis,
   Incident,
@@ -118,9 +122,7 @@ function asOperationTool(value?: string): OperationTool | undefined {
 }
 
 function isProtectedNamespace(params: Record<string, unknown>): boolean {
-  return (
-    params.namespace === "kube-system" || params.namespace === "monitoring"
-  );
+  return isProtectedNamespaceValue(String(params.namespace ?? ""));
 }
 
 function DetailMeta({
@@ -972,7 +974,7 @@ function CaseDraftModal({
   const [error, setError] = useState<string | null>(null);
   const mutation = useMutation({
     mutationFn: () =>
-      api.createCaseDraft(incident.id, {
+      api.createIncidentCaseDraft(incident.id, {
         title,
         include_signals: includeSignals,
         include_diagnoses: includeDiagnoses,
@@ -1184,7 +1186,7 @@ function RemediationModal({
               type="error"
               showIcon
               message="受保护命名空间，护栏会拒绝该操作"
-              description="kube-system 与 monitoring 的写入在工具层硬编码禁止，无法通过审批绕过。"
+              description={`${protectedNamespaces.join(" 与 ")} 的写入在工具层硬编码禁止，无法通过审批绕过。`}
             />
           ) : (
             <Alert

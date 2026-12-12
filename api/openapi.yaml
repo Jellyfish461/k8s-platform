@@ -75,6 +75,7 @@ paths:
     post:
       tags: [Auth]
       operationId: login
+      x-real-slice: true
       summary: 使用邮箱和密码登录
       security: []
       requestBody:
@@ -145,6 +146,7 @@ paths:
     get:
       tags: [Auth]
       operationId: getCurrentUser
+      x-real-slice: true
       summary: 获取当前用户
       responses:
         "200":
@@ -160,6 +162,7 @@ paths:
     post:
       tags: [Auth]
       operationId: logout
+      x-real-slice: true
       summary: 注销当前会话
       responses:
         "204":
@@ -293,6 +296,7 @@ paths:
     get:
       tags: [Incidents]
       operationId: listIncidents
+      x-real-slice: true
       summary: 按多维条件查询故障
       parameters:
         - $ref: "#/components/parameters/Page"
@@ -407,6 +411,7 @@ paths:
     get:
       tags: [Incidents]
       operationId: getIncident
+      x-real-slice: true
       summary: 故障详情（信号、诊断、时间线、操作）
       responses:
         "200":
@@ -506,6 +511,7 @@ paths:
     get:
       tags: [Observability]
       operationId: getIncidentLogs
+      x-real-slice: true
       summary: 按故障作用域查询相关 Pod 日志
       parameters:
         - name: from
@@ -555,6 +561,7 @@ paths:
     get:
       tags: [Observability]
       operationId: getIncidentMetrics
+      x-real-slice: true
       summary: 按故障作用域查询关键指标
       parameters:
         - name: from
@@ -637,6 +644,7 @@ paths:
     get:
       tags: [Targets]
       operationId: listTargets
+      x-real-slice: true
       summary: 目标列表
       parameters:
         - name: kind
@@ -665,6 +673,7 @@ paths:
     post:
       tags: [Targets]
       operationId: createTarget
+      x-real-slice: true
       summary: 新增目标（仅 admin）
       requestBody:
         required: true
@@ -690,6 +699,7 @@ paths:
     get:
       tags: [Targets]
       operationId: getTarget
+      x-real-slice: true
       summary: 目标详情
       responses:
         "200":
@@ -703,6 +713,7 @@ paths:
     patch:
       tags: [Targets]
       operationId: updateTarget
+      x-real-slice: true
       summary: 编辑目标（仅 admin）
       requestBody:
         required: true
@@ -724,6 +735,7 @@ paths:
     delete:
       tags: [Targets]
       operationId: deleteTarget
+      x-real-slice: true
       summary: 删除目标（仅 admin）
       responses:
         "204":
@@ -743,6 +755,7 @@ paths:
     post:
       tags: [Targets]
       operationId: testTargetConnection
+      x-real-slice: true
       summary: 测试目标连接
       responses:
         "200":
@@ -766,6 +779,7 @@ paths:
     get:
       tags: [Targets]
       operationId: getTargetStatus
+      x-real-slice: true
       summary: 获取目标最近状态与检查明细
       responses:
         "200":
@@ -1018,6 +1032,7 @@ paths:
     get:
       tags: [Inspections]
       operationId: listInspectionReports
+      x-real-slice: true
       summary: 巡检报告列表
       parameters:
         - $ref: "#/components/parameters/Page"
@@ -1064,6 +1079,7 @@ paths:
     get:
       tags: [Inspections]
       operationId: getInspectionReport
+      x-real-slice: true
       summary: 巡检报告详情
       responses:
         "200":

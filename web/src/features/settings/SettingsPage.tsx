@@ -31,6 +31,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 
 import { ApiError } from "@/api/client";
+import { protectedNamespaces } from "@/api/generated/operations";
 import { api } from "@/api/endpoints";
 import type { Role, Setting, User } from "@/api/types";
 import type { CreateUserRequest, ResetPasswordRequest } from "@/api/types";
@@ -811,16 +812,13 @@ export function SettingsPage() {
                 </HelpHint>
               </div>
               <div className="protected-list">
-                <div className="protected-ns">
-                  <LockOutlined />
-                  <code>kube-system</code>
-                  <span>写入硬拒绝</span>
-                </div>
-                <div className="protected-ns">
-                  <LockOutlined />
-                  <code>monitoring</code>
-                  <span>写入硬拒绝</span>
-                </div>
+                {protectedNamespaces.map((namespace) => (
+                  <div className="protected-ns" key={namespace}>
+                    <LockOutlined />
+                    <code>{namespace}</code>
+                    <span>写入硬拒绝</span>
+                  </div>
+                ))}
               </div>
             </section>
 

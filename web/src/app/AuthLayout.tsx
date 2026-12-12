@@ -1,6 +1,8 @@
 import { SafetyCertificateOutlined } from "@ant-design/icons";
 import type { PropsWithChildren } from "react";
 
+import { protectedNamespaces } from "@/api/generated/operations";
+
 const rail = [
   ["01", "信号收敛", "Alertmanager · Event · Finding"],
   ["02", "双层诊断", "规则引擎 + 只读 Agent 工具"],
@@ -47,7 +49,9 @@ export function AuthLayout({ children }: PropsWithChildren) {
 
         <div className="login-footnote">
           <SafetyCertificateOutlined />
-          <span>受保护命名空间 kube-system / monitoring 的写入由工具层硬拒绝</span>
+          <span>
+            受保护命名空间 {protectedNamespaces.join(" / ")} 的写入由工具层硬拒绝
+          </span>
         </div>
       </section>
 
