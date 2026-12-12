@@ -61,14 +61,14 @@
 
 ### 阶段 3 · 使用者可见的缺陷（每条先写复现测试）
 
-- [ ] 一键诊断的上下文：复现测试放在严格套件里（platform 发出的请求带上下文时，LLM 假服务收到的系统提示里应有信号、规则诊断、SOP 正文），修复前失败；修复后 agent 入口不再逐字段重建请求体，契约里有的字段都到达运行时
-- [ ] 一键诊断主路径进严格套件：故障 → 触发诊断 → agent 调只读工具 → LLM 假服务返回合法诊断 → 写回成功 → 故障 open → diagnosed → SSE 结束
-- [ ] 审批后触发执行失败：复现测试（执行器不可达），修复后操作以 `failed` 收场并记下原因；`get_operation`、聊天卡片、故障时间线如实显示；审批接口的响应说明“审批已记录、执行未触发”
-- [ ] 混合故障自动关闭：复现测试（一条告警与一条事件同属一个故障，告警恢复且过了关闭窗口），修复后自动关闭；只含事件或巡检发现的故障在窗口过后同样自动关闭
-- [ ] 关闭说明里的时长取自配置的关闭窗口，改配置后文案随之变化（有测试）
-- [ ] 写入工具的 schema 声明处理函数会读的诊断引用字段（诊断 id、处置建议序号）；经 MCP 发起处置带上诊断引用有测试
-- [ ] 并发首次注册：只产生一个管理员，落选的一方得到明确结果（重试后成为普通成员，或被告知注册已关闭），不是 500。今天等锁的一方在拿到锁之后计数仍看不到对方已提交的账号，靠可串行化检查在写入时中止，再被映射成 500 且不重试
-- [ ] 待验证的疑点逐条有结论——复现了就修并留回归测试，没复现就在评论里写明依据：Agent 自己记录的排查步骤与 Go 侧校验 LLM 回忆时要求的字段名对不上，可能导致真实 LLM 的一键诊断写回失败；会话保温超过会话令牌有效期后仍沿用首个令牌；PG 通知通道满了丢消息且不重连，聊天卡片停在旧状态；告警入库后中途出错，Alertmanager 重试会把 count 多计一次；`exec_in_pod` 的超时边界
+- [x] 一键诊断的上下文：复现测试放在严格套件里（platform 发出的请求带上下文时，LLM 假服务收到的系统提示里应有信号、规则诊断、SOP 正文），修复前失败；修复后 agent 入口不再逐字段重建请求体，契约里有的字段都到达运行时
+- [x] 一键诊断主路径进严格套件：故障 → 触发诊断 → agent 调只读工具 → LLM 假服务返回合法诊断 → 写回成功 → 故障 open → diagnosed → SSE 结束
+- [x] 审批后触发执行失败：复现测试（执行器不可达），修复后操作以 `failed` 收场并记下原因；`get_operation`、聊天卡片、故障时间线如实显示；审批接口的响应说明“审批已记录、执行未触发”
+- [x] 混合故障自动关闭：复现测试（一条告警与一条事件同属一个故障，告警恢复且过了关闭窗口），修复后自动关闭；只含事件或巡检发现的故障在窗口过后同样自动关闭
+- [x] 关闭说明里的时长取自配置的关闭窗口，改配置后文案随之变化（有测试）
+- [x] 写入工具的 schema 声明处理函数会读的诊断引用字段（诊断 id、处置建议序号）；经 MCP 发起处置带上诊断引用有测试
+- [x] 并发首次注册：只产生一个管理员，落选的一方得到明确结果（重试后成为普通成员，或被告知注册已关闭），不是 500。今天等锁的一方在拿到锁之后计数仍看不到对方已提交的账号，靠可串行化检查在写入时中止，再被映射成 500 且不重试
+- [x] 待验证的疑点逐条有结论——复现了就修并留回归测试，没复现就在评论里写明依据：Agent 自己记录的排查步骤与 Go 侧校验 LLM 回忆时要求的字段名对不上，可能导致真实 LLM 的一键诊断写回失败；会话保温超过会话令牌有效期后仍沿用首个令牌；PG 通知通道满了丢消息且不重连，聊天卡片停在旧状态；告警入库后中途出错，Alertmanager 重试会把 count 多计一次；`exec_in_pod` 的超时边界
 
 ### 阶段 4 · 三个 owner
 
@@ -178,6 +178,13 @@
 ## 范围外
 
 - 切换到官方 Go MCP SDK。
+
+## Comments
+
+- claimed by root at 2026-12-12T10:01:40+08:00
+- Stage 3 evidence: commit `a34eb48` completes user-visible defects. `TestStrictPlatformMCPAgentSuite` covers one-key diagnosis context and the strict `open -> diagnosed` path, plus approval-failure propagation through MCP, chat cards, and the incident timeline. `pnpm test:runtime` passes the scripted fake-LLM boundary suite. `TestConcurrentFirstRegistrationsCreateOneAdministrator` covers the real HTTP registration race. `TestOperationNotificationsAreNotDroppedWhileConsumerIsAbsent` covers 200-notification PG LISTEN backpressure and reconnect delivery. `TestSignalOnlyAndMixedIncidentsCloseAutomatically` covers event-only, inspection-only, and mixed closure with configured close-window text. MCP schema/persistence tests cover `diagnosis_id` and `remediation_index`.
+- Stage 3 suspicion results: the Agent step-field mismatch was not reproduced; strict and runtime contracts align. Session-token warmth was fixed and regression-tested. The PG notification channel was fixed and tested for 200 queued notifications; listener reconnect exists, but there is no forced-disconnect regression yet. Alertmanager retry count cannot be distinguished from a legitimate repeated notification without an idempotency key, so the existing deduplication count behavior is retained. `exec_in_pod` now has a 15-second timeout, but a direct timeout-boundary regression is still absent.
+- Stage 3 local gates: `make lint`, `make test`, and `make build` all passed on `a34eb48`. CI run [48915999210](https://github.com/Jellyfish461/k8s-platform/actions/runs/48915999210) is green for the same commit; the Go job ran real PG tests, strict suite, and race tests without skipping, and the agent job ran `pnpm test:runtime`.
 - 把对外的 JSON 形状从存储记录里彻底拆成 DTO；这次只把记录类型归位。
 - 已批准操作的自动重试、对账器、人工重新触发入口。
 - 新功能、新页面、新工具；MVP spec 已经排除的范围（多租户、HA、SSO 等）。
