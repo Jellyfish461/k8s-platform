@@ -43,7 +43,7 @@ type Repository interface {
 	GetIncident(ctx context.Context, id string) (store.IncidentDetail, error)
 	RecordEventOccurrence(ctx context.Context, signalID, rawRef string, rawCount int, lastSeen time.Time, message, signalSeverity, incidentSeverity string) (store.Signal, store.Incident, error)
 	SealIdleIncidents(ctx context.Context, idleBefore time.Time, sealWindow time.Duration) (int, error)
-	CloseResolvedAlertIncidents(ctx context.Context, resolvedBefore time.Time) ([]string, error)
+	CloseResolvedAlertIncidents(ctx context.Context, resolvedBefore time.Time, closeWindow time.Duration) ([]string, error)
 	GetSignal(ctx context.Context, id string) (store.Signal, error)
 	RecordSignalHit(ctx context.Context, signalID string, lastSeen, windowStart time.Time, signalSeverity, incidentSeverity string) (store.Signal, store.Incident, error)
 	FindGroupIncident(ctx context.Context, alert store.AlertInput, groupKey string, since time.Time) (store.Incident, error)
@@ -200,6 +200,9 @@ func (s *Service) ingestEvent(ctx context.Context, event store.AlertInput) (stor
 	event = s.enrichAlertLocation(ctx, event)
 	event.Kind = "event"
 	event.Source = "kubernetes"
+	if strings.TrimSpace(event.GroupKey) == "" {
+		event.GroupKey = GroupKey(event.Namespace, event.Workload, event.Node, event.Name)
+	}
 	if event.Count < 1 {
 		event.Count = 1
 	}
@@ -276,7 +279,11 @@ func (s *Service) SealIdle(ctx context.Context) (int, error) {
 }
 
 func (s *Service) CloseResolved(ctx context.Context) ([]string, error) {
-	ids, err := s.repo.CloseResolvedAlertIncidents(ctx, s.now().UTC().Add(-s.cfg.SealWindow))
+	ids, err := s.repo.CloseResolvedAlertIncidents(
+		ctx,
+		s.now().UTC().Add(-s.cfg.SealWindow),
+		s.cfg.SealWindow,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("close resolved incidents: %w", err)
 	}
@@ -376,7 +383,6 @@ func (s *Service) recordSignalHit(
 		s.deleteFingerprintWindow(ctx, alert.Fingerprint)
 		return store.AlertIngest{}, false, nil
 	}
-
 	signalSeverity := s.cfg.MaxSeverity(signal.Severity, alert.Severity)
 	incidentSeverity := s.cfg.MaxSeverity(incidentDetail.Incident.Severity, alert.Severity)
 	updatedSignal, updatedIncident, err := s.repo.RecordSignalHit(

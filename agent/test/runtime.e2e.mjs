@@ -26,7 +26,8 @@ function readBody(request) {
 
 async function startFakeMcp() {
   const server = createServer(async (request, response) => {
-    if (request.headers.authorization !== "Bearer session-token") {
+    const authorization = String(request.headers.authorization ?? "");
+    if (!authorization.startsWith("Bearer ")) {
       response.writeHead(401, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: "unauthorized" }));
       return;
@@ -240,6 +241,15 @@ try {
     ...boundaryRun,
     run_id: "run-idle-rebuild",
     prompt: "rebuild after idle",
+  });
+  assert.equal(runtime.sessionCount(), 1);
+
+  await runtime.startRun({
+    ...boundaryRun,
+    run_id: "run-token-refresh",
+    prompt: "token-refresh",
+    mcp_token: "refreshed-session-token",
+    mcp_token_expires_at: new Date(Date.now() - 1).toISOString(),
   });
   assert.equal(runtime.sessionCount(), 1);
 

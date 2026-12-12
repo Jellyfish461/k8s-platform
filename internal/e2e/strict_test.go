@@ -93,6 +93,27 @@ func (l *llmServer) requestsCount(promptText string) int {
 	return count
 }
 
+func (l *llmServer) systemPromptContaining(promptText string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for index := len(l.requests) - 1; index >= 0; index-- {
+		encoded, _ := json.Marshal(l.requests[index])
+		if !strings.Contains(string(encoded), promptText) {
+			continue
+		}
+		messages, _ := l.requests[index]["messages"].([]any)
+		for _, item := range messages {
+			message, _ := item.(map[string]any)
+			role, _ := message["role"].(string)
+			content, _ := message["content"].(string)
+			if role == "system" {
+				return content
+			}
+		}
+	}
+	return ""
+}
+
 type strictEnvironment struct {
 	router        http.Handler
 	platform      *httptest.Server
@@ -140,7 +161,7 @@ func TestStrictPlatformMCPAgentSuite(t *testing.T) {
 	convergenceConfig := convergence.DefaultConfig()
 	convergenceConfig.DedupWindow = time.Minute
 	convergenceConfig.GroupWindow = time.Minute
-	convergenceConfig.SealWindow = 2 * time.Minute
+	convergenceConfig.SealWindow = 2 * time.Second
 	assembled, err := bootstrap.NewConvergence(bootstrap.ConvergenceOptions{
 		Repository:  repository,
 		Redis:       redisClient,
@@ -227,7 +248,12 @@ func TestStrictPlatformMCPAgentSuite(t *testing.T) {
 
 	incidentID, diagnosisID := environment.ingestCrashLoopIncident(t, "strict-chat-signal")
 	environment.runChatPath(t, incidentID)
-	environment.runApprovalPath(t, incidentID, diagnosisID, secondaryApproverToken, kubeClient)
+	_, _ = environment.runOneKeyDiagnosis(t)
+	environment.llm.mu.Lock()
+	environment.llm.incidentID = incidentID
+	environment.llm.mu.Unlock()
+	approvalRunID := environment.runApprovalPath(t, incidentID, diagnosisID, secondaryApproverToken, kubeClient)
+	environment.runApprovalFailurePath(t, approvalRunID, secondaryApproverToken)
 	environment.verifyMCPPolicies(t)
 	environment.verifyAutoExecution(t)
 	environment.verifyProtectedNamespaceGuardrail(t)
@@ -354,6 +380,15 @@ func newStrictLLM() *llmServer {
 				result.invalidResponses++
 				result.mu.Unlock()
 				writeStrictLLMText(w, requestID, "not-json-yet")
+				return
+			}
+			writeStrictLLMText(w, requestID, strictDiagnosisContract())
+			return
+		}
+		if strings.Contains(prompt, "strict-one-key-probe") {
+			if !strings.Contains(prompt, `"role":"tool"`) {
+				arguments, _ := json.Marshal(map[string]string{"incident_id": result.incidentID})
+				writeStrictLLMToolCall(w, requestID, "get_incident", string(arguments))
 				return
 			}
 			writeStrictLLMText(w, requestID, strictDiagnosisContract())
@@ -584,7 +619,64 @@ func (e *strictEnvironment) runChatPath(t *testing.T, incidentID string) {
 	}
 }
 
-func (e *strictEnvironment) runApprovalPath(t *testing.T, incidentID, diagnosisID, secondaryToken string, kubeClient kubernetes.Interface) {
+func (e *strictEnvironment) runOneKeyDiagnosis(t *testing.T) (string, string) {
+	t.Helper()
+	openedAt := e.clock.Now().UTC()
+	incident, _, err := e.repository.CreateIncidentWithSignal(context.Background(), store.AlertInput{
+		Fingerprint: "strict-one-key-open", Name: "UnknownOneKeySignal",
+		Message: "strict one-key signal", Summary: "strict one-key signal",
+		Severity: "warning", Status: "firing", Labels: map[string]string{},
+		GroupKey: "strict-one-key-open", Namespace: "business", Workload: "one-key-api",
+		TargetID: businessTargetID,
+	}, "strict-one-key-open", nil, openedAt)
+	if err != nil {
+		t.Fatalf("seed strict open incident: %v", err)
+	}
+	initial, err := e.repository.GetIncident(context.Background(), incident.ID)
+	if err != nil {
+		t.Fatalf("load strict open incident: %v", err)
+	}
+	if initial.Incident.Status != "open" || len(initial.Diagnoses) != 0 {
+		t.Fatalf("strict one-key fixture = %+v", initial.Incident)
+	}
+	e.llm.mu.Lock()
+	e.llm.incidentID = incident.ID
+	e.llm.mu.Unlock()
+
+	run, events := e.startRunAndCollect(t, e.approverToken, "diagnose", "strict-one-key-probe", incident.ID)
+	if run["status"] != "completed" {
+		t.Fatalf("strict one-key run failed: %+v; events %+v; agent logs %s", run, events, e.agent.logs.String())
+	}
+	toolStarted := false
+	for _, event := range events {
+		if event["type"] == "tool.started" {
+			toolStarted = true
+			break
+		}
+	}
+	if !toolStarted {
+		t.Fatalf("strict one-key run did not call a read-only tool: %+v", events)
+	}
+	detail, err := e.repository.GetIncident(context.Background(), incident.ID)
+	if err != nil {
+		t.Fatalf("read strict diagnosed incident: %v", err)
+	}
+	if initial.Incident.Status != "open" || detail.Incident.Status != "diagnosed" {
+		t.Fatalf("strict one-key lifecycle: before=%+v after=%+v", initial.Incident, detail.Incident)
+	}
+	agentDiagnosis := ""
+	for _, diagnosis := range detail.Diagnoses {
+		if diagnosis.Source == "agent" {
+			agentDiagnosis = diagnosis.ID
+		}
+	}
+	if agentDiagnosis == "" {
+		t.Fatalf("strict one-key diagnosis missing: %+v", detail)
+	}
+	return incident.ID, agentDiagnosis
+}
+
+func (e *strictEnvironment) runApprovalPath(t *testing.T, incidentID, diagnosisID, secondaryToken string, kubeClient kubernetes.Interface) string {
 	t.Helper()
 	run, events := e.startRunAndCollect(t, e.approverToken, "diagnose", "strict-approval-probe", incidentID)
 	if run["status"] != "completed" {
@@ -596,6 +688,20 @@ func (e *strictEnvironment) runApprovalPath(t *testing.T, incidentID, diagnosisI
 	e.llm.mu.Unlock()
 	if invalidResponses != 1 {
 		t.Fatalf("strict fake LLM invalid diagnosis responses = %d, want 1", invalidResponses)
+	}
+	systemPrompt := e.llm.systemPromptContaining("strict-approval-probe")
+	for _, expected := range []string{
+		incidentID,
+		"strict checkout crash",
+		"Pod restarting failed container",
+		"应用容器持续崩溃重启",
+		"查看容器退出码与最后日志",
+		"SOP-CrashLoop",
+		"Pod CrashLoopBackOff 排查 SOP",
+	} {
+		if !strings.Contains(systemPrompt, expected) {
+			t.Fatalf("diagnosis system prompt missing %q: %s", expected, systemPrompt)
+		}
 	}
 	var detail map[string]any
 	e.getStrictJSON(t, "/api/v1/incidents/"+incidentID, e.adminToken, &detail, http.StatusOK)
@@ -642,6 +748,104 @@ func (e *strictEnvironment) runApprovalPath(t *testing.T, incidentID, diagnosisI
 	e.getStrictJSON(t, "/api/v1/incidents/"+incidentID, e.adminToken, &detail, http.StatusOK)
 	if !strictTimelineHasOperation(detail, operation.ID, operations.StatusSucceeded) {
 		t.Fatalf("strict incident timeline missing operation: %+v", detail["timeline"])
+	}
+	return runID
+}
+
+func (e *strictEnvironment) runApprovalFailurePath(t *testing.T, runID, approverToken string) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve unreachable executor port: %v", err)
+	}
+	unreachableURL := fmt.Sprintf("http://127.0.0.1:%d", listener.Addr().(*net.TCPAddr).Port)
+	_ = listener.Close()
+
+	failurePlatform := api.NewServer(e.repository, e.signer, api.Options{
+		Version:            "strict-executor-failure",
+		InternalToken:      strictInternalToken,
+		SessionSigner:      e.sessionSigner,
+		Converger:          e.convergence,
+		Targets:            targets.NewService(e.repository, kube.NewClientFactoryWithClient(fake.NewSimpleClientset()), nil),
+		Executor:           operationexecutor.NewClient(unreachableURL, strictInternalToken),
+		OperationEvents:    e.repository.OperationEvents,
+		OperationToolCards: e.repository.ListOperationToolCards,
+	})
+	failureServer := httptest.NewServer(failurePlatform)
+	t.Cleanup(failureServer.Close)
+
+	page := struct {
+		Items []store.Incident `json:"items"`
+	}{}
+	e.getStrictJSON(t, "/api/v1/incidents?page_size=100", e.adminToken, &page, http.StatusOK)
+	incidentID := ""
+	detail := map[string]any{}
+	for _, item := range page.Items {
+		itemDetail := map[string]any{}
+		e.getStrictJSON(t, "/api/v1/incidents/"+item.ID, e.adminToken, &itemDetail, http.StatusOK)
+		if strictDiagnosis(itemDetail, strictFirstDiagnosisID(itemDetail)) != "" {
+			incidentID, detail = item.ID, itemDetail
+			break
+		}
+	}
+	if incidentID == "" {
+		t.Fatal("no diagnosed incident available for executor failure path")
+	}
+	agentDiagnosis := strictDiagnosis(detail, strictFirstDiagnosisID(detail))
+	proposal := map[string]any{
+		"incident_id": incidentID, "diagnosis_id": agentDiagnosis, "remediation_index": 0,
+		"tool": "restart_workload", "target_id": businessTargetID,
+		"params": map[string]any{"namespace": "business", "workload": "checkout-api", "kind": "Deployment"},
+	}
+	body, _ := json.Marshal(proposal)
+	var operation store.Operation
+	status := e.doJSON(t, http.MethodPost, e.platform.URL+"/api/v1/operations/remediation", e.approverToken, string(body), &operation)
+	if status != http.StatusCreated || operation.Status != operations.StatusPendingApproval {
+		t.Fatalf("executor failure proposal status %d operation %+v", status, operation)
+	}
+	var approved store.Operation
+	status = e.doJSON(t, http.MethodPost, failureServer.URL+"/api/v1/operations/"+operation.ID+"/approve",
+		approverToken, `{"reason":"strict executor failure"}`, &approved)
+	if status != http.StatusOK || approved.Status != operations.StatusFailed {
+		t.Fatalf("executor failure approval status %d body %+v", status, approved)
+	}
+	if approved.Result == nil ||
+		!strings.Contains(approved.Result.Summary, "审批已记录") ||
+		!strings.Contains(approved.Result.Summary, "执行未触发") ||
+		approved.Result.Error == "" {
+		t.Fatalf("executor failure result = %+v", approved.Result)
+	}
+	e.getStrictJSON(t, "/api/v1/operations/"+operation.ID, e.adminToken, &approved, http.StatusOK)
+	if approved.Status != operations.StatusFailed || approved.FinishedAt == nil {
+		t.Fatalf("persisted executor failure = %+v", approved)
+	}
+	var history struct {
+		Items []store.Message `json:"items"`
+	}
+	run, _ := e.getRun(t, e.approverToken, runID)
+	conversationID, _ := run["conversation_id"].(string)
+	if conversationID == "" {
+		t.Fatalf("approval failure run missing conversation: %+v", run)
+	}
+	e.getStrictJSON(t, "/api/v1/conversations/"+conversationID+"/messages", e.approverToken, &history, http.StatusOK)
+	var failedCard *store.ToolCall
+	for _, message := range history.Items {
+		cards := message.ToolCalls
+		if message.ToolCall != nil {
+			cards = append(cards, *message.ToolCall)
+		}
+		for index := range cards {
+			if cards[index].OperationID == operation.ID && cards[index].Status == operations.StatusFailed {
+				failedCard = &cards[index]
+			}
+		}
+	}
+	if failedCard == nil || !strings.Contains(failedCard.Error, "connection refused") {
+		t.Fatalf("approval failure chat card missing: operation=%s history=%+v", operation.ID, history.Items)
+	}
+	e.getStrictJSON(t, "/api/v1/incidents/"+incidentID, e.adminToken, &detail, http.StatusOK)
+	if !strictTimelineHasOperation(detail, operation.ID, operations.StatusFailed) {
+		t.Fatalf("approval failure timeline missing operation: %+v", detail["timeline"])
 	}
 }
 
@@ -797,13 +1001,18 @@ func (e *strictEnvironment) verifySignalLifecycle(t *testing.T) {
 	eventResult, err := e.convergence.IngestEvent(context.Background(), store.AlertInput{
 		Fingerprint: "strict-event-signal", Kind: "event", Name: "KubeContainerFailed",
 		Message: "strict event failed", Summary: "strict event signal", Severity: "critical", Status: "firing",
-		Namespace: "business", Workload: "checkout-api", TargetID: businessTargetID,
+		GroupKey: "strict-event-group", Namespace: "strict-event-ns", Workload: "event-only-api",
+		TargetID: businessTargetID,
 	})
 	if err != nil {
 		t.Fatalf("ingest strict event: %v", err)
 	}
-	if eventResult.Incident == nil || eventResult.Incident.Status != "diagnosed" {
-		t.Fatalf("strict event did not create diagnosed incident: %+v", eventResult)
+	if eventResult.Incident == nil {
+		t.Fatalf("strict event did not create incident: %+v", eventResult)
+	}
+	eventDetail, err := e.repository.GetIncident(context.Background(), eventResult.Incident.ID)
+	if err != nil || eventDetail.Incident.Status != "diagnosed" || len(eventDetail.Diagnoses) == 0 {
+		t.Fatalf("strict event did not diagnose incident: detail=%+v err=%v", eventDetail, err)
 	}
 	middlewareTarget, err := e.repository.CreateTarget(context.Background(), store.TargetInput{
 		Name: "strict-middleware", Kind: "middleware", Type: "redis",
@@ -841,6 +1050,67 @@ func (e *strictEnvironment) verifySignalLifecycle(t *testing.T) {
 	}
 	if inspectionDetail.Incident.Status != "diagnosed" {
 		t.Fatalf("strict inspection incident was not diagnosed: %+v", inspectionDetail.Incident)
+	}
+
+	e.clock.Advance(3 * time.Second)
+	sealerCtx, cancelSealer := context.WithCancel(context.Background())
+	t.Cleanup(cancelSealer)
+	if _, err := bootstrap.ExecuteStartup(sealerCtx, bootstrap.StartupDependencies{
+		Convergence: e.convergence,
+	}, bootstrap.StartupPolicies{SealIdleIncidents: true}); err != nil {
+		t.Fatalf("start strict sealer: %v", err)
+	}
+	detail = map[string]any{}
+	for _, incidentID := range []string{eventResult.Incident.ID, findings[0].IncidentID} {
+		incident := e.waitForStrictAutomaticClose(t, incidentID)
+		if !strings.Contains(fmt.Sprint(incident["resolution"]), "2秒") {
+			t.Fatalf("automatic close duration = %+v", incident["resolution"])
+		}
+	}
+
+	mixedGroup := "strict-mixed-group"
+	mixedAlert := store.AlertInput{
+		Fingerprint: "strict-mixed-alert", Kind: "alert", Name: "MixedUnavailable",
+		Message: "strict mixed alert", Summary: "strict mixed alert", Severity: "warning",
+		Status: "firing", GroupKey: mixedGroup, Namespace: "business", Workload: "mixed-api",
+		TargetID: businessTargetID,
+	}
+	mixed, err := e.convergence.IngestAlert(context.Background(), mixedAlert)
+	if err != nil || mixed.Incident == nil {
+		t.Fatalf("ingest strict mixed alert: %v result %+v", err, mixed)
+	}
+	mixedEvent := mixedAlert
+	mixedEvent.Kind = "event"
+	mixedEvent.Fingerprint = "strict-mixed-event"
+	mixedEvent.Name = "MixedEvent"
+	mixedEvent.Message = "strict mixed event"
+	mixedEvent.Count = 1
+	if _, err := e.convergence.IngestEvent(context.Background(), mixedEvent); err != nil {
+		t.Fatalf("ingest strict mixed event: %v", err)
+	}
+	mixedAlert.Status = "resolved"
+	mixedAlert.EndsAt = e.clock.Now()
+	if _, err := e.convergence.IngestAlert(context.Background(), mixedAlert); err != nil {
+		t.Fatalf("resolve strict mixed alert: %v", err)
+	}
+	e.clock.Advance(3 * time.Second)
+	e.waitForStrictAutomaticClose(t, mixed.Incident.ID)
+}
+
+func (e *strictEnvironment) waitForStrictAutomaticClose(t *testing.T, incidentID string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	detail := map[string]any{}
+	for {
+		e.getStrictJSON(t, "/api/v1/incidents/"+incidentID, e.adminToken, &detail, http.StatusOK)
+		incident, _ := detail["incident"].(map[string]any)
+		if incident["status"] == "closed" && incident["close_method"] == "automatic" {
+			return incident
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("incident %s did not close automatically: %+v", incidentID, incident)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 

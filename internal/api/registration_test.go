@@ -2,8 +2,11 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -152,6 +155,54 @@ func TestOpenRegistrationCreatesViewerAndAdminPromotes(t *testing.T) {
 	lastAdmin := performRequest(router, http.MethodPatch, "/api/v1/users/"+admin.ID+"/role", adminToken, `{"role":"viewer"}`)
 	if lastAdmin.Code != http.StatusConflict || !strings.Contains(lastAdmin.Body.String(), "last_admin") {
 		t.Fatalf("last admin = %d %s", lastAdmin.Code, lastAdmin.Body.String())
+	}
+}
+
+func TestConcurrentFirstRegistrationsCreateOneAdministrator(t *testing.T) {
+	router, _ := newRegistrationServer(t, true)
+
+	type registrationResult struct {
+		response *httptest.ResponseRecorder
+		role     auth.Role
+	}
+	results := make([]registrationResult, 2)
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	for index := 0; index < 2; index++ {
+		workers.Add(1)
+		go func(index int) {
+			defer workers.Done()
+			<-start
+			email := fmt.Sprintf("race-%d@example.invalid", index)
+			response := performRequest(router, http.MethodPost, "/api/v1/auth/register", "",
+				`{"email":"`+email+`","display_name":"并发注册","password":"long-enough-password"}`)
+			var body struct {
+				User struct {
+					Role auth.Role `json:"role"`
+				} `json:"user"`
+			}
+			_ = json.Unmarshal(response.Body.Bytes(), &body)
+			results[index] = registrationResult{response: response, role: body.User.Role}
+		}(index)
+	}
+	close(start)
+	workers.Wait()
+
+	administrators := 0
+	for _, result := range results {
+		if result.response.Code != http.StatusCreated {
+			t.Fatalf("concurrent registration status = %d body=%s", result.response.Code, result.response.Body.String())
+		}
+		if result.role == auth.RoleAdmin {
+			administrators++
+		}
+	}
+	if administrators != 1 {
+		t.Fatalf("administrator count = %d, want 1", administrators)
+	}
+	bootstrap := performRequest(router, http.MethodGet, "/api/v1/auth/bootstrap", "", "")
+	if bootstrap.Code != http.StatusOK || !strings.Contains(bootstrap.Body.String(), `"initialized":true`) {
+		t.Fatalf("post-race bootstrap = %d %s", bootstrap.Code, bootstrap.Body.String())
 	}
 }
 

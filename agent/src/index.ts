@@ -121,45 +121,20 @@ function validateRunRequest(value: unknown): Validation {
   if (!value || typeof value !== "object") {
     return { ok: false, status: 400, code: "invalid_request", message: "JSON object is required" };
   }
-  const input = value as Record<string, unknown>;
-  const runID = requiredString(input.run_id);
-  const conversationID = requiredString(input.conversation_id);
-  const prompt = requiredString(input.prompt);
-  const userID = requiredString(input.user_id);
-  const mcpToken = requiredString(input.mcp_token);
-  const mode = input.mode;
-  if (!runID || !conversationID || !prompt || !userID || !mcpToken) {
+  const request = value as RunRequest;
+  if (!requiredString(request.run_id) || !requiredString(request.conversation_id) ||
+      !requiredString(request.prompt) || !requiredString(request.user_id) ||
+      !requiredString(request.mcp_token)) {
     return { ok: false, status: 400, code: "invalid_request", message: "run_id, conversation_id, prompt, user_id and mcp_token are required" };
   }
-  if (mode !== "chat" && mode !== "diagnose") {
+  if (request.mode !== "chat" && request.mode !== "diagnose") {
     return { ok: false, status: 400, code: "invalid_request", message: "mode must be chat or diagnose" };
   }
-  const userRole = optionalString(input.user_role);
-  const incidentID = optionalString(input.incident_id);
-  return {
-    ok: true,
-    request: {
-      run_id: runID,
-      conversation_id: conversationID,
-      mode,
-      prompt,
-      user_id: userID,
-      ...(userRole ? { user_role: userRole } : {}),
-      ...(incidentID ? { incident_id: incidentID } : {}),
-      page_context: input.page_context,
-      mcp_token: mcpToken,
-      previous: Array.isArray(input.previous) ? input.previous as Array<{ role: string; content: string }> : [],
-    },
-  };
+  return { ok: true, request };
 }
 
 function requiredString(value: unknown): string {
   return typeof value === "string" && value.trim() ? value.trim() : "";
-}
-
-function optionalString(value: unknown): string | undefined {
-  const result = requiredString(value);
-  return result || undefined;
 }
 
 function writeJSON(response: ServerResponse, status: number, body: unknown): void {

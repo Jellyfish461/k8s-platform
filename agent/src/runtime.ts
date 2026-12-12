@@ -20,8 +20,8 @@ export interface RunRequest {
   mode: "chat" | "diagnose";
   prompt: string;
   user_id: string;
-  user_role?: string;
-  incident_id?: string;
+  user_role?: string | undefined;
+  incident_id?: string | undefined;
   page_context?: unknown;
   context?: {
     targets?: string[];
@@ -43,6 +43,7 @@ export interface RunRequest {
     page_context?: unknown;
   };
   mcp_token: string;
+  mcp_token_expires_at?: string | undefined;
   previous?: Array<{ role: string; content: string }>;
 }
 
@@ -71,6 +72,7 @@ export interface RunEvent {
 interface ConversationSession {
   session: AgentSession;
   lastUsed: number;
+  tokenExpiresAt?: number | undefined;
 }
 
 interface AgentRun {
@@ -437,14 +439,8 @@ export async function startRun(request: RunRequest): Promise<void> {
     abortRun(run.id).catch(() => finishRun(run, "aborted", { reason: run.abortReason }));
   }, RUN_TIMEOUT_MS);
 
-  let conversationSession = sessions.get(request.conversation_id);
+  const conversationSession = await conversationSessionFor(request);
   try {
-    if (!conversationSession) {
-      const created = await createSession(request);
-      conversationSession = { session: created, lastUsed: Date.now() };
-      sessions.set(request.conversation_id, conversationSession);
-    }
-    conversationSession.lastUsed = Date.now();
     run.sessionId = request.conversation_id;
     const session = conversationSession.session;
     let assistantText = "";
@@ -602,6 +598,33 @@ export async function startRun(request: RunRequest): Promise<void> {
     logError("create_session", error);
     finishRun(run, "failed", { error: error instanceof Error ? error.message : String(error) });
   }
+}
+
+async function conversationSessionFor(request: RunRequest): Promise<ConversationSession> {
+  const existing = sessions.get(request.conversation_id);
+  if (existing) {
+    if (existing.tokenExpiresAt !== undefined && Date.now() >= existing.tokenExpiresAt - 30_000) {
+      existing.session.dispose();
+      sessions.delete(request.conversation_id);
+    } else {
+      existing.lastUsed = Date.now();
+      return existing;
+    }
+  }
+  const created = await createSession(request);
+  const session: ConversationSession = {
+    session: created,
+    lastUsed: Date.now(),
+    tokenExpiresAt: tokenExpiresAt(request),
+  };
+  sessions.set(request.conversation_id, session);
+  return session;
+}
+
+function tokenExpiresAt(request: RunRequest): number | undefined {
+  if (!request.mcp_token_expires_at) return undefined;
+  const value = Date.parse(request.mcp_token_expires_at);
+  return Number.isFinite(value) ? value : undefined;
 }
 
 export async function abortRun(runID: string): Promise<void> {

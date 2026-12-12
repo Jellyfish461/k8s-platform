@@ -488,32 +488,39 @@ func (p *Postgres) SealIdleIncidents(ctx context.Context, idleBefore time.Time, 
 	return int(affected), nil
 }
 
-func (p *Postgres) CloseResolvedAlertIncidents(ctx context.Context, resolvedBefore time.Time) ([]string, error) {
+func (p *Postgres) CloseResolvedAlertIncidents(ctx context.Context, resolvedBefore time.Time, closeWindow time.Duration) ([]string, error) {
+	if closeWindow <= 0 {
+		return nil, errors.New("close window must be positive")
+	}
 	rows, err := p.db.QueryContext(ctx, `
 		WITH closeable AS (
-			SELECT i.id
+			SELECT i.id, count(alert_signal.id) > 0 AS has_alerts
 			FROM incidents i
-			JOIN signals alert_signal ON alert_signal.incident_id = i.id AND alert_signal.kind = 'alert'
+			LEFT JOIN signals alert_signal ON alert_signal.incident_id = i.id AND alert_signal.kind = 'alert'
 			WHERE i.closed_at IS NULL
-			  AND NOT EXISTS (
-			      SELECT 1 FROM signals active_signal
-			      WHERE active_signal.incident_id = i.id AND active_signal.status = 'active'
-			  )
-			GROUP BY i.id
-			HAVING max(alert_signal.resolved_at) < $1
+			GROUP BY i.id, i.last_signal_at
+			HAVING CASE
+				WHEN count(alert_signal.id) > 0 THEN
+					count(alert_signal.id) FILTER (WHERE alert_signal.status = 'active') = 0
+						AND max(alert_signal.resolved_at) < $1
+				ELSE i.last_signal_at < $1
+			END
 		), closed AS (
 			UPDATE incidents i
 			SET status = 'closed',
 			    closed_at = now(),
 			    close_method = 'automatic',
-			    resolution = '所有告警信号已恢复超过 10 分钟。',
+			    resolution = CASE WHEN closeable.has_alerts
+			        THEN '所有告警信号已恢复超过 ' || $2 || '。'
+			        ELSE '故障窗口内无新信号超过 ' || $2 || '。'
+			    END,
 			    updated_at = now()
 			FROM closeable
 			WHERE i.id = closeable.id
 			RETURNING i.id
 		)
 		SELECT id FROM closed ORDER BY id
-	`, resolvedBefore)
+	`, resolvedBefore, formatCloseWindow(closeWindow))
 	if err != nil {
 		return nil, fmt.Errorf("close resolved alert incidents: %w", err)
 	}
@@ -531,6 +538,17 @@ func (p *Postgres) CloseResolvedAlertIncidents(ctx context.Context, resolvedBefo
 		return nil, fmt.Errorf("iterate closed incidents: %w", err)
 	}
 	return ids, nil
+}
+
+func formatCloseWindow(value time.Duration) string {
+	switch {
+	case value >= time.Hour && value%time.Hour == 0:
+		return fmt.Sprintf("%d小时", int(value.Hours()))
+	case value >= time.Minute && value%time.Minute == 0:
+		return fmt.Sprintf("%d分钟", int(value.Minutes()))
+	default:
+		return fmt.Sprintf("%d秒", int(value.Seconds()))
+	}
 }
 
 func (p *Postgres) CloseIncident(ctx context.Context, id, resolution string) (Incident, error) {

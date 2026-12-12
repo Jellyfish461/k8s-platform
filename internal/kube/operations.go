@@ -252,6 +252,8 @@ func (e *KubernetesOperationExecutor) exec(
 	kubeconfig string,
 	params executionParams,
 ) (ExecutionResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	pod, err := client.CoreV1().Pods(params.Namespace).Get(ctx, params.Pod, metav1.GetOptions{})
 	if err != nil {
 		return ExecutionResult{}, err

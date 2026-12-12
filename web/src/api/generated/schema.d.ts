@@ -2675,7 +2675,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description 已批准的操作 */
+            /** @description 审批结果；执行触发失败时返回 failed 操作及其原因 */
             200: {
                 headers: {
                     [name: string]: unknown;

@@ -359,7 +359,7 @@ func (s *server) startAgentRun(c *gin.Context) {
 			previous = append(previous, agentclient.PreviousTurn{Role: message.Role, Content: message.Content})
 		}
 	}
-	sessionToken, _, tokenErr := s.opts.SessionSigner.Sign(auth.SessionIdentity{
+	sessionToken, sessionExpiresAt, tokenErr := s.opts.SessionSigner.Sign(auth.SessionIdentity{
 		ConversationID: conversationID,
 		UserID:         identity.UserID,
 		Mode:           auth.SessionMode(request.Mode),
@@ -371,17 +371,18 @@ func (s *server) startAgentRun(c *gin.Context) {
 	}
 
 	agentRequest := agentclient.RunRequest{
-		RunID:          run.ID,
-		ConversationID: conversationID,
-		Mode:           request.Mode,
-		Prompt:         request.Prompt,
-		UserID:         identity.UserID,
-		UserRole:       string(identity.Role),
-		IncidentID:     request.IncidentID,
-		PageContext:    request.PageContext,
-		Context:        s.buildAgentRunContext(context.Background(), request),
-		MCPToken:       sessionToken,
-		Previous:       previous,
+		RunID:             run.ID,
+		ConversationID:    conversationID,
+		Mode:              request.Mode,
+		Prompt:            request.Prompt,
+		UserID:            identity.UserID,
+		UserRole:          string(identity.Role),
+		IncidentID:        request.IncidentID,
+		PageContext:       request.PageContext,
+		Context:           s.buildAgentRunContext(context.Background(), request),
+		MCPToken:          sessionToken,
+		MCPTokenExpiresAt: sessionExpiresAt.UTC().Format(time.RFC3339Nano),
+		Previous:          previous,
 	}
 	if err := s.opts.AgentClient.StartRun(c.Request.Context(), agentRequest); err != nil {
 		_, _ = s.repo.FinishAgentRun(c.Request.Context(), run.ID, "failed", err.Error(), "")

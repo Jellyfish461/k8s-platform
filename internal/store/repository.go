@@ -39,7 +39,7 @@ type Repository interface {
 	FindGroupIncident(ctx context.Context, alert AlertInput, groupKey string, since time.Time) (Incident, error)
 	FindPreviousIncident(ctx context.Context, alert AlertInput, groupKey string) (Incident, error)
 	SealIdleIncidents(ctx context.Context, idleBefore time.Time, sealWindow time.Duration) (int, error)
-	CloseResolvedAlertIncidents(ctx context.Context, resolvedBefore time.Time) ([]string, error)
+	CloseResolvedAlertIncidents(ctx context.Context, resolvedBefore time.Time, closeWindow time.Duration) ([]string, error)
 	CloseIncident(ctx context.Context, id, resolution string) (Incident, error)
 	CreateIncidentWithSignal(ctx context.Context, alert AlertInput, groupKey string, linksToPrevious []string, observedAt time.Time) (Incident, Signal, error)
 	AttachSignalToIncident(ctx context.Context, alert AlertInput, incidentID string, observedAt time.Time, incidentSeverity string) (Incident, Signal, error)

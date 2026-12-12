@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -32,7 +33,7 @@ func TestResolvedAlertIncidentClosesAutomatically(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("resolve signal: %v", err)
 	}
-	closedIDs, err := repository.CloseResolvedAlertIncidents(ctx, resolvedAt.Add(11*time.Minute))
+	closedIDs, err := repository.CloseResolvedAlertIncidents(ctx, resolvedAt.Add(11*time.Minute), 10*time.Minute)
 	if err != nil {
 		t.Fatalf("close resolved incidents: %v", err)
 	}
@@ -45,6 +46,72 @@ func TestResolvedAlertIncidentClosesAutomatically(t *testing.T) {
 	}
 	if detail.Incident.Status != "closed" || detail.Incident.CloseMethod != "automatic" || detail.Incident.ClosedAt == nil {
 		t.Fatalf("closed incident = %+v", detail.Incident)
+	}
+	if detail.Incident.Resolution != "所有告警信号已恢复超过 10分钟。" {
+		t.Fatalf("close resolution = %q", detail.Incident.Resolution)
+	}
+}
+
+func TestSignalOnlyAndMixedIncidentsCloseAutomatically(t *testing.T) {
+	ctx := context.Background()
+	dsn := testsupport.Postgres(t)
+	repository, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open isolated postgres: %v", err)
+	}
+	t.Cleanup(func() { _ = repository.Close() })
+
+	base := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	eventOnly := AlertInput{
+		Fingerprint: "event-only-close", Kind: "event", Name: "FailedProbe",
+		Message: "event only", Severity: "warning", Status: "firing",
+		LastSeen: base, Labels: map[string]string{},
+	}
+	eventIncident, _, err := repository.CreateIncidentWithSignal(ctx, eventOnly, eventOnly.Fingerprint, nil, base)
+	if err != nil {
+		t.Fatalf("create event incident: %v", err)
+	}
+	findingOnly := eventOnly
+	findingOnly.Fingerprint = "finding-only-close"
+	findingOnly.Kind = "finding"
+	findingOnly.Name = "MemoryHigh"
+	findingIncident, _, err := repository.CreateIncidentWithSignal(ctx, findingOnly, findingOnly.Fingerprint, nil, base)
+	if err != nil {
+		t.Fatalf("create finding incident: %v", err)
+	}
+	mixedGroup := "mixed-close-group"
+	mixedAlert := AlertInput{
+		Fingerprint: "mixed-alert-close", Name: "MixedUnavailable", Message: "mixed alert",
+		Severity: "warning", Status: "firing", Labels: map[string]string{},
+	}
+	mixedIncident, _, err := repository.CreateIncidentWithSignal(ctx, mixedAlert, mixedGroup, nil, base)
+	if err != nil {
+		t.Fatalf("create mixed incident: %v", err)
+	}
+	mixedEvent := mixedAlert
+	mixedEvent.Fingerprint = "mixed-event-close"
+	mixedEvent.Kind = "event"
+	mixedEvent.Name = "MixedEvent"
+	if _, _, err = repository.AttachSignalToIncident(ctx, mixedEvent, mixedIncident.ID, base, "warning"); err != nil {
+		t.Fatalf("attach mixed event: %v", err)
+	}
+	resolved := mixedAlert
+	resolved.Status = "resolved"
+	resolved.StartsAt = base
+	resolved.EndsAt = base.Add(time.Minute)
+	if _, err = repository.IngestAlert(ctx, resolved); err != nil {
+		t.Fatalf("resolve mixed alert: %v", err)
+	}
+
+	closedIDs, err := repository.CloseResolvedAlertIncidents(ctx, base.Add(11*time.Minute), 10*time.Minute)
+	if err != nil {
+		t.Fatalf("close incidents: %v", err)
+	}
+	slices.Sort(closedIDs)
+	want := []string{eventIncident.ID, findingIncident.ID, mixedIncident.ID}
+	slices.Sort(want)
+	if !slices.Equal(closedIDs, want) {
+		t.Fatalf("closed ids = %+v, want %+v", closedIDs, want)
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"k8s-platform/internal/inspection"
 	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/obs"
+	"k8s-platform/internal/operations"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/targets"
 )
@@ -287,13 +288,40 @@ func (s *server) decideOperation(c *gin.Context, approve bool) {
 		executed, execErr := s.opts.Executor.ExecuteOperation(c.Request.Context(), operation.ID)
 		if execErr != nil {
 			slog.Error("trigger approved operation", "operation", operation.ID, "error", execErr)
-			writeError(c, http.StatusBadGateway, "execution_failed", "操作已批准，但触发执行失败")
+			failed, failureErr := s.recordApprovalExecutionFailure(c.Request.Context(), operation.ID, execErr)
+			if failureErr != nil {
+				slog.Error("record unexecuted approval failure", "operation", operation.ID, "error", failureErr)
+				writeError(c, http.StatusBadGateway, "execution_failed", "操作已批准，但失败终态写入失败")
+				return
+			}
+			s.publishOperationUpdate(c.Request.Context(), failed.ID)
+			c.JSON(http.StatusOK, failed)
 			return
 		}
 		operation = executed
 	}
 	s.publishOperationUpdate(c.Request.Context(), operation.ID)
 	c.JSON(http.StatusOK, operation)
+}
+
+func (s *server) recordApprovalExecutionFailure(ctx context.Context, operationID string, cause error) (store.Operation, error) {
+	executing, err := s.repo.TransitionOperation(ctx, operationID, operations.StatusApproved, operations.StatusExecuting, nil, nil)
+	if err != nil {
+		slog.Error("transition unexecuted approval", "operation", operationID, "error", err)
+		return store.Operation{}, err
+	}
+	result := store.OperationResult{
+		Summary:    "审批已记录、执行未触发",
+		Error:      cause.Error(),
+		StartedAt:  executing.StartedAt,
+		FinishedAt: executing.StartedAt,
+	}
+	failed, err := s.repo.SetOperationResult(ctx, executing.ID, operations.StatusFailed, result)
+	if err != nil {
+		slog.Error("record approval execution failure", "operation", operationID, "error", err)
+		return store.Operation{}, err
+	}
+	return failed, nil
 }
 
 func (s *server) getAutoExecution(c *gin.Context) {

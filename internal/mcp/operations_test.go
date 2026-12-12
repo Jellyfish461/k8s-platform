@@ -97,6 +97,69 @@ func TestMCPWriteToolsAreListedWithDestructiveHint(t *testing.T) {
 	}
 }
 
+func TestMCPWriteToolsDeclareAndPersistDiagnosisReferences(t *testing.T) {
+	handler, repo, _, _ := newWriteMCP(t)
+	response := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	var envelope struct {
+		Result struct {
+			Tools []struct {
+				Name        string `json:"name"`
+				InputSchema struct {
+					Properties map[string]map[string]any `json:"properties"`
+				} `json:"inputSchema"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode tools/list: %v", err)
+	}
+	for _, tool := range envelope.Result.Tools {
+		if !operations.IsWriteTool(tool.Name) {
+			continue
+		}
+		if tool.InputSchema.Properties["diagnosis_id"] == nil || tool.InputSchema.Properties["remediation_index"] == nil {
+			t.Fatalf("tool %s does not declare diagnosis references: %+v", tool.Name, tool.InputSchema)
+		}
+	}
+
+	incident, _, err := repo.CreateIncidentWithSignal(context.Background(), store.AlertInput{
+		Fingerprint: "diagnosis-reference", Name: "Probe", Message: "probe",
+		Severity: "warning", Status: "firing", Labels: map[string]string{},
+	}, "diagnosis-reference", nil, time.Now())
+	if err != nil {
+		t.Fatalf("create incident: %v", err)
+	}
+	diagnosis, err := repo.UpsertDiagnosis(context.Background(), store.Diagnosis{
+		IncidentID: incident.ID, Source: "rules", Summary: "rule diagnosis",
+		RootCauses:  []store.RootCauseCandidate{{Cause: "probe", Confidence: 1, Evidence: []store.RootCauseEvidence{}}},
+		Steps:       []store.DiagnosisStep{{Order: 1, Title: "probe", Status: "skipped"}},
+		Remediation: []store.Remediation{{Description: "restart", Tool: "restart_workload", RequiresApproval: true, Status: "proposed"}},
+	})
+	if err != nil {
+		t.Fatalf("create diagnosis: %v", err)
+	}
+	arguments := map[string]any{
+		"target_id": "tgt-business", "incident_id": incident.ID, "diagnosis_id": diagnosis.ID,
+		"remediation_index": 0, "namespace": "business", "workload": "api",
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+		"params": map[string]any{"name": "restart_workload", "arguments": arguments},
+	})
+	response = performMCP(t, handler, testInternalToken, string(payload))
+	if value := operationFromMCP(t, response); value["status"] != operations.StatusPendingApproval {
+		t.Fatalf("diagnostic remediation response = %+v", value)
+	}
+	operation, err := repo.GetOperation(context.Background(), latestOperation(t, repo).ID)
+	if err != nil {
+		t.Fatalf("get operation: %v", err)
+	}
+	if operation.IncidentID == nil || *operation.IncidentID != incident.ID ||
+		operation.DiagnosisID != diagnosis.ID || operation.RemediationIndex == nil || *operation.RemediationIndex != 0 {
+		t.Fatalf("diagnosis references mismatch: %+v", operation)
+	}
+}
+
 func TestMCPWriteCreatesPendingOperation(t *testing.T) {
 	handler, repo, executor, _ := newWriteMCP(t)
 	body := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"scale_workload","arguments":{"target_id":"tgt-business","incident_id":"inc-1","namespace":"business","workload":"api","replicas":2}}}`

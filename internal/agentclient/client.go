@@ -14,18 +14,19 @@ import (
 )
 
 type RunRequest struct {
-	RunID          string         `json:"run_id"`
-	ConversationID string         `json:"conversation_id"`
-	Mode           string         `json:"mode"`
-	Prompt         string         `json:"prompt"`
-	UserID         string         `json:"user_id"`
-	UserRole       string         `json:"user_role,omitempty"`
-	IncidentID     string         `json:"incident_id,omitempty"`
-	PageContext    any            `json:"page_context,omitempty"`
-	Context        *RunContext    `json:"context,omitempty"`
-	MCPToken       string         `json:"mcp_token"`
-	Previous       []PreviousTurn `json:"previous,omitempty"`
-	Tools          map[string]any `json:"-"`
+	RunID             string         `json:"run_id"`
+	ConversationID    string         `json:"conversation_id"`
+	Mode              string         `json:"mode"`
+	Prompt            string         `json:"prompt"`
+	UserID            string         `json:"user_id"`
+	UserRole          string         `json:"user_role,omitempty"`
+	IncidentID        string         `json:"incident_id,omitempty"`
+	PageContext       any            `json:"page_context,omitempty"`
+	Context           *RunContext    `json:"context,omitempty"`
+	MCPToken          string         `json:"mcp_token"`
+	MCPTokenExpiresAt string         `json:"mcp_token_expires_at,omitempty"`
+	Previous          []PreviousTurn `json:"previous,omitempty"`
+	Tools             map[string]any `json:"-"`
 }
 
 type RunContext struct {

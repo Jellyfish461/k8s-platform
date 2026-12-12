@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -19,6 +20,7 @@ import (
 type Postgres struct {
 	db              *sql.DB
 	operationEvents chan string
+	listenerMu      sync.Mutex
 	listenerCtx     context.Context
 	listenerCancel  context.CancelFunc
 	listenerConn    *sql.Conn
@@ -77,8 +79,12 @@ func (p *Postgres) Close() error {
 	if p.listenerCancel != nil {
 		p.listenerCancel()
 	}
+	p.listenerMu.Lock()
+	listenerConn := p.listenerConn
+	p.listenerConn = nil
+	p.listenerMu.Unlock()
 	if p.listenerConn != nil {
-		_ = p.listenerConn.Close()
+		_ = listenerConn.Close()
 	}
 	return p.db.Close()
 }
@@ -103,7 +109,12 @@ func (p *Postgres) listenOperations() error {
 	p.listenerCtx = ctx
 	p.listenerCancel = cancel
 	p.listenerConn = conn
-	go func() {
+	go p.receiveOperations(ctx, conn)
+	return nil
+}
+
+func (p *Postgres) receiveOperations(ctx context.Context, conn *sql.Conn) {
+	for ctx.Err() == nil {
 		_ = conn.Raw(func(driverConn any) error {
 			pgConn := driverConn.(*stdlib.Conn).Conn()
 			for {
@@ -113,12 +124,48 @@ func (p *Postgres) listenOperations() error {
 				}
 				select {
 				case p.operationEvents <- notification.Payload:
-				default:
+				case <-ctx.Done():
+					return ctx.Err()
 				}
 			}
 		})
-	}()
-	return nil
+		if ctx.Err() != nil {
+			return
+		}
+		_ = conn.Close()
+		reconnected, err := p.reconnectListener(ctx)
+		if err != nil {
+			return
+		}
+		conn = reconnected
+	}
+	_ = conn.Close()
+}
+
+func (p *Postgres) reconnectListener(ctx context.Context) (*sql.Conn, error) {
+	for retry := 0; retry < 5; retry++ {
+		conn, err := p.db.Conn(ctx)
+		if err == nil {
+			err = conn.Raw(func(driverConn any) error {
+				pgConn := driverConn.(*stdlib.Conn).Conn()
+				_, listenErr := pgConn.Exec(ctx, "LISTEN operations_updates")
+				return listenErr
+			})
+			if err == nil {
+				p.listenerMu.Lock()
+				p.listenerConn = conn
+				p.listenerMu.Unlock()
+				return conn, nil
+			}
+			_ = conn.Close()
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(retry+1) * 100 * time.Millisecond):
+		}
+	}
+	return nil, errors.New("listener reconnect failed")
 }
 
 func (p *Postgres) OperationEvents() <-chan string {
@@ -193,6 +240,32 @@ func (p *Postgres) RegisterUser(
 	if !defaultRole.Valid() || defaultRole == auth.RoleAdmin {
 		return User{}, false, fmt.Errorf("invalid registration role %q", defaultRole)
 	}
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 20 * time.Millisecond)
+		}
+		user, firstUser, retryErr := p.registerUserOnce(ctx, input, allowRegistration, defaultRole)
+		if retryErr == nil {
+			return user, firstUser, nil
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(retryErr, &pgErr) && pgErr.Code == "40001" && attempt < 2 {
+			continue
+		}
+		if errors.Is(retryErr, ErrRegistrationClosed) || errors.Is(retryErr, ErrEmailTaken) {
+			return User{}, false, retryErr
+		}
+		return User{}, false, retryErr
+	}
+	return User{}, false, errors.New("registration serialization retries exhausted")
+}
+
+func (p *Postgres) registerUserOnce(
+	ctx context.Context,
+	input RegisterUserInput,
+	allowRegistration bool,
+	defaultRole auth.Role,
+) (User, bool, error) {
 	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return User{}, false, fmt.Errorf("begin registration: %w", err)
