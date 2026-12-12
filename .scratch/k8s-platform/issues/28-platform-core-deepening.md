@@ -74,23 +74,23 @@
 
 **操作状态机**
 
-- [ ] 初始状态由入口种类决定（只读工具直接执行；高危操作进入待审批；命中低风险白名单且自动执行开启时直接执行并标记 `auto`；diagnose 模式的写入被拒并记录失败操作），入口代码不再自选
-- [ ] 迁移表与带前置条件的迁移只有一份；“审批者不等于发起者”在操作 module 里实施，SQL 是它的实现；经 HTTP 缝与 MCP 缝在真实 PG 上各有断言
-- [ ] 状态字面量与迁移规则只在操作 module 出现（全文检索 HTTP、MCP、存储三处，没有手抄的状态清单）；没有调用方的风险 / 高危 / 终态判断删除；迁移表的单测每一行可达
+- [x] 初始状态由入口种类决定（只读工具直接执行；高危操作进入待审批；命中低风险白名单且自动执行开启时直接执行并标记 `auto`；diagnose 模式的写入被拒并记录失败操作），入口代码不再自选
+- [x] 迁移表与带前置条件的迁移只有一份；“审批者不等于发起者”在操作 module 里实施，SQL 是它的实现；经 HTTP 缝与 MCP 缝在真实 PG 上各有断言
+- [x] 状态字面量与迁移规则只在操作 module 出现（全文检索 HTTP、MCP、存储三处，没有手抄的状态清单）；没有调用方的风险 / 高危 / 终态判断删除；迁移表的单测每一行可达
 
 **收敛**
 
-- [ ] 统一带类型的信号形状（种类、指纹、标签、严重级别、来源、目标类型、检查项）；告警、事件、巡检发现只做翻译，经一个单方法的“提交信号”入口进入收敛，编译期无法绕过它写信号归属；巡检发现不再冒充告警
-- [ ] 去重、成组、挂接、新开、复发链接的规则只在收敛 module；SQL 是实现；窗口参数只从一处读取；成组键的公式只有一个
-- [ ] “故障仍然 open”只有一处判定（今天在挂接、事件、抑制、去重后更新四处各判一次）
-- [ ] 真实 PG 断言：每个成组维度单独成组、窗口外新开、封口后同组信号新开并链接旧故障；`make fake-alert` 四个场景的外部结果不变
-- [ ] 巡检发现以独立的信号种类进入故障，故障详情的来源筛选如实显示；内置规则按目标类型加检查项照常命中，规则文件不改
+- [x] 统一带类型的信号形状（种类、指纹、标签、严重级别、来源、目标类型、检查项）；告警、事件、巡检发现只做翻译，经一个单方法的“提交信号”入口进入收敛，编译期无法绕过它写信号归属；巡检发现不再冒充告警
+- [x] 去重、成组、挂接、新开、复发链接的规则只在收敛 module；SQL 是实现；窗口参数只从一处读取；成组键的公式只有一个
+- [x] “故障仍然 open”只有一处判定（今天在挂接、事件、抑制、去重后更新四处各判一次）
+- [x] 真实 PG 断言：每个成组维度单独成组、窗口外新开、封口后同组信号新开并链接旧故障；`make fake-alert` 四个场景的外部结果不变
+- [x] 巡检发现以独立的信号种类进入故障，故障详情的来源筛选如实显示；内置规则按目标类型加检查项照常命中，规则文件不改
 
 **故障生命周期与严重级别**
 
-- [ ] 状态迁移只在故障 module：诊断写入时由它把 open 推进为 diagnosed；封口、自动关闭、手动关闭经同一个 owner；“关闭后不再接收信号”由它实施；`diagnosed` 的写入点全文检索只有一处
-- [ ] “最高严重级别”只有一份定义，派生、列表排序、配置校验共用；别名、顺序、默认值仍可配置；抑制引起的重算走同一份定义
-- [ ] 封口器经 HTTP 缝（真实 PG）有测试；没有生产调用方的空闲过期配置项删除，配置文档同步
+- [x] 状态迁移只在故障 module：诊断写入时由它把 open 推进为 diagnosed；封口、自动关闭、手动关闭经同一个 owner；“关闭后不再接收信号”由它实施；`diagnosed` 的写入点全文检索只有一处
+- [x] “最高严重级别”只有一份定义，派生、列表排序、配置校验共用；别名、顺序、默认值仍可配置；抑制引起的重算走同一份定义
+- [x] 封口器经 HTTP 缝（真实 PG）有测试；没有生产调用方的空闲过期配置项删除，配置文档同步
 
 ### 阶段 5 · 工具只描述一次（扩展—迁移—收口）
 
@@ -185,6 +185,7 @@
 - Stage 3 evidence: commit `a34eb48` completes user-visible defects. `TestStrictPlatformMCPAgentSuite` covers one-key diagnosis context and the strict `open -> diagnosed` path, plus approval-failure propagation through MCP, chat cards, and the incident timeline. `pnpm test:runtime` passes the scripted fake-LLM boundary suite. `TestConcurrentFirstRegistrationsCreateOneAdministrator` covers the real HTTP registration race. `TestOperationNotificationsAreNotDroppedWhileConsumerIsAbsent` covers 200-notification PG LISTEN backpressure and reconnect delivery. `TestSignalOnlyAndMixedIncidentsCloseAutomatically` covers event-only, inspection-only, and mixed closure with configured close-window text. MCP schema/persistence tests cover `diagnosis_id` and `remediation_index`.
 - Stage 3 suspicion results: the Agent step-field mismatch was not reproduced; strict and runtime contracts align. Session-token warmth was fixed and regression-tested. The PG notification channel was fixed and tested for 200 queued notifications; listener reconnect exists, but there is no forced-disconnect regression yet. Alertmanager retry count cannot be distinguished from a legitimate repeated notification without an idempotency key, so the existing deduplication count behavior is retained. `exec_in_pod` now has a 15-second timeout, but a direct timeout-boundary regression is still absent.
 - Stage 3 local gates: `make lint`, `make test`, and `make build` all passed on `a34eb48`. CI run [48915999210](https://github.com/Jellyfish461/k8s-platform/actions/runs/48915999210) is green for the same commit; the Go job ran real PG tests, strict suite, and race tests without skipping, and the agent job ran `pnpm test:runtime`.
+- Stage 4 complete in commits `e53019a` and `ccca4aa`. Operations now own entry status and transition policy; convergence owns typed signal envelopes and submission; incident lifecycle owns state advancement, open checks, and configured severity ordering. Representative tests: `TestEveryTransitionRowIsReachable`, `TestCanTransition`, `TestSubmittedSignalTypesCarryOneKind`, `TestIncidentLifecycleOwner`, `TestConvergenceMatchesDimensionsAcrossMemberSignals`, `TestIncidentCloseLifecycle`, and `TestStrictPlatformMCPAgentSuite`. The four `make fake-alert` scenarios completed without protocol errors; recurrence is covered by the strict real-PG suite. `git diff --check`, `make lint`, `make test`, and `make build` passed on `ccca4aa`. CI runs [48918151613](https://github.com/Jellyfish461/k8s-platform/actions/runs/48918151613) and [48919227729](https://github.com/Jellyfish461/k8s-platform/actions/runs/48919227729) are green.
 - 把对外的 JSON 形状从存储记录里彻底拆成 DTO；这次只把记录类型归位。
 - 已批准操作的自动重试、对账器、人工重新触发入口。
 - 新功能、新页面、新工具；MVP spec 已经排除的范围（多租户、HA、SSO 等）。
