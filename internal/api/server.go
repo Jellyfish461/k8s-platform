@@ -292,6 +292,7 @@ func (s *server) decideOperation(c *gin.Context, approve bool) {
 		}
 		operation = executed
 	}
+	s.publishOperationUpdate(c.Request.Context(), operation.ID)
 	c.JSON(http.StatusOK, operation)
 }
 

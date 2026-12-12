@@ -524,15 +524,33 @@ export async function startRun(request: RunRequest): Promise<void> {
           run.retrying = false;
           retryRequested = false;
         }
+        const lastAssistant = [...session.messages].reverse().find((message: unknown) => {
+          const record = message as Record<string, unknown>;
+          return record?.role === "assistant" && record?.stopReason !== "error" && record?.stopReason !== "aborted";
+        });
+        if (lastAssistant) {
+          const settledText = messageText(lastAssistant);
+          if (settledText) assistantText = settledText;
+        }
         if (request.mode === "diagnose") {
           const contract = jsonContract(assistantText);
           if (contract) {
             terminal = true;
+            const toolExecutionsSnapshot = Array.from(toolExecutions.values());
+            const stepsTaken = toolExecutionsSnapshot.map((execution) => ({
+              order: 0,
+              title: execution.tool,
+              tool: execution.tool,
+              tool_call_id: execution.id,
+              operation_id: execution.operationId ?? "",
+              status: execution.status === "executed" ? "completed" : execution.status,
+            }));
+            const auditedContract = { ...contract, steps_taken: stepsTaken };
             finishRun(run, "completed", {
               message: { role: "assistant", content: assistantText, status: "complete" },
               summary: contract.summary,
-              contract,
-              steps_taken: Array.from(toolExecutions.values()),
+              contract: auditedContract,
+              steps_taken: toolExecutionsSnapshot,
             });
           } else if (!retryRequested) {
             retryRequested = true;

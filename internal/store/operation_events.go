@@ -29,3 +29,29 @@ func (p *Postgres) ListOperationToolCards(ctx context.Context, operationID strin
 	}
 	return messages, nil
 }
+
+func (p *Postgres) CreateDiagnosisOperationToolCard(ctx context.Context, diagnosisID string, operation Operation) error {
+	var runID string
+	if err := p.db.QueryRowContext(ctx, `
+		SELECT id
+		FROM agent_runs
+		WHERE diagnosis_id = $1
+		ORDER BY created_at DESC
+		LIMIT 1
+	`, diagnosisID).Scan(&runID); err != nil {
+		return fmt.Errorf("find diagnosis run: %w", err)
+	}
+	_, err := p.UpsertToolCard(ctx, runID, ToolCall{
+		ID:               operation.ID,
+		OperationID:      operation.ID,
+		Tool:             operation.Tool,
+		Args:             operation.Params,
+		Risk:             operation.Risk,
+		Status:           operation.Status,
+		RequiresApproval: true,
+	})
+	if err != nil {
+		return fmt.Errorf("create diagnosis operation card: %w", err)
+	}
+	return nil
+}

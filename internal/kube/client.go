@@ -42,6 +42,7 @@ type kubeconfigInfo struct {
 
 type ClientFactory struct {
 	mu       sync.Mutex
+	client   kubernetes.Interface
 	clients  map[string]cachedClient
 	dynamics map[string]cachedDynamicClient
 }
@@ -50,10 +51,17 @@ func NewClientFactory() *ClientFactory {
 	return &ClientFactory{clients: map[string]cachedClient{}, dynamics: map[string]cachedDynamicClient{}}
 }
 
+func NewClientFactoryWithClient(client kubernetes.Interface) *ClientFactory {
+	return &ClientFactory{client: client, clients: map[string]cachedClient{}, dynamics: map[string]cachedDynamicClient{}}
+}
+
 func (f *ClientFactory) Client(kubeconfigPath string) (kubernetes.Interface, error) {
 	path := strings.TrimSpace(kubeconfigPath)
 	if path == "" {
 		return nil, fmt.Errorf("kubeconfig path is empty")
+	}
+	if f.client != nil {
+		return f.client, nil
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -88,6 +96,9 @@ func (f *ClientFactory) RESTConfig(kubeconfigPath string) (*rest.Config, error) 
 	path := strings.TrimSpace(kubeconfigPath)
 	if path == "" {
 		return nil, fmt.Errorf("kubeconfig path is empty")
+	}
+	if f.client != nil {
+		return &rest.Config{Host: "https://kubernetes.fixed.invalid"}, nil
 	}
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("stat kubeconfig: %w", err)

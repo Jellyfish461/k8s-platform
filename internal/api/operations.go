@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -110,6 +111,9 @@ func (s *server) createRemediationOperation(c *gin.Context) {
 	if err != nil {
 		writeError(c, http.StatusInternalServerError, "create_failed", "创建操作失败")
 		return
+	}
+	if err := s.repo.CreateDiagnosisOperationToolCard(c.Request.Context(), diagnosis.ID, operation); err != nil {
+		slog.Error("create diagnosis operation tool card", "operation", operation.ID, "error", err)
 	}
 	c.JSON(http.StatusCreated, operation)
 }

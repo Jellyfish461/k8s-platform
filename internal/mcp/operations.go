@@ -151,6 +151,7 @@ func operationResponse(operation store.Operation, message string, requiresApprov
 		"message":           message,
 		"requires_approval": requiresApproval,
 		"guardrail_status":  operation.GuardrailStatus,
+		"auto":              operation.Auto,
 	})
 	if operation.Status == operations.StatusFailed {
 		result.IsError = true
