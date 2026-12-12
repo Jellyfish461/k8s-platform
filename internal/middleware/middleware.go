@@ -30,7 +30,7 @@ type Module interface {
 		ctx context.Context,
 		target store.Target,
 		credentials Credentials,
-		thresholds func(checkKey string) store.InspectionThreshold,
+		thresholds ThresholdResolver,
 	) ([]store.InspectionCheck, map[string]any, error)
 }
 type Manager struct {
