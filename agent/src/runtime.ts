@@ -574,7 +574,11 @@ export async function startRun(request: RunRequest): Promise<void> {
             terminal = true;
             const toolExecutionsSnapshot = Array.from(toolExecutions.values());
             const stepsTaken = toolExecutionsSnapshot
-              .filter((execution) => execution.operationId !== undefined)
+              .filter((execution) => {
+                if (execution.operationId === undefined || !request.incident_id) return false;
+                const params = execution.params as Record<string, unknown> | undefined;
+                return params?.incident_id === request.incident_id;
+              })
               .map((execution, index) => {
                 const status: DiagnosisStepStatus = execution.status === "failed"
                   ? "failed"
