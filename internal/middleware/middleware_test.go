@@ -33,6 +33,26 @@ func (c *recordedCollector) Collect(context.Context, store.Target, Credentials) 
 	return []store.TargetCheck{{Key: c.name, Status: "ok"}}, map[string]any{"collected": true}, c.err
 }
 
+type recordedModule struct {
+	*recordedCollector
+}
+
+func (m *recordedModule) Inspect(
+	context.Context,
+	store.Target,
+	Credentials,
+	ThresholdResolver,
+) ([]store.InspectionCheck, map[string]any, error) {
+	return []store.InspectionCheck{{Key: m.name, Status: "ok"}}, map[string]any{"inspected": true}, nil
+}
+
+var (
+	_ Module = NewRedisCollector()
+	_ Module = NewKafkaCollector()
+	_ Module = NewMySQLCollector()
+	_ Module = NewNginxCollector(nil, "")
+)
+
 func TestManagerCollectsFourMiddlewareTypes(t *testing.T) {
 	manager := NewManager(
 		stubCredentials{value: strings.Repeat("s", 32)},
@@ -61,12 +81,25 @@ func TestManagerRedactsCollectorError(t *testing.T) {
 	}
 }
 
+func TestManagerInspectUsesMiddlewareModules(t *testing.T) {
+	manager := NewManager(
+		stubCredentials{value: "unused"},
+		&recordedModule{recordedCollector: &recordedCollector{name: "redis"}},
+	)
+	target := store.Target{Type: "redis"}
+	thresholds := func(string) store.InspectionThreshold { return store.InspectionThreshold{} }
+	checks, details, err := manager.Inspect(context.Background(), target, thresholds)
+	if err != nil || len(checks) != 1 || checks[0].Key != "redis" || details["inspected"] != true {
+		t.Fatalf("manager inspect redis: checks=%+v details=%+v err=%v", checks, details, err)
+	}
+}
+
 type stubCredentials struct {
 	value string
 }
 
 func (p stubCredentials) Credentials(context.Context, store.Target) (Credentials, error) {
-	return Credentials{"value": p.value}, nil
+	return Credentials{"redis-password": p.value}, nil
 }
 
 func TestSecretCredentialProviderCachesAndReportsReadableErrors(t *testing.T) {
