@@ -94,13 +94,13 @@
 
 ### 阶段 5 · 工具只描述一次（扩展—迁移—收口）
 
-- [ ] 每个工具恰好一条带类型的描述（名字、参数类型、只读或写入、处理函数）；`tools/list` 的 schema 与注解、两种模式下的可见性、写入判定、分发、参数解码都从它派生
-- [ ] 契约测试：列出的工具都能被分发；每个工具 schema 声明的字段与处理函数读取的字段一致；注解（只读提示、破坏性提示）与描述的读写属性一致
-- [ ] 新增一个工具只需一条描述和一个处理函数（有一条示范测试：加一个测试用的工具，不改任何清单）
-- [ ] 全文检索：没有手列的模式清单、写入清单、写入参数解析分支、执行器分支、操作列表过滤清单、agent 侧的写入判定清单
-- [ ] 传输（JSON-RPC、HTTP）与工具逻辑分属两个 module；工具逻辑可以不起 HTTP 被测；不切换到官方 Go MCP SDK
-- [ ] 工具策略的双重实施保留：agent 侧的写入隐藏从 `tools/list` 的注解派生；mcp-server 按会话令牌的模式拒绝写入；严格套件的模式策略场景继续通过
-- [ ] 未知工具、参数类型错误的 JSON-RPC 错误码不变；MCP 缝测试的断言不改，全部通过
+- [x] 每个工具恰好一条带类型的描述（名字、参数类型、只读或写入、处理函数）；`tools/list` 的 schema 与注解、两种模式下的可见性、写入判定、分发、参数解码都从它派生
+- [x] 契约测试：列出的工具都能被分发；每个工具 schema 声明的字段与处理函数读取的字段一致；注解（只读提示、破坏性提示）与描述的读写属性一致
+- [x] 新增一个工具只需一条描述和一个处理函数（有一条示范测试：加一个测试用的工具，不改任何清单）
+- [x] 全文检索：没有手列的模式清单、写入清单、写入参数解析分支、执行器分支、操作列表过滤清单、agent 侧的写入判定清单
+- [x] 传输（JSON-RPC、HTTP）与工具逻辑分属两个 module；工具逻辑可以不起 HTTP 被测；不切换到官方 Go MCP SDK
+- [x] 工具策略的双重实施保留：agent 侧的写入隐藏从 `tools/list` 的注解派生；mcp-server 按会话令牌的模式拒绝写入；严格套件的模式策略场景继续通过
+- [x] 未知工具、参数类型错误的 JSON-RPC 错误码不变；MCP 缝测试的断言不改，全部通过
 
 ### 阶段 6 · Agent 运行契约只写一份
 
@@ -186,6 +186,7 @@
 - Stage 3 suspicion results: the Agent step-field mismatch was not reproduced; strict and runtime contracts align. Session-token warmth was fixed and regression-tested. The PG notification channel was fixed and tested for 200 queued notifications; listener reconnect exists, but there is no forced-disconnect regression yet. Alertmanager retry count cannot be distinguished from a legitimate repeated notification without an idempotency key, so the existing deduplication count behavior is retained. `exec_in_pod` now has a 15-second timeout, but a direct timeout-boundary regression is still absent.
 - Stage 3 local gates: `make lint`, `make test`, and `make build` all passed on `a34eb48`. CI run [48915999210](https://github.com/Jellyfish461/k8s-platform/actions/runs/48915999210) is green for the same commit; the Go job ran real PG tests, strict suite, and race tests without skipping, and the agent job ran `pnpm test:runtime`.
 - Stage 4 complete in commits `e53019a` and `ccca4aa`. Operations now own entry status and transition policy; convergence owns typed signal envelopes and submission; incident lifecycle owns state advancement, open checks, and configured severity ordering. Representative tests: `TestEveryTransitionRowIsReachable`, `TestCanTransition`, `TestSubmittedSignalTypesCarryOneKind`, `TestIncidentLifecycleOwner`, `TestConvergenceMatchesDimensionsAcrossMemberSignals`, `TestIncidentCloseLifecycle`, and `TestStrictPlatformMCPAgentSuite`. The four `make fake-alert` scenarios completed without protocol errors; recurrence is covered by the strict real-PG suite. `git diff --check`, `make lint`, `make test`, and `make build` passed on `ccca4aa`. CI runs [48918151613](https://github.com/Jellyfish461/k8s-platform/actions/runs/48918151613) and [48919227729](https://github.com/Jellyfish461/k8s-platform/actions/runs/48919227729) are green.
+- 2026-12-12 14:20 +08:00: Stage 5 complete in commit `be25e80`. A typed operations catalog now owns tool names, parameters, read/write ownership, annotations, decode rules, handlers, and Kubernetes executors; MCP listing, mode visibility, dispatch, write policy, and agent write hiding derive from it. Contract tests include `TestToolCatalogHasTypedUniqueDefinitions`, `TestToolCatalogDecodeUsesDefinition`, `TestAddingToolRequiresOnlyDefinitionAndHandler`, `TestCatalogListedReadToolsAreDispatchable`, and `TestCatalogHandlerArgumentsMatchSchema`. Grep found no legacy schema constructors, write-tool sets, write parsing branches, executor switches, or handwritten agent write lists; the only `readOnlyHint`/`destructiveHint` producers and consumers are catalog derivation and the agent annotation check. `git diff --check`, `make lint`, `make test`, and `make build` passed; existing MCP assertions and JSON-RPC error contracts remained unchanged. CI run [48940097737](https://github.com/Jellyfish461/k8s-platform/actions/runs/48940097737) is green, including real PG/strict tests, agent runtime tests, web tests, and image builds.
 - 把对外的 JSON 形状从存储记录里彻底拆成 DTO；这次只把记录类型归位。
 - 已批准操作的自动重试、对账器、人工重新触发入口。
 - 新功能、新页面、新工具；MVP spec 已经排除的范围（多租户、HA、SSO 等）。
