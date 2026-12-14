@@ -114,6 +114,7 @@ k8s-platform/
 | **操作** Operation | tool；params；target；initiator（用户、Agent 会话或 system）；status；result；auto；remediation_id；effectiveness（effective / ineffective / unknown）；effectiveness_detail；policy_note；approval_notified_at；escalated_at | 可执行调用记一条；只读直接 executing → succeeded / failed；高危走 pending_approval → approved / rejected → executing → succeeded / failed；护栏拦截与模式拒绝直接落终态 failed；参数非法不建操作 |
 | **审批** Approval | operation；approver；decision；reason | 审批者 ≠ 发起者，后端强制 |
 | **巡检** Inspection / **巡检报告** InspectionReport | target 类型；检查项；排期 / 结果 | 巡检发现越阈值 → 合成为信号注入收敛管道 |
+| **变更事件** ChangeEvent | target；kind（workload / config / hpa / node / event）；对象；时间；摘要；发起者 | 只作为故障上下文与时间线条目，不进入收敛；规则可按故障前时间窗引用 |
 | **知识条目** KnowledgeEntry | type: sop / case；title；body；tags；embedding(1024)；incident_ref | 案例由已关闭故障一键沉淀 |
 | **规则** Rule（含抑制规则） | YAML：match → cause / confidence / steps / remediation / kb_refs | 存 PG，migration 从文件 seed |
 | **会话** Conversation / Message / **Agent 运行** AgentRun | user；页面上下文；作用域（目标 / 命名空间 / 故障）；mode: chat / diagnose；messages；run 事件 | 发起者上下文；运行事件流持久化；作用域见 ADR-0008 |

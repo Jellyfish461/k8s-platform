@@ -19,11 +19,11 @@
 
 ### 阶段 1 · 变更事件流
 
-- [ ] 平台记录工作负载、配置、HPA、节点的变更事件（对象、类型、时间、变更概要、可得知的发起者），以及一组相关的 Normal 事件作为线索；只记摘要，不存全量对象
-- [ ] 变更事件出现在故障时间线（故障前一段时间窗口内）与一键诊断的上下文里；严格套件断言 LLM 假服务收到的提示含变更条目
-- [ ] 规则匹配支持“故障前 N 分钟内存在相关变更”条件；内置规则至少一条使用它
-- [ ] 新增只读工具按目标与时间窗列出变更；HTTP 接口可查询
-- [ ] 变更事件落一条 ADR；术语“变更事件”入 GLOSSARY
+- [x] 平台记录工作负载、配置、HPA、节点的变更事件（对象、类型、时间、变更概要、可得知的发起者），以及一组相关的 Normal 事件作为线索；只记摘要，不存全量对象
+- [x] 变更事件出现在故障时间线（故障前一段时间窗口内）与一键诊断的上下文里；严格套件断言 LLM 假服务收到的提示含变更条目
+- [x] 规则匹配支持“故障前 N 分钟内存在相关变更”条件；内置规则至少一条使用它
+- [x] 新增只读工具按目标与时间窗列出变更；HTTP 接口可查询
+- [x] 变更事件落一条 ADR；术语“变更事件”入 GLOSSARY
 
 ### 阶段 2 · 依赖声明
 
@@ -69,3 +69,7 @@
 ## Comments
 
 - 2026-12-14 10:33 +08:00: 由 2026-12 的多轮讨论与代码走查综合而成，所属规范 `spec-02-scope-closure-knowledge.md`；用户已确认拆分粒度、阻塞边与规范文件名。
+- 2026-12-14 16:35 +08:00: claimed by codex at 2026-12-14 16:35 +08:00，按阶段实现工单 33。
+- 2026-12-14 16:35 +08:00: 阶段 1 完成。`migrations/00031_change_events.sql` 新增 `change_events`（30 天清理、只存摘要）；`internal/kube/changes.go` 用 informer 监听 Deployment/StatefulSet/ConfigMap/HPA/Node，记录 `business`/`middleware` 的变更与 Normal 线索事件；`internal/store/changes*.go` 提供写入、按目标/类型/命名空间/工作负载/时间窗查询；`GetIncident` 加载故障前 60 分钟相关变更并合成 `change` 时间线条目。相关变更按 namespace+workload 精确匹配，节点故障只匹配本节点变更，无位置的 cluster 故障不挂载全量变更；真实 PG 断言覆盖同命名空间其他工作负载排除、节点过滤与 cluster 为空。
+- 2026-12-14 16:35 +08:00: 规则新增 `change_within_minutes` 与 `change_kind`，只读 `change_events` 而不伪装成信号；内置规则 `recent-change-before-failure`（60 分钟，workload/config/hpa/node，confidence 0.55）。HTTP `GET /api/v1/changes` 与 MCP 只读工具 `list_changes` 均支持目标与时间窗；OpenAPI 已同步 61 个操作，并补充 `IncidentTimelineEntry.type=change` 与 `RootCauseEvidence.kind=change`。
+- 2026-12-14 16:35 +08:00: 证据：`go test ./internal/rules ./internal/store ./internal/kube ./internal/api ./internal/mcp -count=1` 通过；`TestChangeEventsFilterAndIncidentWindow`、`TestListChanges`、`TestMCPListChanges` 覆盖真实 PG/HTTP/MCP；严格套件 `TestStrictPlatformMCPAgentSuite` 断言 LLM 假服务收到 `strict-change-image checkout-api v1 -> v2`，通过；`node scripts/openapi-generate.mjs --check` 通过（61 operations）。ADR-0010、GLOSSARY 与 DESIGN 模型表已更新。
