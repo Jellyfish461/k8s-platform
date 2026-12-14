@@ -1,0 +1,538 @@
+{
+  "entries": [
+    {
+      "key": "redis-connection-refused",
+      "type": "sop",
+      "title": "Redis 连接被拒绝排查 SOP",
+      "summary": "区分实例未启动、监听地址错误、ACL 拒绝和连接数打满。",
+      "body": "# Redis 连接被拒绝排查 SOP\n\n适用信号：connection refused、Could not connect to Redis、ERR max number of clients reached。\n\n排查步骤：\n1. 用 redis-cli ping 检查实例是否存活，确认监听地址与端口。\n2. 查看 maxclients、connected_clients 与客户端连接池配置。\n3. 检查 protected-mode、bind、ACL 和网络策略是否拒绝来源地址。\n4. 检查 Sentinel 或 Cluster 返回的主节点地址是否可达。",
+      "tags": ["redis", "连接", "maxclients"],
+      "middleware_type": "redis"
+    },
+    {
+      "key": "redis-timeout",
+      "type": "sop",
+      "title": "Redis 请求超时排查 SOP",
+      "summary": "从慢命令、阻塞客户端、网络抖动和大 Key 四个方向定位延迟。",
+      "body": "# Redis 请求超时排查 SOP\n\n适用信号：RedisTimeout、command timed out、latency spike。\n\n排查步骤：\n1. 记录 slowlog、latency monitor 与 blocked_clients。\n2. 检查是否执行 KEYS、HGETALL 大 Key、复杂 Lua 或大批量 DEL。\n3. 对比客户端到 Redis 的 RTT、重传与连接复用情况。\n4. 检查 AOF rewrite、RDB fork 与主从全量同步是否造成阻塞。",
+      "tags": ["redis", "超时", "slowlog", "延迟"],
+      "middleware_type": "redis"
+    },
+    {
+      "key": "redis-replication-lag",
+      "type": "sop",
+      "title": "Redis 主从复制延迟排查 SOP",
+      "summary": "确认复制链路、积压缓冲和持久化开销。",
+      "body": "# Redis 主从复制延迟排查 SOP\n\n适用信号：master_link_status down、repl_backlog 不足、slave lag。\n\n排查步骤：\n1. 查看 INFO replication 的 master_link_status 与 master_last_io_seconds_ago。\n2. 检查 repl-backlog-size、全量同步频率和网络带宽。\n3. 观察 fork 耗时、RDB 传输时间与从节点磁盘写入。\n4. 确认主节点写入峰值与从节点 apply 能力是否匹配。",
+      "tags": ["redis", "主从", "复制", "lag"],
+      "middleware_type": "redis"
+    },
+    {
+      "key": "redis-cluster-failover",
+      "type": "sop",
+      "title": "Redis Cluster 故障切换排查 SOP",
+      "summary": "检查集群状态、节点握手、槽位归属与故障转移日志。",
+      "body": "# Redis Cluster 故障切换排查 SOP\n\n适用信号：CLUSTERDOWN、cluster_state fail、master failover、MOVED 重定向异常。\n\n排查步骤：\n1. 执行 CLUSTER INFO 与 CLUSTER NODES，确认 cluster_state 和槽位覆盖。\n2. 检查节点间 gossip 端口、总线端口和网络分区。\n3. 查看 failover 日志，确认从节点是否被提升。\n4. 检查 cluster-node-timeout 与业务客户端拓扑刷新。",
+      "tags": ["redis", "cluster", "failover", "槽位"],
+      "middleware_type": "redis"
+    },
+    {
+      "key": "redis-persistence-fork",
+      "type": "sop",
+      "title": "Redis 持久化 fork 失败排查 SOP",
+      "summary": "处理 MISCONF、fork 无法分配内存和 AOF 重写失败。",
+      "body": "# Redis 持久化 fork 失败排查 SOP\n\n适用信号：MISCONF Redis is configured to save RDB snapshots、fork cannot allocate memory、BGSAVE error。\n\n排查步骤：\n1. 查看 INFO persistence 的 rdb_last_bgsave_status 与 aof_last_bgrewrite_status。\n2. 检查内存水位、overcommit_memory 与透明大页。\n3. 对比 RDB 快照体积、磁盘空间和 fork 耗时。\n4. 确认 stop-writes-on-bgsave-error 的业务影响。",
+      "tags": ["redis", "持久化", "fork", "bgsave"],
+      "middleware_type": "redis"
+    },
+    {
+      "key": "kafka-broker-down",
+      "type": "sop",
+      "title": "Kafka Broker 不可用排查 SOP",
+      "summary": "按 broker 存活、controller 选举和分区 leader 变化定位。",
+      "body": "# Kafka Broker 不可用排查 SOP\n\n适用信号：BrokerDown、broker not available、controller epoch 变化、leader election。\n\n排查步骤：\n1. 检查 broker 进程、JVM 堆、GC 与端口 9092/9093。\n2. 查看 controller 日志与 zookeeper/KRaft quorum 状态。\n3. 确认分区 leader 是否重新选举，客户端是否刷新元数据。\n4. 检查节点重启、网络分区和磁盘故障。",
+      "tags": ["kafka", "broker", "controller", "leader"],
+      "middleware_type": "kafka"
+    },
+    {
+      "key": "kafka-under-replicated",
+      "type": "sop",
+      "title": "Kafka 分区副本不足排查 SOP",
+      "summary": "定位 ISR 收缩、离线分区与 broker 负载。",
+      "body": "# Kafka 分区副本不足排查 SOP\n\n适用信号：UnderReplicatedPartitions、ISR shrunk、OfflinePartitionsCount。\n\n排查步骤：\n1. 找出 ISR 收缩的分区与滞后副本所在 broker。\n2. 检查 broker 磁盘 I/O、网络带宽和 request handler 饱和度。\n3. 查看副本同步限流、replica.fetch.max.bytes 与消息体积。\n4. 确认 broker 是否短暂离线或正在滚动重启。",
+      "tags": ["kafka", "副本", "ISR", "分区"],
+      "middleware_type": "kafka"
+    },
+    {
+      "key": "kafka-disk-full",
+      "type": "sop",
+      "title": "Kafka 磁盘写满排查 SOP",
+      "summary": "处理日志段膨胀、保留策略与磁盘水位。",
+      "body": "# Kafka 磁盘写满排查 SOP\n\n适用信号：No space left on device、log dir offline、disk usage high。\n\n排查步骤：\n1. 按 topic/partition 统计 log segment 占用与增长速率。\n2. 检查 retention.ms、retention.bytes 与 cleanup.policy。\n3. 确认是否有异常大消息或重复生产。\n4. 检查 broker 数据盘、文件系统 inode 和 tiered storage 配置。",
+      "tags": ["kafka", "磁盘", "retention", "segment"],
+      "middleware_type": "kafka"
+    },
+    {
+      "key": "kafka-rebalance",
+      "type": "sop",
+      "title": "Kafka 消费组频繁 Rebalance 排查 SOP",
+      "summary": "检查心跳、会话超时、poll 间隔和消费者成员变化。",
+      "body": "# Kafka 消费组频繁 Rebalance 排查 SOP\n\n适用信号：RebalanceInProgress、consumer group rebalance、member left group。\n\n排查步骤：\n1. 查看 group 状态、成员列表与最近 rebalance 原因。\n2. 对比 session.timeout.ms、heartbeat.interval.ms 与 max.poll.interval.ms。\n3. 检查消费者处理单批消息耗时、GC 停顿和下游阻塞。\n4. 确认是否有滚动发布、Pod 重启或网络抖动导致成员离开。",
+      "tags": ["kafka", "rebalance", "消费组", "poll"],
+      "middleware_type": "kafka"
+    },
+    {
+      "key": "kafka-produce-timeout",
+      "type": "sop",
+      "title": "Kafka 生产超时排查 SOP",
+      "summary": "从 acks、重试、broker 负载和网络四方面定位。",
+      "body": "# Kafka 生产超时排查 SOP\n\n适用信号：TimeoutException、Expiring records、produce request timeout、NotEnoughReplicas。\n\n排查步骤：\n1. 检查 acks、min.insync.replicas 与 retries 配置。\n2. 观察 broker 请求队列、网络线程和磁盘写入延迟。\n3. 确认 ISR 是否不足导致无法满足 acks=all。\n4. 检查生产者批次大小、linger.ms 与网络重传。",
+      "tags": ["kafka", "生产", "超时", "acks"],
+      "middleware_type": "kafka"
+    },
+    {
+      "key": "mysql-connections",
+      "type": "sop",
+      "title": "MySQL 连接数耗尽排查 SOP",
+      "summary": "定位连接泄漏、Sleep 会话和应用连接池配置。",
+      "body": "# MySQL 连接数耗尽排查 SOP\n\n适用信号：Too many connections、Threads_connected 接近 max_connections。\n\n排查步骤：\n1. 查看 Threads_connected、Threads_running 与 max_connections。\n2. 按 user/host/state 统计 Sleep 会话和异常来源。\n3. 检查应用连接池 maxOpen、maxIdle、连接回收与泄漏。\n4. 确认慢查询或锁等待是否让连接长期占用。",
+      "tags": ["mysql", "连接数", "连接池", "Too many connections"],
+      "middleware_type": "mysql"
+    },
+    {
+      "key": "mysql-slow-query",
+      "type": "sop",
+      "title": "MySQL 慢查询排查 SOP",
+      "summary": "结合慢日志、执行计划、索引与锁等待定位。",
+      "body": "# MySQL 慢查询排查 SOP\n\n适用信号：SlowQuery、Query_time 超阈值、CPU 使用率高。\n\n排查步骤：\n1. 从 slow query log 取 top SQL 与执行次数。\n2. 用 EXPLAIN 检查索引命中、扫描行数与临时表。\n3. 查看锁等待、InnoDB buffer pool 命中率和磁盘 I/O。\n4. 对比近期 SQL、表结构、统计信息与数据量变化。",
+      "tags": ["mysql", "慢查询", "索引", "EXPLAIN"],
+      "middleware_type": "mysql"
+    },
+    {
+      "key": "mysql-replication-lag",
+      "type": "sop",
+      "title": "MySQL 主从延迟排查 SOP",
+      "summary": "检查 IO/SQL 线程、relay log、大事务和从库负载。",
+      "body": "# MySQL 主从延迟排查 SOP\n\n适用信号：Seconds_Behind_Master 增长、Slave_IO_Running 异常、relay log 堆积。\n\n排查步骤：\n1. 执行 SHOW SLAVE STATUS，区分 IO 线程与 SQL 线程问题。\n2. 检查网络、主库 binlog 保留和从库 relay log 写入。\n3. 找出大事务、批量 DDL 与无主键表更新。\n4. 对比从库 CPU、磁盘 I/O 与并行复制配置。",
+      "tags": ["mysql", "主从", "复制", "延迟"],
+      "middleware_type": "mysql"
+    },
+    {
+      "key": "mysql-deadlock",
+      "type": "sop",
+      "title": "MySQL 死锁排查 SOP",
+      "summary": "用 InnoDB 死锁日志还原事务加锁顺序。",
+      "body": "# MySQL 死锁排查 SOP\n\n适用信号：Deadlock found when trying to get lock、1213、事务回滚。\n\n排查步骤：\n1. 执行 SHOW ENGINE INNODB STATUS 查看 LATEST DETECTED DEADLOCK。\n2. 还原两个事务的 SQL、索引与加锁顺序。\n3. 检查业务是否存在反向更新、批量更新和长事务。\n4. 统一加锁顺序，缩小事务范围，必要时降低隔离级别。",
+      "tags": ["mysql", "死锁", "InnoDB", "事务"],
+      "middleware_type": "mysql"
+    },
+    {
+      "key": "mysql-disk-full",
+      "type": "sop",
+      "title": "MySQL 磁盘空间不足排查 SOP",
+      "summary": "处理 binlog、undo、临时文件和数据文件膨胀。",
+      "body": "# MySQL 磁盘空间不足排查 SOP\n\n适用信号：No space left on device、Errcode 28、磁盘使用率告警。\n\n排查步骤：\n1. 统计 datadir、binlog、relay log、undo 与临时文件占用。\n2. 检查 binlog_expire_logs_seconds 与备份保留策略。\n3. 确认是否有长事务阻止 undo purge 或大查询写临时表。\n4. 清理前先确认主从复制与备份依赖，避免破坏恢复链。",
+      "tags": ["mysql", "磁盘", "binlog", "undo"],
+      "middleware_type": "mysql"
+    },
+    {
+      "key": "nginx-502",
+      "type": "sop",
+      "title": "Nginx 502 上游不可用排查 SOP",
+      "summary": "区分后端未监听、连接被拒、Pod 未就绪和协议错误。",
+      "body": "# Nginx 502 上游不可用排查 SOP\n\n适用信号：502 Bad Gateway、connect() failed、upstream prematurely closed connection。\n\n排查步骤：\n1. 查看 error.log 中 upstream 地址与 connect 错误。\n2. 确认后端端口监听、Pod readiness 与 Service Endpoints。\n3. 检查 upstream keepalive、协议版本和后端主动断开。\n4. 对比发布记录与后端启动日志。",
+      "tags": ["nginx", "502", "upstream", "网关"],
+      "middleware_type": "nginx"
+    },
+    {
+      "key": "nginx-504",
+      "type": "sop",
+      "title": "Nginx 504 上游超时排查 SOP",
+      "summary": "定位后端处理慢、超时配置与连接池耗尽。",
+      "body": "# Nginx 504 上游超时排查 SOP\n\n适用信号：504 Gateway Time-out、upstream timed out、proxy_read_timeout。\n\n排查步骤：\n1. 确认超时发生在 connect、send 还是 read 阶段。\n2. 对比 proxy_connect_timeout、proxy_send_timeout、proxy_read_timeout。\n3. 检查后端慢请求、线程池、数据库锁与下游依赖。\n4. 确认是否有长轮询或大响应体拖住连接。",
+      "tags": ["nginx", "504", "超时", "proxy_read_timeout"],
+      "middleware_type": "nginx"
+    },
+    {
+      "key": "nginx-worker-connections",
+      "type": "sop",
+      "title": "Nginx worker_connections 耗尽排查 SOP",
+      "summary": "处理连接上限、文件描述符和上游连接占用。",
+      "body": "# Nginx worker_connections 耗尽排查 SOP\n\n适用信号：worker_connections are not enough、too many open files、连接被丢弃。\n\n排查步骤：\n1. 查看 active connections、reading/writing/waiting 分布。\n2. 检查 worker_connections、worker_processes 与 ulimit -n。\n3. 确认 upstream keepalive 与客户端长连接是否耗尽连接槽。\n4. 排查慢上游导致连接长期占用。",
+      "tags": ["nginx", "worker_connections", "文件描述符", "连接"],
+      "middleware_type": "nginx"
+    },
+    {
+      "key": "nginx-cert-expiry",
+      "type": "sop",
+      "title": "Nginx TLS 证书过期排查 SOP",
+      "summary": "确认证书有效期、证书链和续期流程。",
+      "body": "# Nginx TLS 证书过期排查 SOP\n\n适用信号：certificate has expired、SSL_CTX_use_certificate、handshake failure。\n\n排查步骤：\n1. 用 openssl s_client 查看 notBefore/notAfter 与证书链。\n2. 确认 Nginx 加载的是最新证书文件且已 reload。\n3. 检查 cert-manager 或 ACME 续期任务与 DNS 校验。\n4. 更新证书后验证浏览器与客户端信任链。",
+      "tags": ["nginx", "TLS", "证书", "过期"],
+      "middleware_type": "nginx"
+    },
+    {
+      "key": "nginx-499",
+      "type": "sop",
+      "title": "Nginx 499 客户端断开排查 SOP",
+      "summary": "区分客户端超时、网关超时和长请求取消。",
+      "body": "# Nginx 499 客户端断开排查 SOP\n\n适用信号：499、client closed request、request canceled。\n\n排查步骤：\n1. 查看 access.log 的 request_time 与 upstream_response_time。\n2. 确认客户端超时时间是否小于后端处理时间。\n3. 检查前端重试、取消请求与移动网络切换。\n4. 优化慢接口或调整客户端与网关超时。",
+      "tags": ["nginx", "499", "客户端", "超时"],
+      "middleware_type": "nginx"
+    },
+    {
+      "key": "k8s-image-pull",
+      "type": "sop",
+      "title": "ImagePullBackOff 镜像拉取失败排查 SOP",
+      "summary": "检查镜像地址、凭据、仓库连通性和节点磁盘。",
+      "body": "# ImagePullBackOff 镜像拉取失败排查 SOP\n\n适用信号：ErrImagePull、ImagePullBackOff、manifest unknown、unauthorized。\n\n排查步骤：\n1. 用 kubectl describe pod 查看 Failed 事件与镜像地址。\n2. 确认 tag/digest 存在、registry 可达、imagePullSecrets 正确。\n3. 在目标节点手动拉取镜像，检查 DNS、代理和证书。\n4. 检查节点磁盘与容器运行时镜像清理。",
+      "tags": ["kubernetes", "镜像", "ImagePullBackOff", "registry"],
+      "middleware_type": null
+    },
+    {
+      "key": "k8s-pending",
+      "type": "sop",
+      "title": "Pod Pending 调度失败排查 SOP",
+      "summary": "从资源请求、污点、亲和性与配额定位调度约束。",
+      "body": "# Pod Pending 调度失败排查 SOP\n\n适用信号：FailedScheduling、Insufficient cpu、node affinity/selector、taint。\n\n排查步骤：\n1. 查看调度器事件中的具体失败原因。\n2. 对比 requests/limits 与节点可分配资源。\n3. 检查 taints/tolerations、nodeSelector、affinity 与 topology spread。\n4. 检查 ResourceQuota、LimitRange 和 PVC 绑定状态。",
+      "tags": ["kubernetes", "调度", "Pending", "FailedScheduling"],
+      "middleware_type": null
+    },
+    {
+      "key": "k8s-dns",
+      "type": "sop",
+      "title": "集群 DNS 解析失败排查 SOP",
+      "summary": "检查 CoreDNS、ndots、NetworkPolicy 与上游 DNS。",
+      "body": "# 集群 DNS 解析失败排查 SOP\n\n适用信号：no such host、Temporary failure in name resolution、DNS timeout。\n\n排查步骤：\n1. 在故障 Pod 内解析 Service 名与外部域名。\n2. 检查 CoreDNS Pod、Service 与 Endpoints 是否正常。\n3. 核对 resolv.conf 的 ndots、search 域名与超时。\n4. 检查 NetworkPolicy 是否放行 UDP/TCP 53。",
+      "tags": ["kubernetes", "DNS", "CoreDNS", "解析"],
+      "middleware_type": null
+    },
+    {
+      "key": "k8s-pvc",
+      "type": "sop",
+      "title": "PVC Pending 存储挂载排查 SOP",
+      "summary": "确认 StorageClass、provisioner、容量与访问模式。",
+      "body": "# PVC Pending 存储挂载排查 SOP\n\n适用信号：PVC Pending、no persistent volumes available、provisioning failed。\n\n排查步骤：\n1. 查看 PVC 事件与 StorageClass 是否存在。\n2. 检查 provisioner Pod、CSI 驱动和云盘配额。\n3. 确认 accessModes、volumeMode 与容量匹配。\n4. 检查节点亲和性与多可用区限制。",
+      "tags": ["kubernetes", "PVC", "存储", "StorageClass"],
+      "middleware_type": null
+    },
+    {
+      "key": "k8s-probe",
+      "type": "sop",
+      "title": "Liveness/Readiness 探针失败排查 SOP",
+      "summary": "区分应用未就绪、探针配置过严和依赖不可达。",
+      "body": "# Liveness/Readiness 探针失败排查 SOP\n\n适用信号：Unhealthy、Liveness probe failed、Readiness probe failed、connection refused。\n\n排查步骤：\n1. 查看探针失败事件与 HTTP 状态码、超时时间。\n2. 手动在容器内访问探针路径与端口。\n3. 对比 initialDelaySeconds、periodSeconds、timeoutSeconds 与 failureThreshold。\n4. 检查应用启动依赖、线程池和 readiness 端点实现。",
+      "tags": ["kubernetes", "探针", "liveness", "readiness"],
+      "middleware_type": null
+    },
+    {
+      "key": "k8s-service-endpoints",
+      "type": "sop",
+      "title": "Service 无 Endpoints 排查 SOP",
+      "summary": "检查 selector、Pod 标签、readiness 与端口命名。",
+      "body": "# Service 无 Endpoints 排查 SOP\n\n适用信号：Endpoints empty、service has no endpoints、503 from ingress。\n\n排查步骤：\n1. 查看 Service selector 与 Pod labels 是否匹配。\n2. 确认 Pod Ready 且 targetPort 与容器端口一致。\n3. 检查 EndpointSlice 与 kube-proxy 规则。\n4. 检查 NetworkPolicy 与 Ingress 后端配置。",
+      "tags": ["kubernetes", "Service", "Endpoints", "selector"],
+      "middleware_type": null
+    },
+    {
+      "key": "k8s-hpa-max",
+      "type": "sop",
+      "title": "HPA 无法扩容排查 SOP",
+      "summary": "检查 metrics、maxReplicas、资源请求和副本限制。",
+      "body": "# HPA 无法扩容排查 SOP\n\n适用信号：HPA maxed out、unable to get metrics、scale limit reached。\n\n排查步骤：\n1. 查看 HPA 当前指标与事件。\n2. 确认 metrics-server 或自定义指标适配器可用。\n3. 检查 maxReplicas、ResourceQuota 和节点可调度资源。\n4. 核对 Pod requests 是否缺失导致利用率计算异常。",
+      "tags": ["kubernetes", "HPA", "扩容", "metrics"],
+      "middleware_type": null
+    },
+    {
+      "key": "k8s-node-pressure",
+      "type": "sop",
+      "title": "节点磁盘与内存压力排查 SOP",
+      "summary": "处理 DiskPressure、MemoryPressure 与 Pod 驱逐。",
+      "body": "# 节点磁盘与内存压力排查 SOP\n\n适用信号：DiskPressure、MemoryPressure、Evicted、kubelet imagefs。\n\n排查步骤：\n1. 查看 Node conditions 与 kubelet 驱逐日志。\n2. 统计 imagefs、nodefs、日志目录与容器可写层占用。\n3. 检查 kubelet evictionHard 阈值与 Pod QoS。\n4. 清理无用镜像、日志和已退出容器，必要时扩容节点。",
+      "tags": ["kubernetes", "节点", "DiskPressure", "驱逐"],
+      "middleware_type": null
+    }
+  ],
+  "cases": [
+    {
+      "id": "redis-connection-refused-cli",
+      "description": "业务 Pod 启动时报 Redis 连接被拒绝，redis-cli ping 也失败。",
+      "signals": [
+        {"kind": "alert", "name": "RedisConnectionRefused", "message": "dial tcp 10.0.0.12:6379: connect: connection refused", "labels": {"namespace": "middleware"}}
+      ],
+      "expected": "redis-connection-refused"
+    },
+    {
+      "id": "redis-maxclients",
+      "description": "Redis 客户端大量报错，服务端提示连接数达到上限。",
+      "signals": [
+        {"kind": "alert", "name": "RedisClientErrors", "message": "ERR max number of clients reached", "labels": {"instance": "redis-0"}}
+      ],
+      "expected": "redis-connection-refused"
+    },
+    {
+      "id": "redis-slow-command",
+      "description": "Redis 延迟毛刺，慢日志出现大 Key 全量读取。",
+      "signals": [
+        {"kind": "alert", "name": "RedisLatencyHigh", "message": "command timed out after 2s; slowlog shows HGETALL big key", "labels": {"instance": "redis-0"}}
+      ],
+      "expected": "redis-timeout"
+    },
+    {
+      "id": "redis-blocked-clients",
+      "description": "Redis 阻塞客户端增多，业务请求超时。",
+      "signals": [
+        {"kind": "finding", "name": "redis_blocked_clients", "message": "blocked_clients > 100 and RedisTimeout", "labels": {"target_type": "middleware"}}
+      ],
+      "expected": "redis-timeout"
+    },
+    {
+      "id": "redis-replication-link-down",
+      "description": "Redis 从节点复制中断，master link 状态为 down。",
+      "signals": [
+        {"kind": "alert", "name": "RedisReplicationBroken", "message": "master_link_status:down, repl backlog exhausted", "labels": {"instance": "redis-1"}}
+      ],
+      "expected": "redis-replication-lag"
+    },
+    {
+      "id": "redis-cluster-down",
+      "description": "Redis Cluster 报 CLUSTERDOWN，部分槽位不可用。",
+      "signals": [
+        {"kind": "alert", "name": "RedisClusterDown", "message": "cluster_state:fail, slots uncovered, failover in progress", "labels": {"instance": "redis-cluster"}}
+      ],
+      "expected": "redis-cluster-failover"
+    },
+    {
+      "id": "redis-bgsave-misconf",
+      "description": "Redis 写入被拒绝，日志显示快照保存失败。",
+      "signals": [
+        {"kind": "alert", "name": "RedisPersistenceError", "message": "MISCONF Redis is configured to save RDB snapshots but fork cannot allocate memory", "labels": {"instance": "redis-0"}}
+      ],
+      "expected": "redis-persistence-fork"
+    },
+    {
+      "id": "kafka-broker-restart",
+      "description": "Kafka 一个 Broker 重启后客户端元数据错误。",
+      "signals": [
+        {"kind": "alert", "name": "KafkaBrokerDown", "message": "broker not available and controller epoch changed, leader election", "labels": {"broker": "kafka-2"}}
+      ],
+      "expected": "kafka-broker-down"
+    },
+    {
+      "id": "kafka-isr-shrink",
+      "description": "Kafka 分区 ISR 收缩，副本同步落后。",
+      "signals": [
+        {"kind": "finding", "name": "kafka_under_replicated_partitions", "message": "UnderReplicatedPartitions > 0, ISR shrunk on topic orders", "labels": {"target_type": "middleware"}}
+      ],
+      "expected": "kafka-under-replicated"
+    },
+    {
+      "id": "kafka-log-dir-offline",
+      "description": "Kafka 数据盘写满，日志目录离线。",
+      "signals": [
+        {"kind": "alert", "name": "KafkaDiskFull", "message": "No space left on device, log dir offline, retention policy check", "labels": {"broker": "kafka-1"}}
+      ],
+      "expected": "kafka-disk-full"
+    },
+    {
+      "id": "kafka-rebalance-storm",
+      "description": "Kafka 消费组不断 rebalance，消费者心跳超时。",
+      "signals": [
+        {"kind": "alert", "name": "KafkaConsumerRebalance", "message": "RebalanceInProgress, member left group, session timeout, max poll interval", "labels": {"group": "order-worker"}}
+      ],
+      "expected": "kafka-rebalance"
+    },
+    {
+      "id": "kafka-produce-expiring",
+      "description": "Kafka 生产者批量超时，记录过期。",
+      "signals": [
+        {"kind": "alert", "name": "KafkaProduceTimeout", "message": "Expiring records, TimeoutException, NotEnoughReplicas, acks=all", "labels": {"topic": "orders"}}
+      ],
+      "expected": "kafka-produce-timeout"
+    },
+    {
+      "id": "mysql-too-many-connections",
+      "description": "MySQL 应用报连接数已满。",
+      "signals": [
+        {"kind": "alert", "name": "MySQLTooManyConnections", "message": "Too many connections, Threads_connected near max_connections", "labels": {"instance": "mysql-0"}}
+      ],
+      "expected": "mysql-connections"
+    },
+    {
+      "id": "mysql-connection-pool-leak",
+      "description": "应用连接池耗尽，MySQL 中大量 Sleep 会话。",
+      "signals": [
+        {"kind": "finding", "name": "mysql_sleep_sessions", "message": "Sleep sessions high, maxOpen connection pool exhausted, connection leak", "labels": {"target_type": "middleware"}}
+      ],
+      "expected": "mysql-connections"
+    },
+    {
+      "id": "mysql-slow-query-lock",
+      "description": "MySQL CPU 高，慢日志出现全表扫描。",
+      "signals": [
+        {"kind": "alert", "name": "MySQLSlowQuery", "message": "Query_time > 5s, full table scan, EXPLAIN shows missing index", "labels": {"instance": "mysql-0"}}
+      ],
+      "expected": "mysql-slow-query"
+    },
+    {
+      "id": "mysql-replica-lag",
+      "description": "MySQL 从库 Seconds_Behind_Master 持续增长。",
+      "signals": [
+        {"kind": "alert", "name": "MySQLReplicationLag", "message": "Seconds_Behind_Master high, relay log growing, Slave_IO_Running yes", "labels": {"instance": "mysql-1"}}
+      ],
+      "expected": "mysql-replication-lag"
+    },
+    {
+      "id": "mysql-deadlock-1213",
+      "description": "订单事务报死锁并回滚。",
+      "signals": [
+        {"kind": "alert", "name": "MySQLDeadlock", "message": "Deadlock found when trying to get lock; 1213; LATEST DETECTED DEADLOCK", "labels": {"instance": "mysql-0"}}
+      ],
+      "expected": "mysql-deadlock"
+    },
+    {
+      "id": "mysql-no-space",
+      "description": "MySQL 写入失败，磁盘空间不足。",
+      "signals": [
+        {"kind": "alert", "name": "MySQLDiskFull", "message": "No space left on device, Errcode 28, binlog and undo usage high", "labels": {"instance": "mysql-0"}}
+      ],
+      "expected": "mysql-disk-full"
+    },
+    {
+      "id": "nginx-502-backend",
+      "description": "网关返回 502，错误日志显示 upstream 连接失败。",
+      "signals": [
+        {"kind": "alert", "name": "Nginx5xx", "message": "502 Bad Gateway, connect() failed while connecting to upstream, backend pod not ready", "labels": {"namespace": "business"}}
+      ],
+      "expected": "nginx-502"
+    },
+    {
+      "id": "nginx-502-premature-close",
+      "description": "Nginx 上游过早关闭连接。",
+      "signals": [
+        {"kind": "event", "name": "UpstreamPrematureClose", "message": "upstream prematurely closed connection while reading response header, 502", "labels": {"namespace": "business"}}
+      ],
+      "expected": "nginx-502"
+    },
+    {
+      "id": "nginx-504-read-timeout",
+      "description": "网关读超时返回 504。",
+      "signals": [
+        {"kind": "alert", "name": "NginxTimeout", "message": "504 Gateway Time-out, upstream timed out, proxy_read_timeout exceeded", "labels": {"namespace": "business"}}
+      ],
+      "expected": "nginx-504"
+    },
+    {
+      "id": "nginx-worker-exhausted",
+      "description": "Nginx 报 worker_connections 不足。",
+      "signals": [
+        {"kind": "alert", "name": "NginxConnectionsExhausted", "message": "worker_connections are not enough, too many open files, ulimit", "labels": {"instance": "nginx-0"}}
+      ],
+      "expected": "nginx-worker-connections"
+    },
+    {
+      "id": "nginx-cert-expired",
+      "description": "访问网关出现证书过期告警。",
+      "signals": [
+        {"kind": "alert", "name": "TLSCertificateExpired", "message": "certificate has expired, handshake failure, openssl notAfter", "labels": {"namespace": "ingress"}}
+      ],
+      "expected": "nginx-cert-expiry"
+    },
+    {
+      "id": "nginx-499-client-cancel",
+      "description": "网关大量 499，客户端提前断开。",
+      "signals": [
+        {"kind": "finding", "name": "nginx_499_rate", "message": "499 client closed request, request canceled, upstream_response_time high", "labels": {"target_type": "middleware"}}
+      ],
+      "expected": "nginx-499"
+    },
+    {
+      "id": "k8s-image-manifest-unknown",
+      "description": "Pod 无法拉取镜像，提示 manifest unknown。",
+      "signals": [
+        {"kind": "event", "name": "Failed", "message": "Failed to pull image: manifest unknown; ErrImagePull; ImagePullBackOff", "labels": {"namespace": "business", "pod": "checkout-api-1"}}
+      ],
+      "expected": "k8s-image-pull"
+    },
+    {
+      "id": "k8s-image-unauthorized",
+      "description": "私有仓库镜像拉取未授权。",
+      "signals": [
+        {"kind": "event", "name": "Failed", "message": "pull access denied, unauthorized: authentication required, imagePullSecrets missing", "labels": {"namespace": "business"}}
+      ],
+      "expected": "k8s-image-pull"
+    },
+    {
+      "id": "k8s-pending-cpu",
+      "description": "Pod 一直 Pending，调度器报 CPU 不足。",
+      "signals": [
+        {"kind": "event", "name": "FailedScheduling", "message": "0/3 nodes are available: Insufficient cpu, node affinity mismatch", "labels": {"namespace": "business"}}
+      ],
+      "expected": "k8s-pending"
+    },
+    {
+      "id": "k8s-pending-taint",
+      "description": "Pod 因节点污点无法调度。",
+      "signals": [
+        {"kind": "event", "name": "FailedScheduling", "message": "node(s) had untolerated taint, check nodeSelector and ResourceQuota", "labels": {"namespace": "business"}}
+      ],
+      "expected": "k8s-pending"
+    },
+    {
+      "id": "k8s-dns-nosuchhost",
+      "description": "应用访问数据库时报域名无法解析。",
+      "signals": [
+        {"kind": "alert", "name": "DNSResolutionFailure", "message": "dial tcp: lookup mysql.middleware.svc.cluster.local: no such host, CoreDNS timeout", "labels": {"namespace": "business"}}
+      ],
+      "expected": "k8s-dns"
+    },
+    {
+      "id": "k8s-pvc-provision-failed",
+      "description": "PVC 一直 Pending，动态供给失败。",
+      "signals": [
+        {"kind": "event", "name": "ProvisioningFailed", "message": "PVC Pending, provisioning failed, storageclass not found", "labels": {"namespace": "business"}}
+      ],
+      "expected": "k8s-pvc"
+    },
+    {
+      "id": "k8s-liveness-failed",
+      "description": "Pod 反复重启，liveness 探针失败。",
+      "signals": [
+        {"kind": "event", "name": "Unhealthy", "message": "Liveness probe failed: connection refused, readiness probe timeout", "labels": {"namespace": "business", "pod": "checkout-api-1"}}
+      ],
+      "expected": "k8s-probe"
+    },
+    {
+      "id": "k8s-service-empty-endpoints",
+      "description": "Service 访问 503，Endpoints 为空。",
+      "signals": [
+        {"kind": "alert", "name": "ServiceNoEndpoints", "message": "service has no endpoints, selector does not match pod labels, readiness false", "labels": {"namespace": "business"}}
+      ],
+      "expected": "k8s-service-endpoints"
+    },
+    {
+      "id": "k8s-hpa-metrics-missing",
+      "description": "HPA 不扩容，事件显示无法读取指标。",
+      "signals": [
+        {"kind": "event", "name": "FailedGetResourceMetric", "message": "unable to get metrics, HPA maxed out, metrics-server unavailable", "labels": {"namespace": "business"}}
+      ],
+      "expected": "k8s-hpa-max"
+    },
+    {
+      "id": "k8s-node-disk-pressure",
+      "description": "节点进入 DiskPressure，Pod 被驱逐。",
+      "signals": [
+        {"kind": "alert", "name": "KubeNodeDiskPressure", "message": "DiskPressure true, Evicted pods, imagefs usage high, kubelet eviction", "labels": {"node": "k8s-worker1"}}
+      ],
+      "expected": "k8s-node-pressure"
+    },
+    {
+      "id": "k8s-node-memory-pressure",
+      "description": "节点内存压力导致业务 Pod 被驱逐。",
+      "signals": [
+        {"kind": "alert", "name": "KubeNodeMemoryPressure", "message": "MemoryPressure true, Evicted, kubelet evictionHard threshold", "labels": {"node": "k8s-worker2"}}
+      ],
+      "expected": "k8s-node-pressure"
+    }
+  ]
+}
