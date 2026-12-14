@@ -27,9 +27,9 @@
 
 ### 阶段 2 · 依赖声明
 
-- [ ] 集群档案可声明工作负载到中间件 / 工作负载的依赖；未声明时行为与现在一致
-- [ ] 上游中间件目标不健康时，下游工作负载的相关信号被抑制（沿用拓扑抑制机制，标明抑制原因）或挂到上游的活跃故障；真实 PG 上有断言
-- [ ] 依赖进入作用域上下文
+- [x] 集群档案可声明工作负载到中间件 / 工作负载的依赖；未声明时行为与现在一致
+- [x] 上游中间件目标不健康时，下游工作负载的相关信号被抑制（沿用拓扑抑制机制，标明抑制原因）或挂到上游的活跃故障；真实 PG 上有断言
+- [x] 依赖进入作用域上下文
 
 ### 阶段 3 · 集群健康巡检
 
@@ -73,3 +73,6 @@
 - 2026-12-14 16:35 +08:00: 阶段 1 完成。`migrations/00031_change_events.sql` 新增 `change_events`（30 天清理、只存摘要）；`internal/kube/changes.go` 用 informer 监听 Deployment/StatefulSet/ConfigMap/HPA/Node，记录 `business`/`middleware` 的变更与 Normal 线索事件；`internal/store/changes*.go` 提供写入、按目标/类型/命名空间/工作负载/时间窗查询；`GetIncident` 加载故障前 60 分钟相关变更并合成 `change` 时间线条目。相关变更按 namespace+workload 精确匹配，节点故障只匹配本节点变更，无位置的 cluster 故障不挂载全量变更；真实 PG 断言覆盖同命名空间其他工作负载排除、节点过滤与 cluster 为空。
 - 2026-12-14 16:35 +08:00: 规则新增 `change_within_minutes` 与 `change_kind`，只读 `change_events` 而不伪装成信号；内置规则 `recent-change-before-failure`（60 分钟，workload/config/hpa/node，confidence 0.55）。HTTP `GET /api/v1/changes` 与 MCP 只读工具 `list_changes` 均支持目标与时间窗；OpenAPI 已同步 61 个操作，并补充 `IncidentTimelineEntry.type=change` 与 `RootCauseEvidence.kind=change`。
 - 2026-12-14 16:35 +08:00: 证据：`go test ./internal/rules ./internal/store ./internal/kube ./internal/api ./internal/mcp -count=1` 通过；`TestChangeEventsFilterAndIncidentWindow`、`TestListChanges`、`TestMCPListChanges` 覆盖真实 PG/HTTP/MCP；严格套件 `TestStrictPlatformMCPAgentSuite` 断言 LLM 假服务收到 `strict-change-image checkout-api v1 -> v2`，通过；`node scripts/openapi-generate.mjs --check` 通过（61 operations）。ADR-0010、GLOSSARY 与 DESIGN 模型表已更新。
+- 2026-12-14 16:50 +08:00: 阶段 2 完成。集群档案新增 `dependency_edges`（`namespace`、`workload`、`upstream_kind=middleware|workload`、`upstream`、`upstream_namespace`、`reason`），首版只驱动抑制、不改成组键；服务端归一化并校验最多 50 条、字段 200 字、kind 白名单，workload 上游自动补同命名空间。目标页新增依赖声明文本域，格式 `business/checkout-api -> middleware:order-mysql | 原因`；Agent 作用域上下文输出 `依赖声明：...`。
+- 2026-12-14 16:50 +08:00: 抑制服务读取声明：上游中间件目标状态为 `degraded/unreachable/down/critical/failing/error` 时抑制下游工作负载当前活跃信号；上游工作负载同集群存在 open/diagnosed 故障时同样抑制。抑制记录标记 `ExternalUpstream`，允许上游不在本故障信号集合内，并把原因写成“上游中间件/工作负载 … 抑制下游”。未声明依赖时行为与之前一致。
+- 2026-12-14 16:50 +08:00: 证据：`TestApplySuppressesDownstreamWhenMiddlewareUnhealthy` 覆盖中间件上游抑制与原因，`TestDependencySuppressionPersistsOnPostgres` 在真实 PG 上断言抑制落库及 `ExternalUpstream`；`TestNormalizeAndValidateDependencyEdges` 覆盖依赖归一化/校验。严格套件 `TestStrictPlatformMCPAgentSuite` 的集群档案含 `business/checkout-api -> middleware:strict-dependency-edge-order-mysql`，断言 LLM 假服务收到 `strict-dependency-edge-order-mysql`，通过。

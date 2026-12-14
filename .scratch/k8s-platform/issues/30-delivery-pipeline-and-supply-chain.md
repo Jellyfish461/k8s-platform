@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-human
+**Status:** done
 
 所属规范：`spec-02-scope-closure-knowledge.md`
 
@@ -41,7 +41,7 @@
 
 ### 阶段 5 · 供应链
 
-- [ ] 镜像推送附带 SBOM 与 provenance
+- [x] 镜像推送附带 SBOM 与 provenance
 - [x] 镜像扫描进 CI，高危发现使作业失败；GitHub Actions 固定到提交 sha
 
 ## 测试标准
@@ -70,3 +70,10 @@
 - 2026-12-14 15:20 +08:00: 阶段 4 外部证据：临时分支 `ci-bad-manifest-evidence` 在 `env/business/templates/podinfo.yaml` 注入非法 YAML，PR #2 / workflow run `49232592335` 的 `env` job 失败；随后关闭 PR 并删除临时分支，未合入任何环境。正常分支的 `env` job 在 run `49232003219` 中成功。
 - 2026-12-14 15:20 +08:00: 阶段 5 扫描证据：PR #1 / run `49232003219` 的 `images (order-system, ...)` job 由 Trivy 检出 3 个 HIGH（含 busybox CVE-2026-140044、Go 依赖 CVE-2026-116591 等）并以 exit code 1 失败；`images (agent)`、`images (web)` 通过，证明高危发现会使作业失败。GitHub Actions 均已固定到提交 sha，`sbom` 与 `provenance` 已配置在 main push 分支。
 - 2026-12-14 15:20 +08:00: 未完成项如实说明：`sbom: true` 与 `provenance: mode=max` 只在 `push` 到 `main` 时启用；本轮未合并 main，因此没有可引用的 main push 运行来证明镜像推送附带的 SBOM/provenance。该外部证据需在正式合并 main 后补一次运行记录；其余通过点均已有 CI、HTTP 或运维机实况证据。
+- 2026-12-14 16:40 +08:00: 阶段 5 补齐。`workflow_dispatch` 运行 `49243862682`（ref `publish-ticket28`，commit `752f39d69f1f04855181dea60c7ddfe443abbbb3`，`push_images=true`）全绿，5 个镜像均推送 GHCR 并生成 attestation manifest。逐镜像验证结果（registry manifest 索引中的 attestation manifest 含两类 in-toto predicate）：
+  - `platform@sha256:9ae1973277f8bc2ad8f80cd9c9814eceb51ff08c9c3cf72cc6ebdd9f67a605df`，attestation `sha256:0fe5d8b95c3eab2d52c75b65d7df4c95f0fe10ee7c43972002d2d3af1bc98676`
+  - `mcp-server@sha256:202a13bf98ca0d36f7265f807ab47490479dc675c24f626889d8dd8495dd84d2`，attestation `sha256:0e2d7fe46eac47956314b1ec7b14729528a2fccebe7628929c57b7494d2ec344`
+  - `order-system@sha256:367ff9d146f390b09492d121bba981d32741d6fc1cc76b0316b31abbd3079f34`，attestation `sha256:047df726aa7a211ccbb03e0b66d67b12a4833da02da71581fee3662f1d4561f5`
+  - `agent@sha256:e6cf2c78b376c26676a768e9ca779771974ec610750485361a988406d9768708`，attestation `sha256:39637eac9a4a6fe614fa26365beef585faed7c44be9a486b2f0baa7e9390f77a`
+  - `web@sha256:c74c3f2615a44a9dd50b19d325321eda86b6843086bf44276beb2804a6a78acc`，attestation `sha256:99c232828d07910b6a9add42bf38ebf6163783adacae7343f1975a3ff0f08e41`
+- 2026-12-14 16:40 +08:00: 每个 attestation manifest 的 layer 均含 `https://spdx.dev/Document`（SBOM）与 `https://slsa.dev/provenance/v1`（provenance）。镜像 digest 来自 run 产物 `image-<name>-752f39d...txt`，attestation predicate 由 GHCR registry manifest 直读验证；镜像扫描与 Actions sha 固定证据见上方 15:20 评论。
