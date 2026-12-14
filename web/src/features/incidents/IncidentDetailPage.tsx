@@ -1404,6 +1404,14 @@ function RunPanel({
   disabled: boolean;
 }) {
   if (run.phase === "idle") return null;
+  const starting = run.phase === "starting";
+  const researchLinked = Boolean(run.run?.research_run_id);
+  const runGuide = starting
+    ? "一键诊断只读排查；若显式开启研究子运行，会先检索知识库与故障史并把带引用的笔记交给诊断主运行，研究失败时直接降级。"
+    : researchLinked
+      ? "本次一键诊断已关联只读研究子运行：研究先检索知识库与故障史，再把有效的带引用笔记交给只读诊断主运行；研究失败时直接降级。"
+      : "本次一键诊断未关联研究子运行；研究子运行仅在显式开启时启用。";
+  const runHelpSuffix = "运行中的文本与工具卡片实时出现，结果会写回为 Agent 诊断；写入建议仍需另走审批。";
   const statusLabel: Record<string, string> = {
     starting: "启动中",
     running: "正在运行",
@@ -1416,11 +1424,13 @@ function RunPanel({
       title={
         <>
           <RobotOutlined /> Agent 运行
-          <span className="run-mode-chip">research + diagnose · 只读工具</span>
+          <span className="run-mode-chip">
+            {researchLinked ? "research + diagnose · 只读工具" : "diagnose · 只读工具"}
+          </span>
         </>
       }
       helpTitle="Agent 运行"
-      help="一键诊断先启动只读研究子运行检索知识库与故障史，再把带引用的笔记交给只读诊断主运行。运行中的文本与工具卡片实时出现，结果会写回为 Agent 诊断；写入建议仍需另走审批。"
+      help={`${runGuide}${runHelpSuffix}`}
       aside={
         <div className="run-head-actions">
           <span className="run-status" data-phase={run.phase}>

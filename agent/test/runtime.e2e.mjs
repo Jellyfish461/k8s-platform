@@ -251,6 +251,7 @@ process.env.MCP_PLATFORM_URL = mcp.url;
 process.env.AGENT_SESSION_IDLE_TIMEOUT = "5000";
 process.env.AGENT_RUN_TIMEOUT = "600";
 process.env.AGENT_MAX_TOOL_CALLS = "20";
+process.env.AGENT_RESEARCH_MAX_TOOL_CALLS = "8";
 
 const runtime = await import("../dist/runtime.js");
 
@@ -386,7 +387,7 @@ try {
   assert.match(systemPrompt, /<mode>research<\/mode>/);
   assert.match(systemPrompt, /研究子运行/);
   assert.match(systemPrompt, /每次只调用一个只读工具/);
-  assert.match(systemPrompt, /总工具调用.*6 次以内/);
+  assert.match(systemPrompt, /建议总工具调用控制在 6 次以内（硬上限 8 次）/);
   assert.match(systemPrompt, /知识库与故障史/);
 
   console.log("runtime fake-LLM boundary tests passed");

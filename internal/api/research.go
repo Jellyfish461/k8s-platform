@@ -84,12 +84,7 @@ func (s *server) startDiagnosisAgentRun(
 		scope:          scope,
 	}
 	if s.opts.DisableResearch {
-		updated, startErr := s.startMainDiagnosisRun(ctx, plan, nil, "开始诊断")
-		if startErr != nil {
-			writeDiagnosisStartError(c, startErr)
-			return
-		}
-		c.JSON(http.StatusAccepted, updated)
+		s.respondWithMainDiagnosis(c, plan, "开始诊断")
 		return
 	}
 
@@ -104,12 +99,7 @@ func (s *server) startDiagnosisAgentRun(
 	researchRun, err := s.repo.CreateResearchRun(ctx, mainRun.ID, identity.UserID, researchPrompt)
 	if err != nil {
 		slog.Warn("create research run failed", "run", mainRun.ID, "error", err)
-		updated, startErr := s.startMainDiagnosisRun(ctx, plan, nil, "研究子运行未能启动，已直接开始诊断")
-		if startErr != nil {
-			writeDiagnosisStartError(c, startErr)
-			return
-		}
-		c.JSON(http.StatusAccepted, updated)
+		s.respondWithMainDiagnosis(c, plan, "研究子运行未能启动，已直接开始诊断")
 		return
 	}
 	plan.researchRunID = researchRun.ID
@@ -122,23 +112,13 @@ func (s *server) startDiagnosisAgentRun(
 	researchRequest, err := s.buildResearchAgentRequest(ctx, plan, researchRun, researchPrompt)
 	if err != nil {
 		s.finishFromPlatform(ctx, researchRun.ID, "failed", "session_token_failed", err.Error())
-		updated, startErr := s.startMainDiagnosisRun(ctx, plan, nil, "研究子运行凭据签发失败，已直接开始诊断")
-		if startErr != nil {
-			writeDiagnosisStartError(c, startErr)
-			return
-		}
-		c.JSON(http.StatusAccepted, updated)
+		s.respondWithMainDiagnosis(c, plan, "研究子运行凭据签发失败，已直接开始诊断")
 		return
 	}
 	if err := s.opts.AgentClient.StartRun(ctx, researchRequest); err != nil {
 		slog.Warn("start research agent run failed", "run", researchRun.ID, "error", err)
 		s.finishFromPlatform(ctx, researchRun.ID, "failed", err.Error(), "")
-		updated, startErr := s.startMainDiagnosisRun(ctx, plan, nil, "研究子运行启动失败，已直接开始诊断")
-		if startErr != nil {
-			writeDiagnosisStartError(c, startErr)
-			return
-		}
-		c.JSON(http.StatusAccepted, updated)
+		s.respondWithMainDiagnosis(c, plan, "研究子运行启动失败，已直接开始诊断")
 		return
 	}
 	go s.followResearchRun(plan, researchRun.ID)
@@ -299,6 +279,15 @@ func writeDiagnosisStartError(c *gin.Context, err error) {
 		return
 	}
 	writeError(c, http.StatusBadGateway, "agent_unavailable", "Agent 服务暂不可用")
+}
+
+func (s *server) respondWithMainDiagnosis(c *gin.Context, plan diagnosisPlan, statusMessage string) {
+	updated, err := s.startMainDiagnosisRun(c.Request.Context(), plan, nil, statusMessage)
+	if err != nil {
+		writeDiagnosisStartError(c, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, updated)
 }
 
 func (s *server) startMainAfterResearch(plan diagnosisPlan, note *store.ResearchNote, message string) {
