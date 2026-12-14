@@ -4,7 +4,7 @@
 
 **Blocked by:** 32, 30
 
-**Status:** ready-for-agent
+**Status:** done
 
 所属规范：`spec-02-scope-closure-knowledge.md`
 
@@ -33,9 +33,9 @@
 
 ### 阶段 3 · 集群健康巡检
 
-- [ ] cluster 目标进入巡检：节点 NotReady 数、Pending 与 CrashLoopBackOff 工作负载 Top N、PVC 用量、证书 / 令牌有效期；越阈值合成为巡检发现进入既有管道
-- [ ] 巡检结果并入态势卡（与工单 32 阶段 2 衔接）
-- [ ] 演示：制造一个未配告警的 CrashLoop，平台在下一轮巡检后开出故障
+- [x] cluster 目标进入巡检：节点 NotReady 数、Pending 与 CrashLoopBackOff 工作负载 Top N、PVC 用量、证书 / 令牌有效期；越阈值合成为巡检发现进入既有管道
+- [x] 巡检结果并入态势卡（与工单 32 阶段 2 衔接）
+- [x] 演示：制造一个未配告警的 CrashLoop，平台在下一轮巡检后开出故障
 
 ### 阶段 4 · 故障库
 
@@ -44,8 +44,8 @@
 
 ### 阶段 5 · 评分
 
-- [ ] 评分脚本：逐条注入、等待故障与诊断、与标准根因比对，报告规则诊断与 Agent 诊断的首位命中、前三命中、耗时、工具调用数
-- [ ] 用评分报告给现状打一次基线分，数字写进评论
+- [x] 评分脚本：逐条注入、等待故障与诊断、与标准根因比对，报告规则诊断与 Agent 诊断的首位命中、前三命中、耗时、工具调用数
+- [x] 用评分报告给现状打一次基线分，数字写进评论
 
 ## 测试标准
 
@@ -79,3 +79,21 @@
 - 2026-12-14 17:05 +08:00: 阶段 4 完成。`env/business/chaos/` 增加 `fault-bad-env.yaml`、`fault-bad-configmap.yaml`、`fault-bad-image.yaml`、`fault-hpa.yaml`、`fault-oom.yaml`、`fault-node-disk-pressure-event.yaml`；`scripts/fault-library.sh` 提供 `list`、`catalog`、`inject <fault>`、`recover <fault>`、`status <fault>`。九条场景：`bad-env`、`bad-configmap`、`bad-image`、`hpa-downscale`、`mysql-slow`、`kafka-lag`、`api-errors`、`oom-killed`、`node-disk-pressure`，每条包含注入命令、标准根因与恢复命令；注入前先清理旧资源，失败时 `trap` 自动调用恢复。
 - 2026-12-14 17:05 +08:00: 现场验证（`KUBE_CONTEXT=k8s-business`）：`bad-env`/`bad-configmap` 新 Pod 进入 `BackOff`；`bad-image` 进入 `ImagePullBackOff` 并产生 `ErrImagePull` 事件；`oom-killed` 容器 `lastState.terminated.reason=OOMKilled`、exit 137；`hpa-downscale` 从 2 副本缩到 1 并产生 `FaultHPAReplicasLow` 告警规则；`mysql-slow` 创建 12 张临时表执行 `SELECT SLEEP(1.2)` 后恢复清理；`kafka-lag` 将 `order-worker` 缩到 0 再恢复到 1；`api-errors` 把 `mysql` Service 的 `targetPort` 改为 3307 再恢复为 `mysql`；`node-disk-pressure` 写入 `NodeHasDiskPressure` Warning 事件后删除。全部注入/恢复命令可重复执行，验证后 `business`/`middleware` 无残留故障资源。
 - 2026-12-14 17:05 +08:00: 安全说明：节点磁盘压力不向共享 VM 根盘写入大文件，只注入与真实 kubelet 相同结构的 `NodeHasDiskPressure` Warning 事件；故障库不触碰 `monitoring` 与 `kube-system`。现场验证时发现 `k8s-worker1` 既有 DiskPressure（根盘 83% 使用、大量历史 Evicted Pod），已清理 apt/日志缓存与失败/已完成 Pod 并重启 k3s-agent 恢复节点健康；随后 `mysql-0`、订单系统恢复 Running。
+- 2026-12-14 19:14 +08:00: 阶段 3 完成。集群巡检 `target_type=cluster` 进入既有巡检管道，`migrations/00032_cluster_inspection_reports.sql` 放行 cluster 报告类型；`internal/inspection/cluster.go` 检查节点 NotReady 数、Pending 与 CrashLoopBackOff 工作负载、PVC 用量、证书 / 令牌有效期。演示：在 `business` 创建未配告警的 `crashloop-inspection-demo`（Pod 在 `k8s-worker1` 进入 CrashLoopBackOff），触发巡检后生成集群报告 `insp-20261214-ec762a47`：`status=warn`、`summary="OK 3 / WARN 2 / CRIT 0"`，其中 `cluster.crashloop_workloads=warn`（`1 个工作负载：business/crashloop-inspection-demo(1)`）、`cluster.pvc_used_percent=warn`（最高 86.6%），节点 / Pending / 证书三项为 ok（kubeconfig 证书 359.6 天）。巡检发现经既有管道开出故障 `inc-20261214-854a47d1`：`group_key=tgt-business|cluster/cluster.crashloop_workloads`、`severity=warning`、信号 `sig-20261214-bfb29675`（`kind=finding`、`source=inspection`、`labels.check=cluster.crashloop_workloads`、`target_kind=cluster`）。目标态势卡 `GET /api/v1/targets/tgt-business/situational-card` 返回“未关闭 critical=8 warning=4 info=0 · 连接 connected 7ms · 最近巡检 warn（2026-12-14T09:36:29Z）”，`last_inspection={status:warn, summary:"OK 3 / WARN 2 / CRIT 0"}`。清理演示工作负载后再次巡检，生成 `insp-20261214-f40fc90d`（`OK 4 / WARN 1 / CRIT 0`，`cluster.crashloop_workloads=ok`“未发现 CrashLoopBackOff 工作负载”）并关闭 `inc-20261214-854a47d1`。证据：真实 PG 断言 `TestCreateInspectionReportSupportsClusterTarget` 覆盖 cluster 报告可写可读；`TestClusterInspectorBuildsHealthChecks`、`TestClusterInspectorNodeReadyAndEmptyCluster` 与态势卡 `TestCardIsDeterministicAndCached`（断言 `last_inspection=warn`）通过。
+- 2026-12-14 19:14 +08:00: 阶段 5 完成。评分脚本 `scripts/fault-score.sh` → `cmd/fault-score`：逐条恢复、注入、等待故障、触发巡检、比对规则诊断与 Agent 诊断的标准根因关键词，输出首位命中、前三命中、排名、耗时、工具调用数（表格与 `--json`）；评分逻辑 `internal/evaluation` 表驱动单测，`TestAppendError`、`TestStartAgentRunUsesClusterScope` 覆盖脚本错误聚合与 Agent 作用域。Agent 运行的作用域固定为 cluster，脚本显式传集群目标并把故障 id 作为上下文，因此 `mysql-slow`、`kafka-lag` 等 middleware 故障也能参与 Agent 评分。评分期间发现并修复两个现场缺陷：`baabccf` 解决 resolved 告警落到已关闭故障后仍尝试写诊断导致 Alertmanager webhook 500；`92bbdaa`/`bbde709`/`93707ad`/`9af4cab` 使巡检部分失败不中断评分、作用域正确、重置分页关闭全部未关闭故障、每条故障后关闭未关闭故障以保证隔离。
+- 2026-12-14 19:14 +08:00: 基线（`--reset --faults all --trigger-inspections --json`，故障库九条，部署镜像 `93707ad9be345dd9bd75628ca3d371b11c03936f`）：
+
+  | 故障 | 规则首位 | 规则前三 | 规则排名 | 规则耗时 | Agent 首位 | Agent 前三 | Agent 排名 | Agent 耗时 | 工具调用 | 备注 |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | `bad-env` | 否 | 否 | 0 | 15ms | 是 | 是 | 1 | 9277ms | 7 | inc-20261214-6d2893ef |
+  | `bad-configmap` | 否 | 否 | 0 | 16ms | 是 | 是 | 1 | 21722ms | 18 | inc-20261214-de4a2979 |
+  | `bad-image` | 否 | 否 | 0 | 11ms | 否 | 是 | 2 | 23303ms | 13 | 巡检触发 409 `inspection_locked`（自动调度占用锁） |
+  | `hpa-downscale` | 否 | 否 | 0 | 19ms | 否 | 否 | 0 | 55353ms | 20 | Agent 达 20 次工具上限自动中止 |
+  | `mysql-slow` | 是 | 是 | 1 | 11ms | 是 | 是 | 1 | 32938ms | 14 | inc-20261214-b2fc683b |
+  | `kafka-lag` | 否 | 否 | 0 | 14ms | 否 | 否 | 4 | 26104ms | 17 | inc-20261214-eb87cc09 |
+  | `api-errors` | 否 | 否 | 0 | 7ms | 否 | 否 | 0 | 19391ms | 20 | 巡检触发 500（mysql Service targetPort 改动导致巡检连接被拒）；Agent 达 20 次工具上限 |
+  | `oom-killed` | 否 | 否 | 0 | 21ms | 否 | 否 | 0 | 40154ms | 21 | Agent 达 20 次工具上限自动中止 |
+  | `node-disk-pressure` | 否 | 否 | 0 | 18ms | 否 | 否 | 0 | 37856ms | 20 | Agent 达 20 次工具上限自动中止 |
+
+  总计 9 条；规则首位 1/9（11%），前三 1/9（11%）；Agent 首位 3/9（33%），前三 4/9（44%）；平均规则耗时 14ms，平均 Agent 耗时 29566ms，平均工具调用 16.7 次。
+  基线说明：共享集群节点 `k8s-worker1` 根盘持续高占用，评测期间真实 `FreeDiskSpaceFailed`/`ImageGCFailed` 事件与故障信号按目标 + 命名空间 / 节点被合并进同一故障（如 `hpa-downscale`、`kafka-lag`、`api-errors`、`oom-killed` 命中的故障含真实磁盘告警），拉低规则关键词命中；Prometheus 规则评估在高负载下延迟（`FaultHPAReplicasLow` 约 5.5 分钟后触发，仍在 6 分钟等待窗口内）；这些是当前现场与平台分组行为的真实结果，未为数字调整标准。`api-errors` 注入改坏 MySQL Service 端口后，平台自身 MySQL 巡检连接被拒，触发巡检返回 500，评分继续并如实记录。
