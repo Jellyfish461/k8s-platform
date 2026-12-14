@@ -1,0 +1,38 @@
+# 故障库
+
+`scripts/fault-library.sh` 提供可重复注入和恢复的故障场景。所有资源都在
+`business` 或 `middleware` 命名空间，不触碰 `monitoring`、`kube-system`。每条场景的
+标准根因、注入命令与恢复命令可通过 `sh scripts/fault-library.sh list` 查看；脚本也提供
+`catalog` 机器可读输出，供评分脚本使用。
+
+| 故障 | 标准根因 | 注入 | 恢复 |
+|---|---|---|---|
+| `bad-env` | 工作负载环境变量配置错误导致容器启动失败 | `sh scripts/fault-library.sh inject bad-env` | `sh scripts/fault-library.sh recover bad-env` |
+| `bad-configmap` | ConfigMap 内容错误导致容器启动失败 | `sh scripts/fault-library.sh inject bad-configmap` | `sh scripts/fault-library.sh recover bad-configmap` |
+| `bad-image` | 镜像标签不存在导致 ImagePullBackOff | `sh scripts/fault-library.sh inject bad-image` | `sh scripts/fault-library.sh recover bad-image` |
+| `hpa-downscale` | HPA 上限被下调导致副本不足 | `sh scripts/fault-library.sh inject hpa-downscale` | `sh scripts/fault-library.sh recover hpa-downscale` |
+| `mysql-slow` | MySQL 慢查询拖慢数据库 | `sh scripts/fault-library.sh inject mysql-slow` | `sh scripts/fault-library.sh recover mysql-slow` |
+| `kafka-lag` | 消费者暂停导致 Kafka 消费积压 | `sh scripts/fault-library.sh inject kafka-lag` | `sh scripts/fault-library.sh recover kafka-lag` |
+| `api-errors` | MySQL Service 指向错误端口导致 API 数据库报错 | `sh scripts/fault-library.sh inject api-errors` | `sh scripts/fault-library.sh recover api-errors` |
+| `oom-killed` | 容器内存超限被 OOMKilled | `sh scripts/fault-library.sh inject oom-killed` | `sh scripts/fault-library.sh recover oom-killed` |
+| `node-disk-pressure` | 节点磁盘压力触发驱逐风险 | `sh scripts/fault-library.sh inject node-disk-pressure` | `sh scripts/fault-library.sh recover node-disk-pressure` |
+
+## 安全约束
+
+- 注入前脚本先清理同一故障的旧资源，因此重复注入是幂等的。
+- 注入过程中任意命令失败时，`trap` 会调用对应恢复逻辑自动清理。
+- `node-disk-pressure` 不向共享 VM 的根磁盘写入大文件，而是向 `business` 命名空间写入一条
+  `NodeHasDiskPressure` Warning 事件，让平台走与真实 kubelet 事件相同的信号链；恢复时删除该事件。
+- `mysql-slow` 只在 `platform` 库创建临时表并执行 `SELECT SLEEP(1.2)`，恢复时删除表并清理
+  `performance_schema` 摘要，避免污染下一次评测。
+- `kafka-lag`、`api-errors` 会改动现有订单系统工作负载/Service，注入前把原始副本数或
+  `targetPort` 记录在对象注解里，恢复时写回并移除注解。
+
+## 查看状态
+
+```sh
+sh scripts/fault-library.sh list
+sh scripts/fault-library.sh status bad-env
+```
+
+默认使用 kubeconfig context `k8s-business`；可用 `KUBE_CONTEXT` 覆盖。

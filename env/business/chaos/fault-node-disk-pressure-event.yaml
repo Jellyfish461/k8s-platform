@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: Event
+metadata:
+  name: fault-node-disk-pressure-k8s-worker2
+  namespace: business
+  labels:
+    app.kubernetes.io/name: fault-node-disk-pressure
+    app.kubernetes.io/part-of: k8s-platform-faults
+involvedObject:
+  apiVersion: v1
+  kind: Node
+  namespace: business
+  name: k8s-worker2
+reason: NodeHasDiskPressure
+message: "fault-library: simulated node disk pressure on k8s-worker2 without filling shared VM disks"
+type: Warning
+source:
+  component: fault-library
+  host: k8s-dev
+count: 1

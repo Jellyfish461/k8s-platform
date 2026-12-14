@@ -60,3 +60,9 @@ kubectl delete -f env/business/chaos/crashloop.yaml
 ```
 
 删除后等待下一次评估，`KubePodCrashLooping` 应转为 resolved。故障源不要常驻，避免告警噪声。
+
+## 故障库
+
+工单 33 的可重复故障库位于 `env/business/chaos/` 与 `scripts/fault-library.sh`，包含坏环境变量、
+坏 ConfigMap、错误镜像标签、HPA 下调、跨中间件链、OOMKilled、镜像拉取失败和节点磁盘压力。
+每条故障的注入/恢复命令、标准根因与安全约束见 `env/business/chaos/README.md`。

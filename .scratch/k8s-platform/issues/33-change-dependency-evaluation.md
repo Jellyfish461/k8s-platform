@@ -39,8 +39,8 @@
 
 ### 阶段 4 · 故障库
 
-- [ ] 故障库包含：坏环境变量、坏 ConfigMap、镜像标签写错、HPA 下调、跨中间件链（MySQL 慢查询、Kafka 积压、api 报错），以及既有的 OOMKilled、镜像拉取失败、节点磁盘压力；每条有注入方式、标准根因、恢复方式
-- [ ] 注入与恢复各是一条命令，可重复，失败时自动清理
+- [x] 故障库包含：坏环境变量、坏 ConfigMap、镜像标签写错、HPA 下调、跨中间件链（MySQL 慢查询、Kafka 积压、api 报错），以及既有的 OOMKilled、镜像拉取失败、节点磁盘压力；每条有注入方式、标准根因、恢复方式
+- [x] 注入与恢复各是一条命令，可重复，失败时自动清理
 
 ### 阶段 5 · 评分
 
@@ -76,3 +76,6 @@
 - 2026-12-14 16:50 +08:00: 阶段 2 完成。集群档案新增 `dependency_edges`（`namespace`、`workload`、`upstream_kind=middleware|workload`、`upstream`、`upstream_namespace`、`reason`），首版只驱动抑制、不改成组键；服务端归一化并校验最多 50 条、字段 200 字、kind 白名单，workload 上游自动补同命名空间。目标页新增依赖声明文本域，格式 `business/checkout-api -> middleware:order-mysql | 原因`；Agent 作用域上下文输出 `依赖声明：...`。
 - 2026-12-14 16:50 +08:00: 抑制服务读取声明：上游中间件目标状态为 `degraded/unreachable/down/critical/failing/error` 时抑制下游工作负载当前活跃信号；上游工作负载同集群存在 open/diagnosed 故障时同样抑制。抑制记录标记 `ExternalUpstream`，允许上游不在本故障信号集合内，并把原因写成“上游中间件/工作负载 … 抑制下游”。未声明依赖时行为与之前一致。
 - 2026-12-14 16:50 +08:00: 证据：`TestApplySuppressesDownstreamWhenMiddlewareUnhealthy` 覆盖中间件上游抑制与原因，`TestDependencySuppressionPersistsOnPostgres` 在真实 PG 上断言抑制落库及 `ExternalUpstream`；`TestNormalizeAndValidateDependencyEdges` 覆盖依赖归一化/校验。严格套件 `TestStrictPlatformMCPAgentSuite` 的集群档案含 `business/checkout-api -> middleware:strict-dependency-edge-order-mysql`，断言 LLM 假服务收到 `strict-dependency-edge-order-mysql`，通过。
+- 2026-12-14 17:05 +08:00: 阶段 4 完成。`env/business/chaos/` 增加 `fault-bad-env.yaml`、`fault-bad-configmap.yaml`、`fault-bad-image.yaml`、`fault-hpa.yaml`、`fault-oom.yaml`、`fault-node-disk-pressure-event.yaml`；`scripts/fault-library.sh` 提供 `list`、`catalog`、`inject <fault>`、`recover <fault>`、`status <fault>`。九条场景：`bad-env`、`bad-configmap`、`bad-image`、`hpa-downscale`、`mysql-slow`、`kafka-lag`、`api-errors`、`oom-killed`、`node-disk-pressure`，每条包含注入命令、标准根因与恢复命令；注入前先清理旧资源，失败时 `trap` 自动调用恢复。
+- 2026-12-14 17:05 +08:00: 现场验证（`KUBE_CONTEXT=k8s-business`）：`bad-env`/`bad-configmap` 新 Pod 进入 `BackOff`；`bad-image` 进入 `ImagePullBackOff` 并产生 `ErrImagePull` 事件；`oom-killed` 容器 `lastState.terminated.reason=OOMKilled`、exit 137；`hpa-downscale` 从 2 副本缩到 1 并产生 `FaultHPAReplicasLow` 告警规则；`mysql-slow` 创建 12 张临时表执行 `SELECT SLEEP(1.2)` 后恢复清理；`kafka-lag` 将 `order-worker` 缩到 0 再恢复到 1；`api-errors` 把 `mysql` Service 的 `targetPort` 改为 3307 再恢复为 `mysql`；`node-disk-pressure` 写入 `NodeHasDiskPressure` Warning 事件后删除。全部注入/恢复命令可重复执行，验证后 `business`/`middleware` 无残留故障资源。
+- 2026-12-14 17:05 +08:00: 安全说明：节点磁盘压力不向共享 VM 根盘写入大文件，只注入与真实 kubelet 相同结构的 `NodeHasDiskPressure` Warning 事件；故障库不触碰 `monitoring` 与 `kube-system`。现场验证时发现 `k8s-worker1` 既有 DiskPressure（根盘 83% 使用、大量历史 Evicted Pod），已清理 apt/日志缓存与失败/已完成 Pod 并重启 k3s-agent 恢复节点健康；随后 `mysql-0`、订单系统恢复 Running。
