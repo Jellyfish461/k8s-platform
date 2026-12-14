@@ -71,6 +71,7 @@ type IncidentPrompt struct {
 	RuleDiagnosis *DiagnosisPrompt  `json:"rule_diagnosis,omitempty"`
 	Timeline      []TimelinePrompt  `json:"timeline,omitempty"`
 	KnowledgeRefs []KnowledgePrompt `json:"knowledge_refs,omitempty"`
+	ResearchNotes []ResearchPrompt  `json:"research_notes,omitempty"`
 }
 
 type SignalPrompt struct {
@@ -108,6 +109,12 @@ type TimelinePrompt struct {
 type KnowledgePrompt struct {
 	Ref  string `json:"ref,omitempty"`
 	Body string `json:"body,omitempty"`
+}
+
+type ResearchPrompt struct {
+	ID       string                  `json:"id,omitempty"`
+	Summary  string                  `json:"summary"`
+	Findings []store.ResearchFinding `json:"findings"`
 }
 
 type PreviousTurn struct {

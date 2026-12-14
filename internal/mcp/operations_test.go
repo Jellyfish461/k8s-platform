@@ -375,6 +375,36 @@ func TestMCPDiagnoseWritePersistsFailedWithoutExecution(t *testing.T) {
 	}
 }
 
+func TestMCPResearchWritePersistsFailedWithoutExecution(t *testing.T) {
+	handler, repo, executor, signer := newWriteMCP(t)
+	token, _, err := signer.Sign(auth.SessionIdentity{
+		ConversationID: "conv-research",
+		UserID:         "user-1",
+		Mode:           auth.SessionModeResearch,
+	})
+	if err != nil {
+		t.Fatalf("sign token: %v", err)
+	}
+	body := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"delete_pod","arguments":{"target_id":"tgt-business","namespace":"business","pod":"api-x"}}}`
+	response := performMCP(t, handler, token, body)
+	value := operationFromMCP(t, response)
+	if value["status"] != operations.StatusFailed {
+		t.Fatalf("unexpected response: %+v", value)
+	}
+	operation := latestOperation(t, repo)
+	if operation.Status != operations.StatusFailed || operation.Initiator != "agent:conv-research" ||
+		operation.GuardrailStatus != operations.GuardrailRejected ||
+		!strings.Contains(operation.GuardrailReason, "research") {
+		t.Fatalf("failed operation mismatch: %+v", operation)
+	}
+	if operation.Result == nil || operation.Result.Error == "" {
+		t.Fatal("failed operation result missing")
+	}
+	if len(executor.requests) != 0 {
+		t.Fatal("research rejection executed cluster write")
+	}
+}
+
 func TestMCPInternalExecutorRunsApprovedOperation(t *testing.T) {
 	handler, repo, executor, _ := newWriteMCP(t)
 	seeded, err := repo.CreateOperation(context.Background(), store.OperationInput{

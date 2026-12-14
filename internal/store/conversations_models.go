@@ -110,6 +110,38 @@ type AgentRun struct {
 	Error          string     `json:"error,omitempty"`
 	AbortedReason  string     `json:"aborted_reason,omitempty"`
 	DiagnosisID    string     `json:"diagnosis_id,omitempty"`
+	ParentRunID    string     `json:"parent_run_id,omitempty"`
+	ResearchRunID  string     `json:"research_run_id,omitempty"`
+}
+
+type ResearchFinding struct {
+	Claim             string   `json:"claim"`
+	Evidence          string   `json:"evidence"`
+	KnowledgeEntryIDs []string `json:"knowledge_entry_ids"`
+	IncidentIDs       []string `json:"incident_ids"`
+}
+
+type ResearchOutput struct {
+	Summary  string            `json:"summary"`
+	Findings []ResearchFinding `json:"findings"`
+}
+
+type ResearchNote struct {
+	ID             string            `json:"id"`
+	IncidentID     string            `json:"incident_id"`
+	RunID          string            `json:"run_id"`
+	ConversationID string            `json:"conversation_id"`
+	Summary        string            `json:"summary"`
+	Findings       []ResearchFinding `json:"findings"`
+	CreatedAt      time.Time         `json:"created_at"`
+}
+
+type ResearchNoteInput struct {
+	IncidentID     string
+	RunID          string
+	ConversationID string
+	Summary        string
+	Findings       []ResearchFinding
 }
 
 type RunEventPayload struct {

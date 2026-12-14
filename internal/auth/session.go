@@ -15,15 +15,20 @@ type SessionMode string
 const (
 	SessionModeChat     SessionMode = "chat"
 	SessionModeDiagnose SessionMode = "diagnose"
+	SessionModeResearch SessionMode = "research"
 )
 
 func (mode SessionMode) Valid() bool {
 	switch mode {
-	case SessionModeChat, SessionModeDiagnose:
+	case SessionModeChat, SessionModeDiagnose, SessionModeResearch:
 		return true
 	default:
 		return false
 	}
+}
+
+func (mode SessionMode) ReadOnly() bool {
+	return mode == SessionModeDiagnose || mode == SessionModeResearch
 }
 
 type SessionIdentity struct {

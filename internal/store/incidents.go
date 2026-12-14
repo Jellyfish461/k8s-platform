@@ -1077,6 +1077,16 @@ func (p *Postgres) GetIncident(ctx context.Context, id string) (IncidentDetail, 
 	if err != nil {
 		return IncidentDetail{}, err
 	}
+	researchNotes, err := p.ListIncidentResearchNotes(ctx, id)
+	if err != nil {
+		return IncidentDetail{}, err
+	}
+	var activeRun *AgentRun
+	if run, runErr := p.GetActiveIncidentRun(ctx, id); runErr == nil {
+		activeRun = &run
+	} else if !errors.Is(runErr, ErrNotFound) {
+		return IncidentDetail{}, runErr
+	}
 
 	timeline := make([]IncidentTimelineEntry, 0, len(signals)+len(operations)+len(diagnoses)+len(changes)+1)
 	for _, signal := range signals {
@@ -1156,6 +1166,8 @@ func (p *Postgres) GetIncident(ctx context.Context, id string) (IncidentDetail, 
 		Operations:    operations,
 		KnowledgeRefs: knowledgeRefs,
 		Changes:       changes,
+		ResearchNotes: researchNotes,
+		ActiveRun:     activeRun,
 		RuleChanges:   ruleChanges,
 	}, nil
 }

@@ -945,7 +945,7 @@ export interface components {
         /** @enum {string} */
         ToolCallStatus: "running" | "waiting_approval" | "approved" | "rejected" | "executing" | "executed" | "succeeded" | "failed";
         /** @enum {string} */
-        RunMode: "chat" | "diagnose";
+        RunMode: "chat" | "diagnose" | "research";
         /** @enum {string} */
         RunStatus: "queued" | "running" | "pending_approval" | "completed" | "aborted" | "failed";
         /** @enum {string} */
@@ -1599,6 +1599,7 @@ export interface components {
             operations: components["schemas"]["Operation"][];
             knowledge_refs?: components["schemas"]["IncidentKnowledgeRef"][];
             changes?: components["schemas"]["ChangeEvent"][];
+            research_notes?: components["schemas"]["ResearchNote"][];
             active_run?: components["schemas"]["AgentRun"];
         };
         IncidentKnowledgeRef: {
@@ -2028,6 +2029,7 @@ export interface components {
             /** @example run-20261208-0017 */
             id: string;
             conversation_id: string;
+            incident_id?: string;
             mode: components["schemas"]["RunMode"];
             status: components["schemas"]["RunStatus"];
             prompt?: string;
@@ -2041,10 +2043,13 @@ export interface components {
             error?: string;
             aborted_reason?: string;
             diagnosis_id?: string;
+            parent_run_id?: string;
+            research_run_id?: string;
         };
         CreateRunRequest: {
             /** @description 省略时 platform 创建新会话。 */
             conversation_id?: string;
+            /** @description 用户发起时使用 chat 或 diagnose；research 只由 platform 在一键诊断前编排创建。 */
             mode: components["schemas"]["RunMode"];
             prompt: string;
             page_context?: components["schemas"]["PageContext"];
@@ -2105,6 +2110,7 @@ export interface components {
             rule_diagnosis?: components["schemas"]["AgentDiagnosisPrompt"];
             timeline?: components["schemas"]["AgentTimelinePrompt"][];
             knowledge_refs?: components["schemas"]["AgentKnowledgePrompt"][];
+            research_notes?: components["schemas"]["AgentResearchPrompt"][];
         };
         AgentSignalPrompt: {
             kind?: string;
@@ -2143,6 +2149,11 @@ export interface components {
         AgentKnowledgePrompt: {
             ref: string;
             body?: string;
+        };
+        AgentResearchPrompt: {
+            id?: string;
+            summary: string;
+            findings: components["schemas"]["ResearchFinding"][];
         };
         AgentPreviousTurn: {
             /** @enum {string} */
@@ -2189,6 +2200,8 @@ export interface components {
             message?: components["schemas"]["Message"];
             diagnosis?: components["schemas"]["Diagnosis"];
             contract?: components["schemas"]["DiagnosisOutput"];
+            research_output?: components["schemas"]["ResearchOutput"];
+            research?: components["schemas"]["ResearchNote"];
             steps_taken?: components["schemas"]["DiagnosisStep"][];
             summary?: string;
         };
@@ -2284,6 +2297,26 @@ export interface components {
             steps_taken: components["schemas"]["DiagnosisStep"][];
             remediation: components["schemas"]["Remediation"][];
             summary: string;
+        };
+        ResearchFinding: {
+            claim: string;
+            evidence: string;
+            knowledge_entry_ids: string[];
+            incident_ids: string[];
+        };
+        ResearchOutput: {
+            summary: string;
+            findings: components["schemas"]["ResearchFinding"][];
+        };
+        ResearchNote: {
+            id: string;
+            incident_id: string;
+            run_id: string;
+            conversation_id: string;
+            summary: string;
+            findings: components["schemas"]["ResearchFinding"][];
+            /** Format: date-time */
+            created_at: string;
         };
     };
     responses: {

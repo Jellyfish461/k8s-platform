@@ -78,11 +78,13 @@ type runStatusData struct {
 }
 
 type runCompletedData struct {
-	Message    *store.Message   `json:"message"`
-	Diagnosis  *store.Diagnosis `json:"diagnosis,omitempty"`
-	Contract   json.RawMessage  `json:"contract,omitempty"`
-	StepsTaken json.RawMessage  `json:"steps_taken,omitempty"`
-	Summary    string           `json:"summary"`
+	Message        *store.Message        `json:"message"`
+	Diagnosis      *store.Diagnosis      `json:"diagnosis,omitempty"`
+	Contract       json.RawMessage       `json:"contract,omitempty"`
+	ResearchOutput *store.ResearchOutput `json:"research_output,omitempty"`
+	Research       *store.ResearchNote   `json:"research,omitempty"`
+	StepsTaken     json.RawMessage       `json:"steps_taken,omitempty"`
+	Summary        string                `json:"summary"`
 }
 
 type diagnosisContract struct {
@@ -193,6 +195,14 @@ func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequ
 					}
 					_ = s.repo.RecordIncidentKnowledgeRefs(ctx, incidentID, incidentPrompt.RuleDiagnosis.KBRefs, "rule")
 				}
+			}
+			if len(detail.ResearchNotes) > 0 {
+				latest := detail.ResearchNotes[0]
+				incidentPrompt.ResearchNotes = []agentclient.ResearchPrompt{{
+					ID:       latest.ID,
+					Summary:  latest.Summary,
+					Findings: latest.Findings,
+				}}
 			}
 			runContext.Incident = incidentPrompt
 		}
@@ -470,6 +480,10 @@ func (s *server) startAgentRun(c *gin.Context) {
 			return
 		}
 	}
+	if request.Mode == "diagnose" {
+		s.startDiagnosisAgentRun(c, identity, conversationID, request, scope)
+		return
+	}
 
 	run, err := s.repo.CreateAgentRun(c.Request.Context(), conversationID, identity.UserID, request.Mode, request.IncidentID, request.Prompt)
 	if errors.Is(err, store.ErrConflict) {
@@ -574,11 +588,25 @@ func (s *server) abortAgentRun(c *gin.Context) {
 		writeError(c, http.StatusInternalServerError, "abort_failed", "中止运行失败")
 		return
 	}
-	if run.Status != "running" {
+	if run.Status != "running" && run.Status != "queued" {
 		writeError(c, http.StatusConflict, "invalid_state", "运行已结束")
 		return
 	}
-	if err := s.opts.AgentClient.AbortRun(c.Request.Context(), runID); err != nil {
+	if run.Status == "queued" {
+		if run.ResearchRunID != "" {
+			if abortErr := s.opts.AgentClient.AbortRun(c.Request.Context(), run.ResearchRunID); abortErr != nil {
+				slog.Warn("abort research run failed", "run", run.ResearchRunID, "error", abortErr)
+			}
+			s.finishFromPlatform(c.Request.Context(), run.ResearchRunID, "aborted", "", "主运行已中止")
+		}
+		s.finishFromPlatform(c.Request.Context(), run.ID, "aborted", "", "已由用户中止")
+		if updated, getErr := s.repo.GetAgentRunInternal(c.Request.Context(), run.ID); getErr == nil {
+			run = updated
+		}
+		c.JSON(http.StatusAccepted, run)
+		return
+	}
+	if err := s.opts.AgentClient.AbortRun(c.Request.Context(), run.ID); err != nil {
 		writeError(c, http.StatusBadGateway, "agent_unavailable", "Agent 服务暂不可用")
 		return
 	}
@@ -588,32 +616,56 @@ func (s *server) abortAgentRun(c *gin.Context) {
 func (s *server) followAgentRun(runID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	stream, err := s.opts.AgentClient.StreamEvents(ctx, runID, "")
-	if err != nil {
+	if err := s.consumeAgentStream(ctx, runID, func(ctx context.Context, eventType string, data []byte) bool {
+		s.handleAgentEvent(ctx, runID, eventType, data)
+		return true
+	}); err != nil {
 		s.finishFromPlatform(ctx, runID, "failed", err.Error(), "")
 		return
 	}
-	defer func() { _ = stream.Close() }()
-	defer cancel()
+	run, getErr := s.repo.GetAgentRunInternal(context.Background(), runID)
+	if getErr == nil && run.Status == "running" {
+		s.finishFromPlatform(context.Background(), runID, "failed", "agent event stream ended", "")
+	}
+}
 
+func (s *server) consumeAgentStream(
+	ctx context.Context,
+	runID string,
+	handle func(ctx context.Context, eventType string, data []byte) bool,
+) error {
+	stream, err := s.opts.AgentClient.StreamEvents(ctx, runID, "")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stream.Close() }()
 	scanner := bufio.NewScanner(stream)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	eventType := ""
 	var data strings.Builder
+	dispatch := func() bool {
+		if eventType == "" || data.Len() == 0 {
+			eventType = ""
+			data.Reset()
+			return true
+		}
+		payload := []byte(data.String())
+		var envelope agentEventEnvelope
+		if json.Unmarshal(payload, &envelope) == nil && envelope.Type != "" {
+			eventType = envelope.Type
+			payload = envelope.Data
+		}
+		keepReading := handle(ctx, eventType, payload)
+		eventType = ""
+		data.Reset()
+		return keepReading
+	}
 	for scanner.Scan() {
 		line := scanner.Text()
 		if line == "" {
-			if eventType != "" && data.Len() > 0 {
-				payload := []byte(data.String())
-				var envelope agentEventEnvelope
-				if json.Unmarshal(payload, &envelope) == nil && envelope.Type != "" {
-					eventType = envelope.Type
-					payload = envelope.Data
-				}
-				s.handleAgentEvent(ctx, runID, eventType, payload)
+			if !dispatch() {
+				return nil
 			}
-			eventType = ""
-			data.Reset()
 			continue
 		}
 		if strings.HasPrefix(line, "event:") {
@@ -625,23 +677,13 @@ func (s *server) followAgentRun(runID string) {
 			data.WriteString(strings.TrimSpace(strings.TrimPrefix(line, "data:")))
 		}
 	}
-	if eventType != "" && data.Len() > 0 {
-		payload := []byte(data.String())
-		var envelope agentEventEnvelope
-		if json.Unmarshal(payload, &envelope) == nil && envelope.Type != "" {
-			eventType = envelope.Type
-			payload = envelope.Data
-		}
-		s.handleAgentEvent(ctx, runID, eventType, payload)
+	if !dispatch() {
+		return nil
 	}
 	if err := scanner.Err(); err != nil {
-		s.finishFromPlatform(ctx, runID, "failed", err.Error(), "")
-		return
+		return err
 	}
-	run, getErr := s.repo.GetAgentRunInternal(context.Background(), runID)
-	if getErr == nil && run.Status == "running" {
-		s.finishFromPlatform(context.Background(), runID, "failed", "agent event stream ended", "")
-	}
+	return nil
 }
 
 func (s *server) handleAgentEvent(ctx context.Context, runID, eventType string, data []byte) {
@@ -865,6 +907,11 @@ func (s *server) buildAgentDiagnosis(
 	if err != nil {
 		return nil, errors.New("关联故障不存在")
 	}
+	researchRefs := researchNoteKnowledgeRefs(detail.ResearchNotes, run.ResearchRunID)
+	kbRefs := mergeUniqueStrings(agentKBRefs(detail.Diagnoses), researchRefs)
+	if len(researchRefs) > 0 {
+		_ = s.repo.RecordIncidentKnowledgeRefs(ctx, run.IncidentID, researchRefs, "agent_search")
+	}
 	return &store.Diagnosis{
 		IncidentID:  run.IncidentID,
 		Source:      "agent",
@@ -872,7 +919,7 @@ func (s *server) buildAgentDiagnosis(
 		RootCauses:  contract.RootCauses,
 		Steps:       steps,
 		Remediation: contract.Remediation,
-		KBRefs:      agentKBRefs(detail.Diagnoses),
+		KBRefs:      kbRefs,
 		Model:       "pi-agent",
 		RunID:       run.ID,
 	}, nil
@@ -901,6 +948,11 @@ func stripJSONFence(raw json.RawMessage) json.RawMessage {
 }
 
 func (s *server) finishFromPlatform(ctx context.Context, runID, status, errorMessage, reason string) {
+	if current, err := s.repo.GetAgentRunInternal(ctx, runID); err == nil {
+		if current.Status != "running" && current.Status != "queued" {
+			return
+		}
+	}
 	if _, err := s.repo.FinishAgentRun(ctx, runID, status, errorMessage, reason); err != nil {
 		return
 	}
@@ -971,7 +1023,7 @@ func (s *server) streamAgentRunEvents(c *gin.Context) {
 		writeSSEEvent(c.Writer, flusher, event)
 		lastSeq = event.Seq
 	}
-	if run.Status != "running" {
+	if run.Status != "running" && run.Status != "queued" {
 		return
 	}
 
@@ -992,7 +1044,7 @@ func (s *server) streamAgentRunEvents(c *gin.Context) {
 			}
 			writeSSEEvent(c.Writer, flusher, event)
 			lastSeq = event.Seq
-			if strings.HasPrefix(event.Type, "run.") {
+			if event.Type == "run.completed" || event.Type == "run.failed" || event.Type == "run.aborted" {
 				return
 			}
 		}

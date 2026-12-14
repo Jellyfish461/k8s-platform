@@ -227,7 +227,7 @@ export function isProtectedNamespace(namespace: string): boolean {
 function renderAgentContracts(source) {
   const spec = parseYAML(source);
   const schemas = spec.components?.schemas;
-  for (const name of ["AgentRunRequest", "RunEvent", "DiagnosisOutput"]) {
+  for (const name of ["AgentRunRequest", "RunEvent", "DiagnosisOutput", "ResearchOutput"]) {
     if (!schemas?.[name]) {
       throw new Error(`missing OpenAPI component schema: ${name}`);
     }
@@ -243,6 +243,7 @@ type Schemas = components["schemas"];
 export type AgentRunRequest = Schemas["AgentRunRequest"];
 export type RunEvent = Schemas["RunEvent"];
 export type DiagnosisOutput = Schemas["DiagnosisOutput"];
+export type ResearchOutput = Schemas["ResearchOutput"];
 
 type JsonSchema = {
   type?: string;

@@ -18,6 +18,7 @@ import {
   validateAgentRunRequest,
   type AgentRunRequest,
   type DiagnosisOutput,
+  type ResearchOutput,
   type RunEvent,
 } from "./api/generated/contracts.js";
 
@@ -65,6 +66,14 @@ interface AgentRun {
 const IDLE_SESSION_MS = Number.parseInt(process.env.AGENT_SESSION_IDLE_TIMEOUT ?? "1800000", 10);
 const RUN_TIMEOUT_MS = Number.parseInt(process.env.AGENT_RUN_TIMEOUT ?? "180000", 10);
 const MAX_TOOL_CALLS = Number.parseInt(process.env.AGENT_MAX_TOOL_CALLS ?? "20", 10);
+const RESEARCH_RUN_TIMEOUT_MS = Math.max(
+  1,
+  Number.parseInt(process.env.AGENT_RESEARCH_TIMEOUT ?? String(Math.floor(RUN_TIMEOUT_MS / 2)), 10),
+);
+const RESEARCH_MAX_TOOL_CALLS = Math.max(
+  1,
+  Number.parseInt(process.env.AGENT_RESEARCH_MAX_TOOL_CALLS ?? String(Math.floor(MAX_TOOL_CALLS / 2)), 10),
+);
 
 export const COMPACTION_SETTINGS = {
   enabled: true,
@@ -199,6 +208,7 @@ async function createSession(request: RunRequest): Promise<ConversationSession> 
     throw new Error("LLM provider or model is not configured");
   }
   const writeTools = await fetchWriteToolNames(request.mcp_token);
+  const readOnly = request.mode === "diagnose" || request.mode === "research";
 
   const workspace = mkdtempSync(join(tmpdir(), "k8s-agent-work-"));
   const agentDir = mkdtempSync(join(tmpdir(), "k8s-agent-home-"));
@@ -219,7 +229,7 @@ async function createSession(request: RunRequest): Promise<ConversationSession> 
           url: process.env.MCP_PLATFORM_URL ?? "http://127.0.0.1:8081/mcp",
           headers: { Authorization: `Bearer ${request.mcp_token}` },
           exposure: "direct",
-          ...(request.mode === "diagnose" ? { toolExposure: Object.fromEntries([...writeTools].map((tool) => [tool, "hidden" as const])) } : {}),
+          ...(readOnly ? { toolExposure: Object.fromEntries([...writeTools].map((tool) => [tool, "hidden" as const])) } : {}),
         });
         await createMcpExtension({
           startupWaitMs: Number.parseInt(process.env.AGENT_MCP_STARTUP_WAIT ?? "10000", 10),
@@ -291,6 +301,17 @@ function systemPrompt(request: RunRequest): string {
   const knowledgeLines = (incident?.knowledge_refs ?? []).map((knowledge) =>
     `- ${knowledge.ref}: ${knowledge.body ?? "SOP 正文暂不可用"}`,
   );
+  const researchLines = (incident?.research_notes ?? []).flatMap((note) => {
+    const lines = [
+      `- 研究笔记${note.id ? ` ${note.id}` : ""}: ${note.summary}`,
+    ];
+    for (const finding of note.findings ?? []) {
+      lines.push(
+        `  - 结论: ${finding.claim}; 证据: ${finding.evidence}; 知识引用: ${JSON.stringify(finding.knowledge_entry_ids)}; 故障引用: ${JSON.stringify(finding.incident_ids)}`,
+      );
+    }
+    return lines;
+  });
   const page = context.page_context as Record<string, unknown> | undefined;
   const scope = request.scope ?? context.scope;
   const scopeLines = scope ? [
@@ -315,11 +336,30 @@ function systemPrompt(request: RunRequest): string {
     ...(ruleLines.length ? [...ruleLines] : []),
     ...(timelineLines.length ? ["时间线:", ...timelineLines] : []),
     ...(knowledgeLines.length ? ["SOP 正文:", ...knowledgeLines] : []),
+    ...(researchLines.length ? ["研究笔记（主运行必须先核对并沿用其中的引用）:", ...researchLines] : []),
   ];
-  const mode = request.mode === "diagnose"
-    ? "diagnose"
-    : "chat";
-  const output = mode === "diagnose"
+  const mode = request.mode === "research"
+    ? "research"
+    : request.mode === "diagnose"
+      ? "diagnose"
+      : "chat";
+  const output = mode === "research"
+    ? [
+      "<output>",
+      "只输出研究结论，不写处置方案。最终回答必须是且仅是一个 UTF-8 JSON 对象（不要 Markdown、注释或额外文字）。",
+      `契约：${JSON.stringify({
+        summary: "一句话中文研究结论",
+        findings: [{
+          claim: "带证据的结论",
+          evidence: "来自工具结果的支撑事实",
+          knowledge_entry_ids: ["真实知识条目 id"],
+          incident_ids: ["真实故障 id"],
+        }],
+      })}`,
+      "每条 finding 必须至少包含一个知识条目 id 或故障 id；引用必须来自本轮工具结果，不得虚构。最多 8 条 findings。",
+      "</output>",
+    ].join("\n")
+    : mode === "diagnose"
     ? [
       "<output>",
       "先使用只读工具核对证据，最终回答必须是且仅是一个 UTF-8 JSON 对象（不要 Markdown、注释或额外文字）。",
@@ -331,19 +371,26 @@ function systemPrompt(request: RunRequest): string {
     : [
       "<output>用简洁中文回答；先给结论，再给关键证据与影响；如需处置，列出最小可逆步骤、风险和所需审批。</output>",
     ].join("\n");
-  const role = mode === "diagnose"
+  const role = mode === "research"
+    ? "<role>你是 k8s-platform 的研究子运行 Agent，只检索知识库与故障史，为主诊断写一份带引用的研究笔记。</role>"
+    : mode === "diagnose"
     ? "<role>你是 k8s-platform 的只读故障诊断 Agent，只收集证据并给出可复核的诊断结论。</role>"
     : "<role>你是 k8s-platform 运维助手，服务于可观测、故障诊断和受审批保护的运维操作。</role>";
-  const rules = mode === "diagnose"
+  const rules = mode === "research"
+    ? "<rules>只能调用只读工具；优先反复使用 search_knowledge、list_incidents、get_incident 检索知识与故障史；不得执行写入或本地命令；证据不足时明确说明，不得虚构引用。</rules>"
+    : mode === "diagnose"
     ? "<rules>只能调用只读工具；不得执行写入或本地命令；证据不足时继续查询或明确说明不确定；所有写入处置只是提议。</rules>"
     : "<rules>所有写操作必须通过 MCP 工具并遵循平台审批护栏；证据不足时继续查询或说明不确定；不得读取本地文件或执行本地命令。</rules>";
   return [
+    `<mode>${mode}</mode>`,
     role,
     rules,
     "<context>",
     ...contextLines,
     "</context>",
-    "<tools>只有 mcp__platform__* 工具可用；内置文件、Shell 工具已禁用。get_resource 与 describe_resource 用于核对工作负载、Pod、事件和资源配置。</tools>",
+    mode === "research"
+      ? "<tools>只有 mcp__platform__* 只读工具可用；内置文件、Shell 工具与写入工具已禁用。使用 search_knowledge、list_incidents、get_incident 核对知识与历史故障。</tools>"
+      : "<tools>只有 mcp__platform__* 工具可用；内置文件、Shell 工具已禁用。get_resource 与 describe_resource 用于核对工作负载、Pod、事件和资源配置。</tools>",
     output,
   ].filter(Boolean).join("\n");
 }
@@ -412,6 +459,17 @@ export function jsonContract(text: string): DiagnosisOutput | undefined {
   return undefined;
 }
 
+export function researchJsonContract(text: string): ResearchOutput | undefined {
+  const trimmed = text.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]+?)\s*```$/i);
+  const raw = fenced?.[1] ?? trimmed;
+  for (const candidate of jsonObjects(raw)) {
+    const contract = researchContract(candidate);
+    if (contract) return contract;
+  }
+  return undefined;
+}
+
 function* jsonObjects(text: string): Generator<unknown> {
   for (let start = 0; start < text.length; start += 1) {
     if (text[start] !== "{") continue;
@@ -455,6 +513,32 @@ function diagnosisContract(value: unknown): DiagnosisOutput | undefined {
   } catch {
     return undefined;
   }
+}
+
+function researchContract(value: unknown): ResearchOutput | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const parsed = value as ResearchOutput;
+  if (typeof parsed.summary !== "string" || !parsed.summary.trim() ||
+      !Array.isArray(parsed.findings) || parsed.findings.length === 0) {
+    return undefined;
+  }
+  for (const finding of parsed.findings) {
+    if (!finding || typeof finding !== "object" || Array.isArray(finding)) return undefined;
+    if (typeof finding.claim !== "string" || !finding.claim.trim() ||
+        typeof finding.evidence !== "string" || !finding.evidence.trim() ||
+        !Array.isArray(finding.knowledge_entry_ids) ||
+        !Array.isArray(finding.incident_ids)) {
+      return undefined;
+    }
+    if (!finding.knowledge_entry_ids.every((id) => typeof id === "string" && id.trim()) ||
+        !finding.incident_ids.every((id) => typeof id === "string" && id.trim())) {
+      return undefined;
+    }
+    if (finding.knowledge_entry_ids.length === 0 && finding.incident_ids.length === 0) {
+      return undefined;
+    }
+  }
+  return parsed;
 }
 
 function operationIDFromResult(result: unknown): string | undefined {
@@ -589,12 +673,15 @@ export async function startRun(request: RunRequest): Promise<void> {
     return;
   }
   const run = getOrCreateRun(request);
+  const runTimeoutMs = request.mode === "research" ? RESEARCH_RUN_TIMEOUT_MS : RUN_TIMEOUT_MS;
+  const timeoutReason = request.mode === "research"
+    ? "研究子运行超过时间预算，已自动中止；主诊断将继续降级执行。"
+    : "运行超过 3 分钟，已自动中止；请缩小问题范围后重试。";
   run.timer = setTimeout(() => {
-    const reason = "运行超过 3 分钟，已自动中止；请缩小问题范围后重试。";
     run.abortRequested = true;
-    run.abortReason = reason;
-    abortRun(run.id).catch(() => finishRun(run, "aborted", { type: "run.aborted", data: { reason } }));
-  }, RUN_TIMEOUT_MS);
+    run.abortReason = timeoutReason;
+    abortRun(run.id).catch(() => finishRun(run, "aborted", { type: "run.aborted", data: { reason: timeoutReason } }));
+  }, runTimeoutMs);
 
   const conversationSession = await conversationSessionFor(request);
   try {
@@ -607,6 +694,7 @@ export async function startRun(request: RunRequest): Promise<void> {
     let activePrompt: Promise<void> | undefined;
     const toolExecutions = new Map<string, ToolExecution>();
     const writeTools = conversationSession.writeTools;
+    const maxToolCalls = request.mode === "research" ? RESEARCH_MAX_TOOL_CALLS : MAX_TOOL_CALLS;
     const unsubscribe = session.subscribe((event: unknown) => {
       const typed = event as Record<string, any>;
       if (typed.type === "message_update" && typed.assistantMessageEvent?.type === "text_delta") {
@@ -634,9 +722,11 @@ export async function startRun(request: RunRequest): Promise<void> {
             requires_approval: isWriteTool(toolName(String(typed.toolName)), writeTools),
           },
         });
-        if (toolCalls >= MAX_TOOL_CALLS) {
+        if (toolCalls >= maxToolCalls) {
           run.abortRequested = true;
-          run.abortReason = `工具调用已达 ${MAX_TOOL_CALLS} 次上限，已自动中止；请提出更具体的问题或减少一次排查范围。`;
+          run.abortReason = request.mode === "research"
+            ? `研究子运行工具调用已达 ${maxToolCalls} 次上限，已自动中止；主诊断将继续降级执行。`
+            : `工具调用已达 ${maxToolCalls} 次上限，已自动中止；请提出更具体的问题或减少一次排查范围。`;
           void session.abort();
         }
         return;
@@ -682,6 +772,44 @@ export async function startRun(request: RunRequest): Promise<void> {
         if (lastAssistant) {
           const settledText = messageText(lastAssistant);
           if (settledText) assistantText = settledText;
+        }
+        if (request.mode === "research") {
+          const contract = researchJsonContract(assistantText);
+          if (contract) {
+            terminal = true;
+            finishRun(run, "completed", {
+              type: "run.completed",
+              data: {
+                message: assistantMessage(request, assistantText),
+                summary: contract.summary,
+                research_output: contract,
+              },
+            });
+          } else if (!retryRequested) {
+            retryRequested = true;
+            void (activePrompt ?? Promise.resolve()).then(() => {
+              if (terminal) return;
+              const retryText = "上一次最终回答不是合法的研究 JSON，或缺少 summary/findings/claim/evidence/knowledge_entry_ids/incident_ids，或没有任何引用。请重新输出且只输出符合契约的 JSON。";
+              return session.isStreaming
+                ? session.followUp(promptWithLiveContext(request, retryText)).catch((error: unknown) => {
+                    logError("research_retry", error);
+                  })
+                : session.prompt(promptWithLiveContext(request, retryText), { streamingBehavior: "followUp" }).catch((error: unknown) => {
+                    logError("research_retry", error);
+                  });
+            });
+          } else {
+            terminal = true;
+            finishRun(run, "failed", {
+              type: "run.failed",
+              data: {
+                error: "research_contract_invalid",
+                message: "研究子运行输出连续两次不是合法 JSON，主诊断将不带研究笔记继续执行。",
+                retryable: false,
+              },
+            });
+          }
+          return;
         }
         if (request.mode === "diagnose") {
           const contract = jsonContract(assistantText);

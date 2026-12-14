@@ -75,6 +75,7 @@ type llmServer struct {
 	requestsMade     int
 	requests         []map[string]any
 	incidentID       string
+	knowledgeEntryID string
 	approvalPhase    int
 	invalidResponses int
 }
@@ -142,6 +143,7 @@ type agentProcess struct {
 	command *exec.Cmd
 	logs    *bytes.Buffer
 	url     string
+	done    chan error
 }
 
 func TestStrictPlatformMCPAgentSuite(t *testing.T) {
@@ -208,6 +210,20 @@ func TestStrictPlatformMCPAgentSuite(t *testing.T) {
 
 	llm := newStrictLLM()
 	t.Cleanup(llm.server.Close)
+	knowledgeEntry, err := knowledgeService.Create(ctx, store.KnowledgeInput{
+		Type:    knowledge.TypeSOP,
+		Title:   "Strict CrashLoop Research SOP",
+		Summary: "strict research knowledge summary",
+		Body:    "## 排查\n\nstrict research knowledge body：先核对容器退出码与最近事件。",
+		Tags:    []string{"CrashLoopBackOff"},
+		Status:  knowledge.StatusPublished,
+	})
+	if err != nil {
+		t.Fatalf("create strict research knowledge entry: %v", err)
+	}
+	llm.mu.Lock()
+	llm.knowledgeEntryID = knowledgeEntry.ID
+	llm.mu.Unlock()
 
 	mcpHandler := mcp.NewServer(repository, mcp.Options{
 		Version:       "strict",
@@ -423,6 +439,31 @@ func newStrictLLM() *llmServer {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(http.StatusOK)
 
+		if strings.Contains(prompt, "<mode>research</mode>") || strings.Contains(prompt, "执行只读研究") {
+			if !strings.Contains(prompt, `"role":"tool"`) {
+				arguments, _ := json.Marshal(map[string]any{
+					"q":         "strict crashloop research",
+					"page_size": 5,
+				})
+				writeStrictLLMToolCall(w, requestID, "search_knowledge", string(arguments))
+				return
+			}
+			result.mu.Lock()
+			knowledgeID := result.knowledgeEntryID
+			incidentID := result.incidentID
+			result.mu.Unlock()
+			output, _ := json.Marshal(map[string]any{
+				"summary": "strict research note summary",
+				"findings": []any{map[string]any{
+					"claim":               "strict research claim",
+					"evidence":            "strict research evidence",
+					"knowledge_entry_ids": []string{knowledgeID},
+					"incident_ids":        []string{incidentID},
+				}},
+			})
+			writeStrictLLMText(w, requestID, string(output))
+			return
+		}
 		if strings.Contains(prompt, "strict-approval-probe") {
 			if !strings.Contains(prompt, `"role":"tool"`) {
 				arguments, _ := json.Marshal(map[string]string{"incident_id": result.incidentID})
@@ -564,12 +605,19 @@ func startStrictAgent(t *testing.T, llmURL, mcpURL string) *agentProcess {
 	if err := command.Start(); err != nil {
 		t.Fatalf("start strict agent: %v", err)
 	}
-	process := &agentProcess{command: command, logs: logs, url: fmt.Sprintf("http://127.0.0.1:%d", port)}
+	done := make(chan error, 1)
+	process := &agentProcess{command: command, logs: logs, url: fmt.Sprintf("http://127.0.0.1:%d", port), done: done}
+	go func() {
+		done <- command.Wait()
+	}()
 	t.Cleanup(func() {
-		_ = command.Process.Kill()
-		_, _ = command.Process.Wait()
-		if command.ProcessState != nil && command.ProcessState.ExitCode() != 0 {
-			t.Logf("strict agent output: %s", process.logs.String())
+		select {
+		case waitErr := <-done:
+			t.Logf("strict agent exited early: %v state=%+v output: %s", waitErr, command.ProcessState, process.logs.String())
+		default:
+			_ = command.Process.Kill()
+			waitErr := <-done
+			t.Logf("strict agent killed: %v state=%+v output: %s", waitErr, command.ProcessState, process.logs.String())
 		}
 	})
 	if err := waitStrictAgent(t, process); err != nil {
@@ -713,6 +761,40 @@ func (e *strictEnvironment) runOneKeyDiagnosis(t *testing.T) (string, string) {
 	if run["status"] != "completed" {
 		t.Fatalf("strict one-key run failed: %+v; events %+v; agent logs %s", run, events, e.agent.logs.String())
 	}
+	runID, _ := run["id"].(string)
+	researchRunID, _ := run["research_run_id"].(string)
+	if runID == "" || researchRunID == "" {
+		t.Fatalf("strict one-key run missing main/research ids: %+v", run)
+	}
+	researchEvents := e.collectRunEvents(t, e.approverToken, researchRunID)
+	verifyStrictRunEventContracts(t, researchRunID, researchEvents)
+	researchTool := false
+	researchCompleted := false
+	for _, event := range researchEvents {
+		kind, _ := event["type"].(string)
+		data, _ := event["data"].(map[string]any)
+		if kind == "tool.started" {
+			toolName, _ := data["tool"].(string)
+			if toolName == "search_knowledge" {
+				researchTool = true
+			}
+			for _, writeTool := range []string{"scale_workload", "restart_workload", "delete_pod", "rollback_workload", "exec_in_pod"} {
+				if toolName == writeTool {
+					t.Fatalf("research run invoked write tool %s: %+v", writeTool, researchEvents)
+				}
+			}
+		}
+		if kind == "run.completed" {
+			researchCompleted = true
+			note, _ := data["research"].(map[string]any)
+			if note == nil || note["summary"] != "strict research note summary" {
+				t.Fatalf("research run completed without persisted note: %+v", researchEvents)
+			}
+		}
+	}
+	if !researchTool || !researchCompleted {
+		t.Fatalf("research run observability incomplete: tool=%v completed=%v events=%+v", researchTool, researchCompleted, researchEvents)
+	}
 	toolStarted := false
 	for _, event := range events {
 		if event["type"] == "tool.started" {
@@ -738,6 +820,54 @@ func (e *strictEnvironment) runOneKeyDiagnosis(t *testing.T) (string, string) {
 	}
 	if agentDiagnosis == "" {
 		t.Fatalf("strict one-key diagnosis missing: %+v", detail)
+	}
+	e.llm.mu.Lock()
+	knowledgeEntryID := e.llm.knowledgeEntryID
+	e.llm.mu.Unlock()
+	mainPrompt := e.llm.systemPromptContaining("strict-one-key-probe")
+	for _, expected := range []string{
+		"strict research note summary",
+		"strict research claim",
+		knowledgeEntryID,
+		incident.ID,
+	} {
+		if !strings.Contains(mainPrompt, expected) {
+			t.Fatalf("main diagnosis system prompt missing research note content %q: %s", expected, mainPrompt)
+		}
+	}
+	if len(detail.ResearchNotes) != 1 || detail.ResearchNotes[0].Summary != "strict research note summary" {
+		t.Fatalf("strict incident research notes missing: %+v", detail.ResearchNotes)
+	}
+	researchNoteID := detail.ResearchNotes[0].ID
+	foundDiagnosisCitation := false
+	for _, diagnosis := range detail.Diagnoses {
+		if diagnosis.Source != "agent" {
+			continue
+		}
+		for _, ref := range diagnosis.KBRefs {
+			if ref == knowledgeEntryID {
+				foundDiagnosisCitation = true
+			}
+		}
+	}
+	if !foundDiagnosisCitation {
+		t.Fatalf("agent diagnosis did not cite research knowledge %s: %+v", knowledgeEntryID, detail.Diagnoses)
+	}
+	conversationID, _ := run["conversation_id"].(string)
+	var history struct {
+		Items []store.Message `json:"items"`
+	}
+	e.getStrictJSON(t, "/api/v1/conversations/"+conversationID+"/messages?page_size=100", e.approverToken, &history, http.StatusOK)
+	foundResearchMessage := false
+	for _, message := range history.Items {
+		if message.Role == "assistant" && message.RunID == researchRunID &&
+			strings.Contains(message.Content, "研究笔记") &&
+			strings.Contains(message.Content, researchNoteID) {
+			foundResearchMessage = true
+		}
+	}
+	if !foundResearchMessage {
+		t.Fatalf("research note was not visible in conversation history: %+v", history.Items)
 	}
 	return incident.ID, agentDiagnosis
 }
@@ -995,6 +1125,23 @@ func (e *strictEnvironment) verifyMCPPolicies(t *testing.T) {
 	structured, _ := result["structuredContent"].(map[string]any)
 	if structured["status"] != operations.StatusFailed {
 		t.Fatalf("diagnose rejection operation status = %+v", structured)
+	}
+	researchToken := e.sessionToken(t, "strict-research", auth.SessionModeResearch)
+	researchTools := e.mcpTools(t, researchToken)
+	for _, writeTool := range []string{"scale_workload", "restart_workload", "delete_pod", "rollback_workload", "exec_in_pod"} {
+		if _, found := researchTools[writeTool]; found {
+			t.Fatalf("research tools/list exposed write tool %s: %+v", writeTool, researchTools)
+		}
+	}
+	researchResult := e.mcpToolCall(t, researchToken, "restart_workload", map[string]any{
+		"incident_id": "strict-research-policy", "namespace": "business", "workload": "checkout-api",
+	})
+	if researchResult["isError"] != true {
+		t.Fatalf("research write was not rejected: %+v", researchResult)
+	}
+	researchStructured, _ := researchResult["structuredContent"].(map[string]any)
+	if researchStructured["status"] != operations.StatusFailed {
+		t.Fatalf("research rejection operation status = %+v", researchStructured)
 	}
 }
 
@@ -1344,7 +1491,7 @@ func (e *strictEnvironment) collectRunEvents(t *testing.T, token, runID string) 
 		t.Fatalf("read strict SSE: %v; llm_requests=%d agent_logs=%s",
 			err, e.llm.requestsCount("strict-"), e.agent.logs.String())
 	}
-	t.Fatalf("strict SSE ended without terminal event: %+v", events)
+	t.Fatalf("strict SSE ended without terminal event: %+v; agent logs %s", events, e.agent.logs.String())
 	return nil
 }
 
@@ -1355,7 +1502,7 @@ func verifyStrictRunEventContracts(t *testing.T, runID string, events []map[stri
 		"tool.started":  {"tool_call_id", "tool", "params", "status", "risk", "requires_approval"},
 		"tool.finished": {"tool_call_id", "tool", "params", "status", "summary", "requires_approval", "operation_id", "error"},
 		"run.status":    {"status", "message"},
-		"run.completed": {"message", "diagnosis", "summary", "contract", "steps_taken"},
+		"run.completed": {"message", "diagnosis", "summary", "contract", "steps_taken", "research", "research_output"},
 		"run.aborted":   {"reason"},
 		"run.failed":    {"error", "message", "retryable"},
 	}

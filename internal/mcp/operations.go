@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"k8s-platform/internal/auth"
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/notify"
 	"k8s-platform/internal/operations"
@@ -37,7 +36,7 @@ func (s *Server) handleWriteToolCall(
 
 	args := writeArguments(arguments)
 	target, targetErr := s.resolveWriteTarget(r.Context(), args.TargetID)
-	if targetErr != nil && current.Mode != auth.SessionModeDiagnose {
+	if targetErr != nil && !current.Mode.ReadOnly() {
 		writeRPCResult(w, id, toolError(targetErr.Error()))
 		return
 	}
@@ -48,7 +47,7 @@ func (s *Server) handleWriteToolCall(
 
 	incidentID := incidentIDFromWriteArguments(arguments)
 	remediationID := s.remediationIDForWrite(r.Context(), incidentID, args.DiagnosisID, args.RemediationIndex)
-	if current.Mode == auth.SessionModeDiagnose {
+	if current.Mode.ReadOnly() {
 		decision = operations.ModeRejection(tool, string(current.Mode))
 	}
 	input := store.OperationInput{
@@ -71,7 +70,7 @@ func (s *Server) handleWriteToolCall(
 		input.RemediationIndex = args.RemediationIndex
 	}
 	auto := false
-	if current.Mode != auth.SessionModeDiagnose {
+	if !current.Mode.ReadOnly() {
 		settings, settingsErr := s.repo.GetAutoExecution(r.Context())
 		if settingsErr != nil {
 			s.log.Error("read auto execution settings", "tool", tool, "error", settingsErr)
@@ -84,7 +83,7 @@ func (s *Server) handleWriteToolCall(
 	}
 	input.Auto = auto
 
-	if current.Mode == auth.SessionModeDiagnose {
+	if current.Mode.ReadOnly() {
 		message := decision.Reason
 		initialStatus, statusErr := operations.InitialStatus(operations.EntryDiagnoseMode, false)
 		if statusErr != nil {
@@ -95,7 +94,7 @@ func (s *Server) handleWriteToolCall(
 		input.Result = &store.OperationResult{Summary: "操作被拒绝", Error: message}
 		operation, createErr := s.repo.CreateOperation(r.Context(), input)
 		if createErr != nil {
-			s.log.Error("record diagnose write rejection", "tool", tool, "error", createErr)
+			s.log.Error("record read-only write rejection", "tool", tool, "mode", current.Mode, "error", createErr)
 			writeRPCError(w, id, -32603, "无法记录操作审计")
 			return
 		}

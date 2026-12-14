@@ -1325,6 +1325,75 @@ function RemediationModal({
   );
 }
 
+function ResearchNotesSection({
+  notes,
+}: {
+  notes: NonNullable<IncidentDetail["research_notes"]>;
+}) {
+  if (!notes.length) return null;
+  return (
+    <Section
+      title={
+        <>
+          <FileTextOutlined /> 研究笔记
+          <span className="run-mode-chip">{notes.length} 条</span>
+        </>
+      }
+      helpTitle="研究笔记"
+      help="一键诊断前由只读研究子运行检索知识库与故障史生成；每条发现必须带知识条目或故障引用。"
+      className="research-notes-section"
+    >
+      <div className="research-notes">
+        {notes.map((note) => (
+          <article className="research-note" key={note.id}>
+            <div className="research-note-head">
+              <span>{exactTime(note.created_at)}</span>
+              <span className="mono">{note.id}</span>
+            </div>
+            <p className="research-note-summary">{note.summary}</p>
+            <ul className="research-note-findings">
+              {note.findings.map((finding, index) => (
+                <li key={`${note.id}-${index}`}>
+                  <strong>{finding.claim}</strong>
+                  <p>{finding.evidence}</p>
+                  <div className="research-note-refs">
+                    {finding.knowledge_entry_ids.length ? (
+                      <span>
+                        知识：
+                        {finding.knowledge_entry_ids.map((entryId) => (
+                          <Link
+                            key={entryId}
+                            to={`/knowledge?entry=${encodeURIComponent(entryId)}`}
+                          >
+                            {entryId}
+                          </Link>
+                        ))}
+                      </span>
+                    ) : null}
+                    {finding.incident_ids.length ? (
+                      <span>
+                        故障：
+                        {finding.incident_ids.map((incidentId) => (
+                          <Link
+                            key={incidentId}
+                            to={`/incidents/${incidentId}`}
+                          >
+                            {incidentId}
+                          </Link>
+                        ))}
+                      </span>
+                    ) : null}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </article>
+        ))}
+      </div>
+    </Section>
+  );
+}
+
 function RunPanel({
   run,
   onStart,
@@ -1347,11 +1416,11 @@ function RunPanel({
       title={
         <>
           <RobotOutlined /> Agent 运行
-          <span className="run-mode-chip">diagnose · 只读工具</span>
+          <span className="run-mode-chip">research + diagnose · 只读工具</span>
         </>
       }
       helpTitle="Agent 运行"
-      help="一键诊断只允许只读工具。运行中的文本与工具卡片实时出现，结果会写回为 Agent 诊断；写入建议仍需另走审批。"
+      help="一键诊断先启动只读研究子运行检索知识库与故障史，再把带引用的笔记交给只读诊断主运行。运行中的文本与工具卡片实时出现，结果会写回为 Agent 诊断；写入建议仍需另走审批。"
       aside={
         <div className="run-head-actions">
           <span className="run-status" data-phase={run.phase}>
@@ -1769,6 +1838,10 @@ export function IncidentDetailPage() {
           />
         </div>
       </div>
+
+      {detail.research_notes?.length ? (
+        <ResearchNotesSection notes={detail.research_notes} />
+      ) : null}
 
       <RunPanel
         run={run}

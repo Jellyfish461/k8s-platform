@@ -126,6 +126,7 @@ async function startFakeLlm() {
     llmMaxTokens = body.max_tokens;
     llmPrompt = JSON.stringify(body);
     const prompt = llmPrompt;
+    const isResearch = prompt.includes("<mode>research</mode>");
     response.writeHead(200, {
       "content-type": "text/event-stream",
       "cache-control": "no-cache",
@@ -142,7 +143,8 @@ async function startFakeLlm() {
       return;
     }
     const wantsToolCall = prompt.includes("boundary-probe") || prompt.includes("timeout-probe") ||
-      (prompt.includes("diagnose-probe") && !prompt.includes('"role":"tool"'));
+      (prompt.includes("diagnose-probe") && !prompt.includes('"role":"tool"')) ||
+      (isResearch && !prompt.includes('"role":"tool"'));
     const toolCalls = [{
       index: 0,
       id: `call_${llmRequests}`,
@@ -157,6 +159,18 @@ async function startFakeLlm() {
     if (wantsToolCall) {
       response.write(`data: ${chatChunk({ role: "assistant", tool_calls: toolCalls })}\n\n`);
       response.write(`data: ${chatChunk({}, "tool_calls")}\n\n`);
+    } else if (isResearch) {
+      const answer = JSON.stringify({
+        summary: "research probe passed",
+        findings: [{
+          claim: "slow probe supports the research finding",
+          evidence: "slow_probe completed",
+          knowledge_entry_ids: ["kb-probe"],
+          incident_ids: ["inc-research"],
+        }],
+      });
+      response.write(`data: ${chatChunk({ role: "assistant", content: answer })}\n\n`);
+      response.write(`data: ${chatChunk({}, "stop")}\n\n`);
     } else if (prompt.includes("diagnose-retry")) {
       diagnosePhase += 1;
       const answer = diagnosePhase === 1
@@ -352,6 +366,25 @@ try {
   const unassociated = await waitForTerminal(unassociatedSubscription, "diagnose unassociated run");
   assert.equal(unassociated.terminal.type, "run.completed");
   assert.deepEqual(unassociated.terminal.data.steps_taken, []);
+
+  const researchRun = {
+    run_id: "run-research",
+    conversation_id: "conv-research",
+    mode: "research",
+    prompt: "research-probe",
+    user_id: "user-1",
+    incident_id: "inc-research",
+    mcp_token: "session-token",
+  };
+  await runtime.startRun(researchRun);
+  const researchSubscription = collectEvents();
+  runtime.subscribeRunEvents(researchRun.run_id, researchSubscription.client);
+  const research = await waitForTerminal(researchSubscription, "research run");
+  assert.equal(research.terminal.type, "run.completed");
+  assert.equal(research.terminal.data.research_output.summary, "research probe passed");
+  assert.equal(research.terminal.data.research_output.findings.length, 1);
+  assert.match(systemPrompt, /<mode>research<\/mode>/);
+  assert.match(systemPrompt, /研究子运行/);
 
   console.log("runtime fake-LLM boundary tests passed");
 } finally {

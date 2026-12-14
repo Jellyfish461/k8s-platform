@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { DEFAULT_COMPACTION_SETTINGS, shouldCompact } from "@earendil-works/pi-coding-agent";
 
 import { validateAgentRunRequest } from "../src/api/generated/contracts.js";
-import { COMPACTION_SETTINGS, jsonContract, normalizeLLMBaseURL } from "../src/runtime.js";
+import { COMPACTION_SETTINGS, jsonContract, normalizeLLMBaseURL, researchJsonContract } from "../src/runtime.js";
 
 const validRequest = {
   run_id: "run-contract",
@@ -39,6 +39,7 @@ const validRequest = {
 };
 
 assert.equal(validateAgentRunRequest(validRequest).ok, true);
+assert.equal(validateAgentRunRequest({ ...validRequest, mode: "research" }).ok, true);
 assert.deepEqual(COMPACTION_SETTINGS, DEFAULT_COMPACTION_SETTINGS);
 const contextWindow = 200_000;
 assert.equal(
@@ -75,6 +76,44 @@ assert.equal(
   undefined,
 );
 
+const validResearch = {
+  summary: "Redis 连接拒绝与副本链路断开相关",
+  findings: [{
+    claim: "先检查副本链路",
+    evidence: "故障信号显示 replication link down",
+    knowledge_entry_ids: ["kb-redis-sop"],
+    incident_ids: ["inc-1"],
+  }],
+};
+assert.deepEqual(researchJsonContract(`研究 ${JSON.stringify(validResearch)}`), validResearch);
+assert.equal(
+  researchJsonContract(JSON.stringify({
+    summary: "无引用",
+    findings: [{
+      claim: "结论",
+      evidence: "证据",
+      knowledge_entry_ids: [],
+      incident_ids: [],
+    }],
+  })),
+  undefined,
+);
+assert.equal(
+  researchJsonContract(JSON.stringify({ summary: "没有发现", findings: [] })),
+  undefined,
+);
+assert.equal(
+  researchJsonContract(JSON.stringify({
+    summary: "缺少证据",
+    findings: [{
+      claim: "结论",
+      knowledge_entry_ids: ["kb-redis-sop"],
+      incident_ids: ["inc-1"],
+    }],
+  })),
+  undefined,
+);
+
 const cases = [
   { path: "run_id" },
   { path: "conversation_id" },
@@ -96,7 +135,7 @@ const invalidCases = [
   {
     name: "mode enum",
     request: { ...validRequest, mode: "inspect" },
-    expected: "request.mode must be one of chat, diagnose",
+    expected: "request.mode must be one of chat, diagnose, research",
   },
   {
     name: "empty prompt",

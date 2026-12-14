@@ -85,12 +85,18 @@ type Repository interface {
 	ListConversationHistory(ctx context.Context, conversationID string, limit int) ([]Message, error)
 
 	CreateAgentRun(ctx context.Context, conversationID, userID, mode, incidentID, prompt string) (AgentRun, error)
+	CreateQueuedDiagnosisRun(ctx context.Context, conversationID, userID, incidentID, prompt string) (AgentRun, error)
+	CreateResearchRun(ctx context.Context, parentRunID, userID, prompt string) (AgentRun, error)
 	GetAgentRun(ctx context.Context, userID, id string) (AgentRun, error)
 	GetAgentRunInternal(ctx context.Context, id string) (AgentRun, error)
+	GetActiveIncidentRun(ctx context.Context, incidentID string) (AgentRun, error)
+	StartAgentRun(ctx context.Context, id string) (AgentRun, error)
 	FinishAgentRun(ctx context.Context, id, status, error, abortedReason string) (AgentRun, error)
 	IncrementRunToolCalls(ctx context.Context, id string) error
 	SetRunDiagnosis(ctx context.Context, id, diagnosisID string) error
 	AppendRunEvent(ctx context.Context, runID, eventType string, payload json.RawMessage) (StoredRunEvent, error)
 	ListRunEventsAfter(ctx context.Context, runID string, afterSeq int64) ([]StoredRunEvent, error)
 	ListRunMessages(ctx context.Context, runID string) ([]Message, error)
+	CreateResearchNote(ctx context.Context, input ResearchNoteInput) (ResearchNote, error)
+	ListIncidentResearchNotes(ctx context.Context, incidentID string) ([]ResearchNote, error)
 }

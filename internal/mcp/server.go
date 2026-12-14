@@ -725,7 +725,7 @@ func toolsForMode(mode auth.SessionMode) []map[string]any {
 	catalog := operations.Catalog()
 	tools := make([]map[string]any, 0, len(catalog))
 	for _, definition := range catalog {
-		if mode == auth.SessionModeDiagnose {
+		if mode.ReadOnly() {
 			if definition.Write {
 				continue
 			}

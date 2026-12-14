@@ -8,6 +8,7 @@ type Schemas = components["schemas"];
 export type AgentRunRequest = Schemas["AgentRunRequest"];
 export type RunEvent = Schemas["RunEvent"];
 export type DiagnosisOutput = Schemas["DiagnosisOutput"];
+export type ResearchOutput = Schemas["ResearchOutput"];
 
 type JsonSchema = {
   type?: string;
@@ -142,7 +143,8 @@ const document = {
         "type": "string",
         "enum": [
           "chat",
-          "diagnose"
+          "diagnose",
+          "research"
         ]
       },
       "RunStatus": {
@@ -2258,6 +2260,12 @@ const document = {
               "$ref": "#/components/schemas/ChangeEvent"
             }
           },
+          "research_notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResearchNote"
+            }
+          },
           "active_run": {
             "$ref": "#/components/schemas/AgentRun"
           }
@@ -3717,6 +3725,9 @@ const document = {
           "conversation_id": {
             "type": "string"
           },
+          "incident_id": {
+            "type": "string"
+          },
           "mode": {
             "$ref": "#/components/schemas/RunMode"
           },
@@ -3750,6 +3761,12 @@ const document = {
           },
           "diagnosis_id": {
             "type": "string"
+          },
+          "parent_run_id": {
+            "type": "string"
+          },
+          "research_run_id": {
+            "type": "string"
           }
         }
       },
@@ -3765,7 +3782,8 @@ const document = {
             "description": "省略时 platform 创建新会话。"
           },
           "mode": {
-            "$ref": "#/components/schemas/RunMode"
+            "$ref": "#/components/schemas/RunMode",
+            "description": "用户发起时使用 chat 或 diagnose；research 只由 platform 在一键诊断前编排创建。"
           },
           "prompt": {
             "type": "string",
@@ -3980,6 +3998,12 @@ const document = {
             "items": {
               "$ref": "#/components/schemas/AgentKnowledgePrompt"
             }
+          },
+          "research_notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentResearchPrompt"
+            }
           }
         }
       },
@@ -4096,6 +4120,27 @@ const document = {
           },
           "body": {
             "type": "string"
+          }
+        }
+      },
+      "AgentResearchPrompt": {
+        "type": "object",
+        "required": [
+          "summary",
+          "findings"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResearchFinding"
+            }
           }
         }
       },
@@ -4247,6 +4292,12 @@ const document = {
           },
           "contract": {
             "$ref": "#/components/schemas/DiagnosisOutput"
+          },
+          "research_output": {
+            "$ref": "#/components/schemas/ResearchOutput"
+          },
+          "research": {
+            "$ref": "#/components/schemas/ResearchNote"
           },
           "steps_taken": {
             "type": "array",
@@ -4532,6 +4583,107 @@ const document = {
           "summary": {
             "type": "string",
             "minLength": 1
+          }
+        }
+      },
+      "ResearchFinding": {
+        "type": "object",
+        "required": [
+          "claim",
+          "evidence",
+          "knowledge_entry_ids",
+          "incident_ids"
+        ],
+        "properties": {
+          "claim": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 800
+          },
+          "knowledge_entry_ids": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "incident_ids": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      },
+      "ResearchOutput": {
+        "type": "object",
+        "required": [
+          "summary",
+          "findings"
+        ],
+        "properties": {
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1200
+          },
+          "findings": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/ResearchFinding"
+            }
+          }
+        }
+      },
+      "ResearchNote": {
+        "type": "object",
+        "required": [
+          "id",
+          "incident_id",
+          "run_id",
+          "conversation_id",
+          "summary",
+          "findings",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "incident_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "conversation_id": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 1200
+          },
+          "findings": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/ResearchFinding"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       }
