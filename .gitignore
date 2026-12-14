@@ -1,6 +1,7 @@
 # Secrets
 .env
 deploy/.env
+deploy/.env.release-backup
 *.pem
 *.key
 *.crt

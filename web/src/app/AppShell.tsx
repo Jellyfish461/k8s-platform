@@ -148,6 +148,13 @@ export function AppShell() {
     refetchInterval: 20_000,
   });
 
+  const healthQuery = useQuery({
+    queryKey: ["health"],
+    queryFn: () => api.healthz(),
+    staleTime: Infinity,
+    retry: false,
+  });
+
   const incidentsCount = incidentsQuery.data?.counts
     ? (incidentsQuery.data.counts.open ?? 0) +
       (incidentsQuery.data.counts.diagnosed ?? 0)
@@ -204,6 +211,17 @@ export function AppShell() {
             <span className="dot dot--live" />
             <span>{environmentLabel}</span>
           </div>
+          {healthQuery.data ? (
+            <div
+              className="build-chip"
+              title={`version ${healthQuery.data.version} · commit ${healthQuery.data.commit}`}
+            >
+              <span>{healthQuery.data.version}</span>
+              <span className="mono-meta">
+                {healthQuery.data.commit.slice(0, 7)}
+              </span>
+            </div>
+          ) : null}
           <div className="user-chip">
             <span className="user-avatar">
               {user?.display_name.slice(0, 1) ?? "?"}

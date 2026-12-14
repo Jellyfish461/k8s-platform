@@ -65,3 +65,14 @@ export type CreateDiagnosisRequest = Schemas["CreateDiagnosisRequest"];
 export type KnowledgeDraftFromIncidentRequest = Schemas["KnowledgeDraftFromIncidentRequest"];
 
 export type ErrorResponse = Schemas["ErrorResponse"];
+export type ReleaseRecord = Schemas["ReleaseRecord"];
+export type ReleaseRecordPage = Schemas["ReleaseRecordPage"];
+export type ReleaseStartRequest = Schemas["ReleaseStartRequest"];
+export type ReleaseFinishRequest = Schemas["ReleaseFinishRequest"];
+
+export interface Health {
+  status: string;
+  service: string;
+  version: string;
+  commit: string;
+}

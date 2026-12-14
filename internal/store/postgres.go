@@ -6,6 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +20,8 @@ import (
 	"k8s-platform/internal/auth"
 	"k8s-platform/migrations"
 )
+
+var ErrSchemaOutOfDate = errors.New("database schema is not current")
 
 type Postgres struct {
 	db              *sql.DB
@@ -32,6 +38,75 @@ func Open(ctx context.Context, dsn string) (*Postgres, error) {
 
 func OpenWithoutMigrations(ctx context.Context, dsn string) (*Postgres, error) {
 	return open(ctx, dsn, false)
+}
+
+func OpenVerified(ctx context.Context, dsn string) (*Postgres, error) {
+	repository, err := open(ctx, dsn, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := repository.VerifySchema(ctx); err != nil {
+		_ = repository.Close()
+		return nil, err
+	}
+	return repository, nil
+}
+
+func Migrate(ctx context.Context, dsn string) error {
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := db.PingContext(pingCtx); err != nil {
+		return fmt.Errorf("ping database: %w", err)
+	}
+	return migrate(db)
+}
+
+func (p *Postgres) VerifySchema(ctx context.Context) error {
+	current, err := goose.GetDBVersionContext(ctx, p.db)
+	if err != nil {
+		return fmt.Errorf("read database schema version: %w", err)
+	}
+	latest, err := LatestSchemaVersion()
+	if err != nil {
+		return err
+	}
+	if current != latest {
+		return fmt.Errorf("%w: database=%d required=%d; run platform --migrate", ErrSchemaOutOfDate, current, latest)
+	}
+	return nil
+}
+
+func LatestSchemaVersion() (int64, error) {
+	entries, err := fs.ReadDir(migrations.FS, ".")
+	if err != nil {
+		return 0, fmt.Errorf("read embedded migrations: %w", err)
+	}
+	versions := make([]int64, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		prefix, _, ok := strings.Cut(entry.Name(), "_")
+		if !ok {
+			continue
+		}
+		version, parseErr := strconv.ParseInt(prefix, 10, 64)
+		if parseErr != nil {
+			return 0, fmt.Errorf("parse migration version %q: %w", entry.Name(), parseErr)
+		}
+		versions = append(versions, version)
+	}
+	if len(versions) == 0 {
+		return 0, errors.New("no embedded migrations found")
+	}
+	sort.Slice(versions, func(i, j int) bool { return versions[i] < versions[j] })
+	return versions[len(versions)-1], nil
 }
 
 func open(ctx context.Context, dsn string, runMigrations bool) (*Postgres, error) {

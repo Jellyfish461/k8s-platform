@@ -1,12 +1,15 @@
 SHELL := /bin/sh
 
 GO_DOCKER_PROXY ?= https://goproxy.cn,direct
+GIT_SHA ?= $(shell git rev-parse HEAD)
+IMAGE_TAG ?= $(GIT_SHA)
+IMAGE_PREFIX ?= k8s-platform
 
 COMPOSE := docker compose --project-name k8s-platform
 DEV_COMPOSE := $(COMPOSE) -f deploy/docker-compose.dev.yml --env-file deploy/.env
 PROD_COMPOSE := $(COMPOSE) -f deploy/docker-compose.yml --env-file deploy/.env
 
-.PHONY: help env-init deps dev dev-infra fake-alert smoke auth-acceptance web-acceptance lint test build openapi seed-rules deploy deploy-build env
+.PHONY: help env-init deps dev dev-infra fake-alert smoke auth-acceptance web-acceptance lint test build openapi seed-rules migrate deploy rollback deploy-build release-order validate-env env
 
 SCENARIO ?= single
 
@@ -24,8 +27,12 @@ help:
 	  'make build      build all deployable units' \
 	  'make openapi    regenerate web types from api/openapi.yaml' \
 	  'make seed-rules re-seed diagnosis rules on the ops compose stack' \
-	  'make deploy     update compose services on k8s-ops' \
+	  'make migrate    apply database migrations once on the ops compose stack' \
+	  'make deploy IMAGE_TAG=<sha> update compose services on k8s-ops with automatic rollback' \
+	  'make rollback IMAGE_TAG=<sha> explicitly roll the ops stack back to a commit image' \
 	  'make deploy-build rsync source and build compose services on k8s-ops' \
+	  'make release-order RELEASE_VERSION=<v> ORDER_IMAGE_SHA=<sha> release the demo order system' \
+	  'make validate-env validate helm charts, manifests and alert rules' \
 	  'make env        apply business environment manifests when present'
 
 env-init:
@@ -88,19 +95,19 @@ test:
 build:
 	mkdir -p bin
 	mkdir -p bin/demo
-	go build -trimpath -o bin/platform ./cmd/platform
-	go build -trimpath -o bin/mcp-server ./cmd/mcp-server
+	go build -trimpath -ldflags="-X k8s-platform/internal/buildinfo.Version=$(IMAGE_TAG) -X k8s-platform/internal/buildinfo.Commit=$(GIT_SHA)" -o bin/platform ./cmd/platform
+	go build -trimpath -ldflags="-X k8s-platform/internal/buildinfo.Version=$(IMAGE_TAG) -X k8s-platform/internal/buildinfo.Commit=$(GIT_SHA)" -o bin/mcp-server ./cmd/mcp-server
 	cd demo/order-system && go build -o ../../bin/demo/order-web-api ./cmd/web-api
 	cd demo/order-system && go build -o ../../bin/demo/order-worker ./cmd/order-worker
 	cd demo/order-system && go build -o ../../bin/demo/order-loadgen ./cmd/loadgen
 	cd demo/order-system && go build -o ../../bin/demo/order-init ./cmd/init
 	cd agent && pnpm build
 	@if [ -d web ]; then cd web && pnpm build; fi
-	docker build --build-arg GOPROXY=$(GO_DOCKER_PROXY) -f deploy/Dockerfile.platform -t k8s-platform/platform:dev .
-	docker build --build-arg GOPROXY=$(GO_DOCKER_PROXY) -f deploy/Dockerfile.mcp-server -t k8s-platform/mcp-server:dev .
-	docker build -f deploy/Dockerfile.agent -t k8s-platform/agent:dev .
-	docker build -f deploy/Dockerfile.web -t k8s-platform/web:dev .
-	docker build --build-arg GOPROXY=$(GO_DOCKER_PROXY) -f demo/order-system/Dockerfile -t k8s-platform/order-system:dev demo/order-system
+	docker build --build-arg GOPROXY=$(GO_DOCKER_PROXY) --build-arg VERSION=$(IMAGE_TAG) --build-arg COMMIT=$(GIT_SHA) -f deploy/Dockerfile.platform -t $(IMAGE_PREFIX)/platform:$(IMAGE_TAG) -t $(IMAGE_PREFIX)/platform:dev .
+	docker build --build-arg GOPROXY=$(GO_DOCKER_PROXY) --build-arg VERSION=$(IMAGE_TAG) --build-arg COMMIT=$(GIT_SHA) -f deploy/Dockerfile.mcp-server -t $(IMAGE_PREFIX)/mcp-server:$(IMAGE_TAG) -t $(IMAGE_PREFIX)/mcp-server:dev .
+	docker build -f deploy/Dockerfile.agent -t $(IMAGE_PREFIX)/agent:$(IMAGE_TAG) -t $(IMAGE_PREFIX)/agent:dev .
+	docker build -f deploy/Dockerfile.web -t $(IMAGE_PREFIX)/web:$(IMAGE_TAG) -t $(IMAGE_PREFIX)/web:dev .
+	docker build --build-arg GOPROXY=$(GO_DOCKER_PROXY) -f demo/order-system/Dockerfile -t $(IMAGE_PREFIX)/order-system:$(IMAGE_TAG) -t $(IMAGE_PREFIX)/order-system:dev demo/order-system
 
 openapi:
 	cd web && pnpm openapi
@@ -108,10 +115,19 @@ openapi:
 seed-rules:
 	$(PROD_COMPOSE) run --rm platform --seed-rules
 
+migrate:
+	$(PROD_COMPOSE) run --rm migrate
+
 deploy:
 	@test -n "$(OPS_HOST)" || (echo 'OPS_HOST is required'; exit 1)
 	@test -n "$(OPS_DIR)" || (echo 'OPS_DIR is required'; exit 1)
-	ssh "$(OPS_HOST)" "cd '$(OPS_DIR)' && $(PROD_COMPOSE) pull && $(PROD_COMPOSE) up -d --remove-orphans"
+	sh scripts/deploy-platform.sh
+
+rollback:
+	@test -n "$(OPS_HOST)" || (echo 'OPS_HOST is required'; exit 1)
+	@test -n "$(OPS_DIR)" || (echo 'OPS_DIR is required'; exit 1)
+	@test -n "$(IMAGE_TAG)" || (echo 'IMAGE_TAG is required'; exit 1)
+	sh scripts/rollback-platform.sh
 
 deploy-build:
 	@test -n "$(OPS_HOST)" || (echo 'OPS_HOST is required'; exit 1)
@@ -123,6 +139,12 @@ deploy-build:
 		--exclude 'deploy/docker-compose.override.yml' \
 		./ "$(OPS_HOST):$(OPS_DIR)/"
 	ssh "$(OPS_HOST)" "cd '$(OPS_DIR)' && $(PROD_COMPOSE) up -d --build --remove-orphans"
+
+release-order:
+	sh scripts/release-order.sh
+
+validate-env:
+	sh scripts/validate-env.sh
 
 env:
 	helm upgrade --install business env/business \

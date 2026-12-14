@@ -20,6 +20,7 @@ import (
 	"k8s-platform/internal/api"
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/bootstrap"
+	"k8s-platform/internal/buildinfo"
 	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/eventmanager"
 	"k8s-platform/internal/inspection"
@@ -39,7 +40,15 @@ func main() {
 	slog.SetDefault(logger)
 
 	seedRulesOnly := flag.Bool("seed-rules", false, "seed diagnosis rules from YAML and exit")
+	migrateOnly := flag.Bool("migrate", false, "apply database migrations and exit")
 	flag.Parse()
+	if *migrateOnly {
+		if err := runMigrations(); err != nil {
+			slog.Error("migration stopped", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *seedRulesOnly {
 		if err := runSeedRules(); err != nil {
 			slog.Error("seed rules stopped", "error", err)
@@ -53,6 +62,25 @@ func main() {
 	}
 }
 
+func runMigrations() error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	dsn, err := requiredEnv("PLATFORM_DATABASE_URL")
+	if err != nil {
+		return err
+	}
+	if err := store.Migrate(ctx, dsn); err != nil {
+		return err
+	}
+	version, err := store.LatestSchemaVersion()
+	if err != nil {
+		return err
+	}
+	slog.Info("database migrations applied", "schema_version", version)
+	return nil
+}
+
 func runSeedRules() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -61,7 +89,7 @@ func runSeedRules() error {
 	if err != nil {
 		return err
 	}
-	repository, err := store.Open(ctx, dsn)
+	repository, err := store.OpenVerified(ctx, dsn)
 	if err != nil {
 		return err
 	}
@@ -159,7 +187,7 @@ func run() error {
 	}
 	cancelPing()
 
-	repository, err := store.Open(ctx, dsn)
+	repository, err := store.OpenVerified(ctx, dsn)
 	if err != nil {
 		return err
 	}
@@ -284,9 +312,11 @@ func run() error {
 		return fmt.Errorf("execute startup policies: %w", err)
 	}
 
-	version := env("PLATFORM_VERSION", "dev")
+	version := env("PLATFORM_VERSION", buildinfo.Version)
+	commit := env("PLATFORM_COMMIT", buildinfo.Commit)
 	router := api.NewServer(repository, signer, api.Options{
 		Version:                 version,
+		Commit:                  commit,
 		CORSOrigins:             splitCSV(env("PLATFORM_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")),
 		InternalToken:           internalToken,
 		SessionSigner:           sessionSigner,
@@ -314,7 +344,7 @@ func run() error {
 
 	serverErrors := make(chan error, 1)
 	go func() {
-		slog.Info("platform listening", "addr", server.Addr, "version", version)
+		slog.Info("platform listening", "addr", server.Addr, "version", version, "commit", commit)
 		serverErrors <- server.ListenAndServe()
 	}()
 

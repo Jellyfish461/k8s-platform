@@ -1,4 +1,5 @@
 {{- if .Values.orderSystem.enabled }}
+{{- if .Values.orderSystem.initJob.enabled }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -25,7 +26,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: init
-          image: {{ .Values.orderSystem.image.repository }}:{{ .Values.orderSystem.image.tag }}
+          image: {{ .Values.orderSystem.image.repository }}:{{ required "orderSystem.image.tag must be a commit sha" .Values.orderSystem.image.tag }}
           imagePullPolicy: {{ .Values.orderSystem.image.pullPolicy }}
           command: ["/usr/local/bin/order-init"]
           env:
@@ -51,6 +52,7 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+{{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -107,7 +109,7 @@ spec:
         {{- toYaml .Values.orderSystem.nodeSelector | nindent 8 }}
       containers:
         - name: web-api
-          image: {{ .Values.orderSystem.image.repository }}:{{ .Values.orderSystem.image.tag }}
+          image: {{ .Values.orderSystem.image.repository }}:{{ required "orderSystem.image.tag must be a commit sha" .Values.orderSystem.image.tag }}
           imagePullPolicy: {{ .Values.orderSystem.image.pullPolicy }}
           command: ["/usr/local/bin/order-web-api"]
           ports:
@@ -194,7 +196,7 @@ spec:
         {{- toYaml .Values.orderSystem.nodeSelector | nindent 8 }}
       containers:
         - name: worker
-          image: {{ .Values.orderSystem.image.repository }}:{{ .Values.orderSystem.image.tag }}
+          image: {{ .Values.orderSystem.image.repository }}:{{ required "orderSystem.image.tag must be a commit sha" .Values.orderSystem.image.tag }}
           imagePullPolicy: {{ .Values.orderSystem.image.pullPolicy }}
           command: ["/usr/local/bin/order-worker"]
           ports:
@@ -269,7 +271,7 @@ spec:
         {{- toYaml .Values.orderSystem.nodeSelector | nindent 8 }}
       containers:
         - name: loadgen
-          image: {{ .Values.orderSystem.image.repository }}:{{ .Values.orderSystem.image.tag }}
+          image: {{ .Values.orderSystem.image.repository }}:{{ required "orderSystem.image.tag must be a commit sha" .Values.orderSystem.image.tag }}
           imagePullPolicy: {{ .Values.orderSystem.image.pullPolicy }}
           command: ["/usr/local/bin/order-loadgen"]
           env:

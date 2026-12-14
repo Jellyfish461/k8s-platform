@@ -67,9 +67,12 @@ curl -fsS http://127.0.0.1:8090/healthz
 ```sh
 make lint
 make test
+make validate-env
 make fake-alert SCENARIO=single
 make seed-rules
-make deploy
+make deploy OPS_HOST=k8s-ops OPS_DIR=/home/<ops-user>/k8s-platform IMAGE_TAG=<commit-sha> SMOKE_EMAIL=<admin> SMOKE_PASSWORD=<password>
+make rollback OPS_HOST=k8s-ops OPS_DIR=/home/<ops-user>/k8s-platform IMAGE_TAG=<previous-sha>
+make release-order RELEASE_VERSION=<version> ORDER_IMAGE_SHA=<commit-sha>
 make deploy-build OPS_HOST=k8s-ops OPS_DIR=/home/<ops-user>/k8s-platform   # 显式授权的就地构建例外；默认使用 make deploy
 make env
 ```

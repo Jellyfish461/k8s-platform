@@ -1551,6 +1551,148 @@ const document = {
           }
         }
       },
+      "ReleaseRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "version",
+          "image_sha",
+          "operator",
+          "status",
+          "started_at",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "examples": [
+              "order-system"
+            ]
+          },
+          "version": {
+            "type": "string"
+          },
+          "image_sha": {
+            "type": "string"
+          },
+          "operator": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "succeeded",
+              "rolled_back",
+              "failed"
+            ]
+          },
+          "previous_version": {
+            "type": "string"
+          },
+          "previous_image_sha": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ReleaseStartRequest": {
+        "type": "object",
+        "required": [
+          "kind",
+          "version",
+          "image_sha"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "image_sha": {
+            "type": "string"
+          },
+          "previous_version": {
+            "type": "string"
+          },
+          "previous_image_sha": {
+            "type": "string"
+          }
+        }
+      },
+      "ReleaseFinishRequest": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "rolled_back",
+              "failed"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      },
+      "ReleaseRecordPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "page_size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReleaseRecord"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "page_size": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
       "ApprovalDecisionRequest": {
         "type": "object",
         "required": [

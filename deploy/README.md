@@ -57,13 +57,14 @@ PLATFORM_LOKI_URL=
 
 ## 完整形态
 
-`docker-compose.yml` 包含 `web`、`platform`、`mcp-server`、`agent`、`postgres`、`redis` 六个服务。PostgreSQL、Redis、`platform`、`mcp-server`、`agent` 不发布宿主端口；只有 `web` 的 `8080` 对外。`web` 是 Nginx 托管的纯前端，同源反代 `/api` 与 `/healthz`，并关闭 SSE 缓冲。
+`docker-compose.yml` 包含 `web`、`platform`、`mcp-server`、`agent`、`postgres`、`redis` 六个常驻服务，以及一次性的 `migrate` 服务。PostgreSQL、Redis、`platform`、`mcp-server`、`agent` 不发布宿主端口；只有 `web` 的 `8080` 对外。`web` 是 Nginx 托管的纯前端，同源反代 `/api` 与 `/healthz`，并关闭 SSE 缓冲。
 
 首次打开 `http://<ops-ip>:8080` 时，页面会引导创建首位管理员。`deploy/.env` 中的 `PLATFORM_ADMIN_EMAIL` / `PLATFORM_ADMIN_PASSWORD` 是可选的兼容 seed：两者都为空时不会预置账号；非空时只在该邮箱不存在时创建，不会在重启时重置已有密码。后续自助注册由 `PLATFORM_ALLOW_REGISTRATION` 控制，默认关闭；管理员可在设置页调整成员角色。
 
-`platform` 是数据库 schema 的唯一迁移者；`mcp-server` 使用
-`MCP_DATABASE_URL`（compose 内指向 `postgres:5432`）连接同一个数据库，但
-不执行 goose 迁移，并在 compose 中等待 `platform` healthy 后启动。
+数据库迁移不再由应用启动执行：`migrate` 服务运行
+`platform --migrate` 后退出，`platform` 与 `mcp-server` 启动时只校验 schema
+版本等于嵌入迁移的最新版本，不一致即拒绝启动并提示运行 `platform --migrate`。
+`mcp-server` 使用 `MCP_DATABASE_URL`（compose 内指向 `postgres:5432`）连接同一个数据库。
 
 ```sh
 docker compose --project-name k8s-platform -f deploy/docker-compose.yml --env-file deploy/.env config
@@ -76,6 +77,17 @@ docker compose --project-name k8s-platform -f deploy/docker-compose.yml --env-fi
 ```sh
 curl -fsS http://127.0.0.1:8080/healthz
 ```
+
+返回 `version` 与 `commit`，二者在部署时都等于所部署的提交 sha；侧边栏底部也显示这两个值。
+
+## 数据库迁移：expand / contract
+
+迁移与应用分离后，回滚镜像不能回滚 schema。每次 schema 变更按两阶段发布：
+
+1. **expand**：只新增表 / 列 / 索引，旧应用仍可运行；随新镜像一起部署。
+2. **contract**：等所有实例都升级并稳定后，再删除旧列 / 旧表。
+
+`internal/store/schema_migration_test.go` 断言过期 schema 被拒绝、迁移可重复执行且迁移后校验通过。
 
 ## 镜像
 
@@ -91,10 +103,22 @@ curl -fsS http://127.0.0.1:8080/healthz
 前置条件：`k8s-dev` 到 `k8s-ops` 已配置 SSH 免密；运维机已安装 Docker Engine 与 compose 插件；`deploy/.env` 已在运维机本地生成。真实内网地址只记录在本地未跟踪的 `env/README.local.md`，不提交到公开仓库。
 
 ```sh
-make deploy OPS_HOST=k8s-ops OPS_DIR=/home/<ops-user>/k8s-platform
+make deploy OPS_HOST=k8s-ops OPS_DIR=/home/<ops-user>/k8s-platform IMAGE_TAG=<commit-sha> \
+  SMOKE_EMAIL=<admin> SMOKE_PASSWORD=<password>
 ```
 
-`make deploy` 拉取已发布镜像并更新 compose 服务。若要从当前源码在运维机构建（首次部署或未发布镜像时）：
+`make deploy` 先把运维机 `deploy/.env` 中四个镜像的 tag 替换为 `IMAGE_TAG`，按序
+拉起 `postgres/redis → migrate → platform → mcp-server → agent → web`，等待
+`/healthz`，再运行 `scripts/smoke-auth.sh`。任一步失败都会恢复更新前的镜像并再次
+等待健康；镜像与版本号只写 `deploy/.env`，不输出凭据。
+
+回滚必须显式给出目标提交：
+
+```sh
+make rollback OPS_HOST=k8s-ops OPS_DIR=/home/<ops-user>/k8s-platform IMAGE_TAG=<previous-sha>
+```
+
+若要从当前源码在运维机构建（首次部署或未发布镜像时）：
 
 ```sh
 make deploy-build OPS_HOST=k8s-ops OPS_DIR=/home/<ops-user>/k8s-platform
@@ -105,15 +129,45 @@ make deploy-build OPS_HOST=k8s-ops OPS_DIR=/home/<ops-user>/k8s-platform
 运维机磁盘紧张或无法直连 Go 模块代理时，可在开发机构建后传输镜像（`k8s-dev` 与 `k8s-ops` 同为 amd64）：
 
 ```sh
-docker build --build-arg GOPROXY=https://goproxy.cn,direct -f deploy/Dockerfile.platform -t k8s-platform/platform:local .
-docker build --build-arg GOPROXY=https://goproxy.cn,direct -f deploy/Dockerfile.mcp-server -t k8s-platform/mcp-server:local .
-docker build -f deploy/Dockerfile.agent -t k8s-platform/agent:local .
-docker build -f deploy/Dockerfile.web -t k8s-platform/web:local .
-docker save k8s-platform/platform:local k8s-platform/mcp-server:local \
-  k8s-platform/agent:local k8s-platform/web:local | ssh k8s-ops docker load
+docker build --build-arg VERSION=<sha> --build-arg COMMIT=<sha> -f deploy/Dockerfile.platform -t k8s-platform/platform:<sha> .
+docker build --build-arg VERSION=<sha> --build-arg COMMIT=<sha> -f deploy/Dockerfile.mcp-server -t k8s-platform/mcp-server:<sha> .
+docker build -f deploy/Dockerfile.agent -t k8s-platform/agent:<sha> .
+docker build -f deploy/Dockerfile.web -t k8s-platform/web:<sha> .
+docker save k8s-platform/platform:<sha> k8s-platform/mcp-server:<sha> \
+  k8s-platform/agent:<sha> k8s-platform/web:<sha> | ssh k8s-ops docker load
 ```
 
-随后把运维机 `deploy/.env` 中 `PLATFORM_IMAGE` / `MCP_SERVER_IMAGE` / `AGENT_IMAGE` / `WEB_IMAGE` 指向 `:local` 镜像，再执行 `docker compose up -d --remove-orphans`。
+随后把运维机 `deploy/.env` 中 `PLATFORM_IMAGE` / `MCP_SERVER_IMAGE` / `AGENT_IMAGE` / `WEB_IMAGE` 指向 `:<sha>` 镜像，并同步 `PLATFORM_VERSION` / `PLATFORM_COMMIT` / `MCP_*` / `AGENT_*`，再执行 `docker compose up -d --remove-orphans`。
+
+## 业务发布通道
+
+迷你订单系统通过 Helm 发布，镜像 tag 必须是提交 sha：
+
+```sh
+make release-order RELEASE_VERSION=v2026.12.14 ORDER_IMAGE_SHA=<commit-sha> \
+  PLATFORM_ADMIN_EMAIL=<admin> PLATFORM_ADMIN_PASSWORD=<password>
+```
+
+发布前创建 `release_records`，发布结果通过 `GET /api/v1/releases?kind=order-system`
+查询。`helm upgrade --atomic` 在等待超时时自动回到上一个 release；记录状态为
+`rolled_back`，并保留上一版本与镜像 sha。
+
+## 被管环境校验
+
+CI 的 `env` 作业和本地都运行同一条命令：
+
+```sh
+make validate-env
+```
+
+它执行 Helm lint / 渲染、kubeconform 清单 schema 校验，并用 `promtool check rules`
+校验渲染出的 PrometheusRule。任一失败即退出非零。
+
+## 供应链
+
+CI 在 push 到 `main` 时把五个镜像推送到 GHCR，并附带 SBOM 与 provenance；
+Trivy 对每个镜像扫描 `HIGH` / `CRITICAL` 漏洞，发现即失败。GitHub Actions 全部固定到
+提交 sha，释放产物包含提交号与 `SHA256SUMS`。
 
 部署后做黑盒验收：
 

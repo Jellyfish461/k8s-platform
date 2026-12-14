@@ -409,6 +409,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询发布记录 */
+        get: operations["listReleases"];
+        put?: never;
+        /** 创建发布记录 */
+        post: operations["startRelease"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/releases/{releaseId}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 写回发布结果 */
+        post: operations["finishRelease"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/operations": {
         parameters: {
             query?: never;
@@ -1251,6 +1286,45 @@ export interface components {
             page: number;
             page_size: number;
         };
+        ReleaseRecord: {
+            id: string;
+            /** @example order-system */
+            kind: string;
+            version: string;
+            image_sha: string;
+            operator: string;
+            /** @enum {string} */
+            status: "running" | "succeeded" | "rolled_back" | "failed";
+            previous_version?: string;
+            previous_image_sha?: string;
+            detail?: string;
+            /** Format: date-time */
+            started_at: string;
+            /** Format: date-time */
+            finished_at?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        ReleaseStartRequest: {
+            kind: string;
+            version: string;
+            image_sha: string;
+            previous_version?: string;
+            previous_image_sha?: string;
+        };
+        ReleaseFinishRequest: {
+            /** @enum {string} */
+            status: "succeeded" | "rolled_back" | "failed";
+            detail?: string;
+        };
+        ReleaseRecordPage: {
+            items: components["schemas"]["ReleaseRecord"][];
+            total: number;
+            page: number;
+            page_size: number;
+        };
         ApprovalDecisionRequest: {
             /** @enum {string} */
             decision: "approved" | "rejected";
@@ -1980,6 +2054,16 @@ export interface operations {
                         status: "ok";
                         /** @example platform */
                         service: string;
+                        /**
+                         * @description 部署版本，生产环境为提交 sha。
+                         * @example a1b2c3d4
+                         */
+                        version: string;
+                        /**
+                         * @description 构建所用提交号。
+                         * @example a1b2c3d4e5f6
+                         */
+                        commit: string;
                     };
                 };
             };
@@ -2729,6 +2813,85 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+        };
+    };
+    listReleases: {
+        parameters: {
+            query?: {
+                kind?: string;
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 发布记录 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseRecordPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    startRelease: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReleaseStartRequest"];
+            };
+        };
+        responses: {
+            /** @description 发布记录已创建 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseRecord"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    finishRelease: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                releaseId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReleaseFinishRequest"];
+            };
+        };
+        responses: {
+            /** @description 发布结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseRecord"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
         };
     };
     listOperations: {

@@ -13,6 +13,7 @@ import {
 const host = process.env.AGENT_HOST ?? "0.0.0.0";
 const port = Number.parseInt(process.env.AGENT_PORT ?? "8090", 10);
 const version = process.env.AGENT_VERSION ?? "dev";
+const commit = process.env.AGENT_COMMIT ?? "unknown";
 const internalToken = process.env.AGENT_INTERNAL_TOKEN ?? "";
 const startedAt = new Date();
 
@@ -28,6 +29,7 @@ const server = createServer(async (request: IncomingMessage, response: ServerRes
         status: "ok",
         service: "agent",
         version,
+        commit,
         hostname: hostname(),
         started_at: startedAt.toISOString(),
         runs: runCount(),

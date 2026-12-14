@@ -1083,7 +1083,8 @@ func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time)
 	agentClient := &fakeAgentClient{}
 	observability := &fakeIncidentObservability{}
 	router := NewServer(repo, signer, Options{
-		Version:         "test",
+		Version:         "test-version",
+		Commit:          "test-commit",
 		CORSOrigins:     []string{"http://localhost:5173"},
 		InternalToken:   internalToken,
 		SessionSigner:   sessionSigner,

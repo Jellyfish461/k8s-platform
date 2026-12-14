@@ -16,6 +16,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/buildinfo"
 	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/mcp"
@@ -64,7 +65,7 @@ func run() error {
 		return err
 	}
 
-	repository, err := store.OpenWithoutMigrations(ctx, dsn)
+	repository, err := store.OpenVerified(ctx, dsn)
 	if err != nil {
 		return err
 	}
@@ -111,7 +112,8 @@ func run() error {
 	knowledgeService := knowledge.NewService(repository, embedder, 5*time.Second)
 
 	addr := env("MCP_HTTP_ADDR", ":8081")
-	version := env("MCP_VERSION", "dev")
+	version := env("MCP_VERSION", buildinfo.Version)
+	commit := env("MCP_COMMIT", buildinfo.Commit)
 	rateLimitRPM, rateErr := strconv.Atoi(env("MCP_RATE_LIMIT_RPM", "60"))
 	if rateErr != nil || rateLimitRPM < 1 {
 		return errors.New("MCP_RATE_LIMIT_RPM must be a positive integer")
@@ -119,6 +121,7 @@ func run() error {
 
 	handler := mcp.NewServer(repository, mcp.Options{
 		Version:       version,
+		Commit:        commit,
 		InternalToken: internalToken,
 		SessionSigner: sessionSigner,
 		Observability: observability,
@@ -143,7 +146,7 @@ func run() error {
 
 	serverErrors := make(chan error, 1)
 	go func() {
-		slog.Info("mcp-server listening", "addr", addr, "version", version)
+		slog.Info("mcp-server listening", "addr", addr, "version", version, "commit", commit)
 		serverErrors <- server.ListenAndServe()
 	}()
 

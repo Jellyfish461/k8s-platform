@@ -16,7 +16,7 @@ orderSystem:
   enabled: true
   image:
     repository: ghcr.io/jellyfish461/k8s-platform-order-system
-    tag: dev
+    tag: ""
     pullPolicy: Always
   nodeSelector:
     kubernetes.io/hostname: k8s-worker1
@@ -54,6 +54,7 @@ orderSystem:
         cpu: 50m
         memory: 64Mi
   initJob:
+    enabled: true
     backoffLimit: 6
     ttlSecondsAfterFinished: 600
     resources:
@@ -66,6 +67,7 @@ orderSystem:
   middleware:
     namespace: middleware
     credentialSecret: middleware-credentials
+    renderCredentialSecret: true
     mysqlUser: platform
     mysqlDatabase: platform
   alerts:

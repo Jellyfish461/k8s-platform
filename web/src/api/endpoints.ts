@@ -45,6 +45,11 @@ import type {
   UserPage,
   Conversation,
   ConversationPage,
+  Health,
+  ReleaseRecord,
+  ReleaseRecordPage,
+  ReleaseStartRequest,
+  ReleaseFinishRequest,
 } from "@/api/types";
 import type { paths } from "@/api/generated/schema";
 
@@ -112,7 +117,7 @@ export type IncidentMetricsQuery = NonNullable<
 
 export const api = {
   healthz() {
-    return requestOperation<unknown>("healthz");
+    return requestOperation<Health>("healthz");
   },
 
   login(email: string, password: string) {
@@ -452,6 +457,25 @@ export const api = {
 
   abortAgentRun(runId: string) {
     return requestOperation<AgentRun>("abortAgentRun", {}, { runId });
+  },
+
+  listReleases(query?: { kind?: string; page?: number; page_size?: number }) {
+    return requestOperation<ReleaseRecordPage>("listReleases", {}, {}, query);
+  },
+
+  startRelease(body: ReleaseStartRequest) {
+    return requestOperation<ReleaseRecord>(
+      "startRelease",
+      { body: JSON.stringify(body) },
+    );
+  },
+
+  finishRelease(releaseId: string, body: ReleaseFinishRequest) {
+    return requestOperation<ReleaseRecord>(
+      "finishRelease",
+      { body: JSON.stringify(body) },
+      { releaseId },
+    );
   },
 
   streamAgentRunEvents(runId: string, signal?: AbortSignal) {

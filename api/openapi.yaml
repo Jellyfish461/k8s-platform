@@ -28,6 +28,8 @@ tags:
     description: 集群与中间件目标、连接测试及最近状态。
   - name: Operations
     description: 工具调用记录、处置发起与审批执行结果。
+  - name: Releases
+    description: 业务应用发布记录与结果。
   - name: Approvals
     description: 高危操作的人工审批队列。
   - name: Settings
@@ -56,7 +58,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [status, service]
+                required: [status, service, version, commit]
                 properties:
                   status:
                     type: string
@@ -64,6 +66,14 @@ paths:
                   service:
                     type: string
                     examples: [platform]
+                  version:
+                    type: string
+                    description: 部署版本，生产环境为提交 sha。
+                    examples: [a1b2c3d4]
+                  commit:
+                    type: string
+                    description: 构建所用提交号。
+                    examples: [a1b2c3d4e5f6]
         "500":
           description: 服务未就绪
           content:
@@ -818,6 +828,81 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/releases:
+    get:
+      tags: [Releases]
+      operationId: listReleases
+      x-real-slice: true
+      summary: 查询发布记录
+      parameters:
+        - name: kind
+          in: query
+          schema:
+            type: string
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: 发布记录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseRecordPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [Releases]
+      operationId: startRelease
+      x-real-slice: true
+      summary: 创建发布记录
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReleaseStartRequest"
+      responses:
+        "201":
+          description: 发布记录已创建
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/releases/{releaseId}/complete:
+    post:
+      tags: [Releases]
+      operationId: finishRelease
+      x-real-slice: true
+      summary: 写回发布结果
+      parameters:
+        - name: releaseId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReleaseFinishRequest"
+      responses:
+        "200":
+          description: 发布结果
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /api/v1/operations:
     get:
@@ -2431,6 +2516,87 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Operation"
+        total:
+          type: integer
+          minimum: 0
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+
+    ReleaseRecord:
+      type: object
+      required: [id, kind, version, image_sha, operator, status, started_at, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          examples: [order-system]
+        version:
+          type: string
+        image_sha:
+          type: string
+        operator:
+          type: string
+        status:
+          type: string
+          enum: [running, succeeded, rolled_back, failed]
+        previous_version:
+          type: string
+        previous_image_sha:
+          type: string
+        detail:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ReleaseStartRequest:
+      type: object
+      required: [kind, version, image_sha]
+      properties:
+        kind:
+          type: string
+        version:
+          type: string
+        image_sha:
+          type: string
+        previous_version:
+          type: string
+        previous_image_sha:
+          type: string
+
+    ReleaseFinishRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [succeeded, rolled_back, failed]
+        detail:
+          type: string
+
+    ReleaseRecordPage:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReleaseRecord"
         total:
           type: integer
           minimum: 0

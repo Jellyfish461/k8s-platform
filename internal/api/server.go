@@ -35,6 +35,7 @@ type OperationExecutor interface {
 
 type Options struct {
 	Version                 string
+	Commit                  string
 	CORSOrigins             []string
 	InternalToken           string
 	SessionSigner           *auth.SessionSigner
@@ -69,6 +70,9 @@ type server struct {
 func NewServer(repo *store.Postgres, signer *auth.Signer, opts Options) *gin.Engine {
 	if opts.Version == "" {
 		opts.Version = "dev"
+	}
+	if opts.Commit == "" {
+		opts.Commit = "unknown"
 	}
 	if !opts.RegistrationDefaultRole.Valid() || opts.RegistrationDefaultRole == auth.RoleAdmin {
 		opts.RegistrationDefaultRole = auth.RoleViewer
@@ -138,6 +142,9 @@ func NewServer(repo *store.Postgres, signer *auth.Signer, opts Options) *gin.Eng
 	authenticated.PATCH("/targets/:targetId", auth.RequireRoles(auth.RoleAdmin), s.updateTarget)
 	authenticated.DELETE("/targets/:targetId", auth.RequireRoles(auth.RoleAdmin), s.deleteTarget)
 	authenticated.GET("/operations", s.listOperations)
+	authenticated.GET("/releases", s.listReleases)
+	authenticated.POST("/releases", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.startRelease)
+	authenticated.POST("/releases/:releaseId/complete", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.finishRelease)
 	authenticated.POST("/operations/remediation", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.createRemediationOperation)
 	authenticated.GET("/operations/:id", s.getOperation)
 	authenticated.GET("/approvals", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.listApprovals)
@@ -182,6 +189,7 @@ func (s *server) health(c *gin.Context) {
 		"status":  "ok",
 		"service": "platform",
 		"version": s.opts.Version,
+		"commit":  s.opts.Commit,
 	})
 }
 

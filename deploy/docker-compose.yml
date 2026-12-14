@@ -28,15 +28,35 @@ services:
       retries: 20
     restart: unless-stopped
 
-  platform:
-    image: ${PLATFORM_IMAGE:-k8s-platform/platform:dev}
+  migrate:
+    image: ${PLATFORM_IMAGE:?set PLATFORM_IMAGE to an immutable commit image}
     build:
       context: ..
       dockerfile: deploy/Dockerfile.platform
       args:
         GOPROXY: ${GO_DOCKER_PROXY:-https://goproxy.cn,direct}
+        VERSION: ${PLATFORM_VERSION:?set PLATFORM_VERSION to the deployed commit sha}
+        COMMIT: ${PLATFORM_COMMIT:?set PLATFORM_COMMIT to the deployed commit sha}
+    command: ["/usr/local/bin/platform", "--migrate"]
     environment:
-      PLATFORM_VERSION: ${PLATFORM_VERSION:-dev}
+      PLATFORM_DATABASE_URL: postgres://${PLATFORM_PG_USER}:${PLATFORM_PG_PASSWORD}@postgres:5432/${PLATFORM_PG_DATABASE}?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  platform:
+    image: ${PLATFORM_IMAGE:?set PLATFORM_IMAGE to an immutable commit image}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.platform
+      args:
+        GOPROXY: ${GO_DOCKER_PROXY:-https://goproxy.cn,direct}
+        VERSION: ${PLATFORM_VERSION:?set PLATFORM_VERSION to the deployed commit sha}
+        COMMIT: ${PLATFORM_COMMIT:?set PLATFORM_COMMIT to the deployed commit sha}
+    environment:
+      PLATFORM_VERSION: ${PLATFORM_VERSION:?set PLATFORM_VERSION to the deployed commit sha}
+      PLATFORM_COMMIT: ${PLATFORM_COMMIT:?set PLATFORM_COMMIT to the deployed commit sha}
       PLATFORM_JWT_ISSUER: ${PLATFORM_JWT_ISSUER:-k8s-platform}
       PLATFORM_TOKEN_TTL: ${PLATFORM_TOKEN_TTL:-8h}
       PLATFORM_JWT_SECRET: ${PLATFORM_JWT_SECRET:?set PLATFORM_JWT_SECRET in deploy/.env}
@@ -76,6 +96,8 @@ services:
     expose:
       - "8080"
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -88,7 +110,7 @@ services:
     restart: unless-stopped
 
   web:
-    image: ${WEB_IMAGE:-k8s-platform/web:dev}
+    image: ${WEB_IMAGE:?set WEB_IMAGE to an immutable commit image}
     build:
       context: ..
       dockerfile: deploy/Dockerfile.web
@@ -108,14 +130,17 @@ services:
     restart: unless-stopped
 
   mcp-server:
-    image: ${MCP_SERVER_IMAGE:-k8s-platform/mcp-server:dev}
+    image: ${MCP_SERVER_IMAGE:?set MCP_SERVER_IMAGE to an immutable commit image}
     build:
       context: ..
       dockerfile: deploy/Dockerfile.mcp-server
       args:
         GOPROXY: ${GO_DOCKER_PROXY:-https://goproxy.cn,direct}
+        VERSION: ${MCP_VERSION:?set MCP_VERSION to the deployed commit sha}
+        COMMIT: ${MCP_COMMIT:?set MCP_COMMIT to the deployed commit sha}
     environment:
-      MCP_VERSION: ${MCP_VERSION:-dev}
+      MCP_VERSION: ${MCP_VERSION:?set MCP_VERSION to the deployed commit sha}
+      MCP_COMMIT: ${MCP_COMMIT:?set MCP_COMMIT to the deployed commit sha}
       MCP_HTTP_ADDR: :8081
       MCP_RATE_LIMIT_RPM: ${MCP_RATE_LIMIT_RPM:-60}
       MCP_INTERNAL_TOKEN: ${MCP_INTERNAL_TOKEN:?set MCP_INTERNAL_TOKEN in deploy/.env}
@@ -141,12 +166,13 @@ services:
     restart: unless-stopped
 
   agent:
-    image: ${AGENT_IMAGE:-k8s-platform/agent:dev}
+    image: ${AGENT_IMAGE:?set AGENT_IMAGE to an immutable commit image}
     build:
       context: ..
       dockerfile: deploy/Dockerfile.agent
     environment:
-      AGENT_VERSION: ${AGENT_VERSION:-dev}
+      AGENT_VERSION: ${AGENT_VERSION:?set AGENT_VERSION to the deployed commit sha}
+      AGENT_COMMIT: ${AGENT_COMMIT:?set AGENT_COMMIT to the deployed commit sha}
       AGENT_PORT: "8090"
       AGENT_INTERNAL_TOKEN: ${AGENT_INTERNAL_TOKEN:?set AGENT_INTERNAL_TOKEN in deploy/.env}
       MCP_PLATFORM_URL: http://mcp-server:8081/mcp

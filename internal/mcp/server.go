@@ -47,6 +47,7 @@ type Repository interface {
 
 type Options struct {
 	Version       string
+	Commit        string
 	InternalToken string
 	SessionSigner *auth.SessionSigner
 	Observability *obs.Service
@@ -88,6 +89,9 @@ func NewServer(repo Repository, opts Options) http.Handler {
 	if opts.Version == "" {
 		opts.Version = "dev"
 	}
+	if opts.Commit == "" {
+		opts.Commit = "unknown"
+	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
@@ -111,6 +115,7 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 		"status":  "ok",
 		"service": "mcp-server",
 		"version": s.opts.Version,
+		"commit":  s.opts.Commit,
 	})
 }
 
