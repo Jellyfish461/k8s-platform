@@ -1,0 +1,141 @@
+package inspection
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"k8s-platform/internal/store"
+)
+
+type clusterClients struct {
+	client kubernetes.Interface
+}
+
+func (clients clusterClients) Client(string, ...string) (kubernetes.Interface, error) {
+	return clients.client, nil
+}
+
+func TestClusterInspectorBuildsHealthChecks(t *testing.T) {
+	now := time.Now().UTC()
+	certificate := testCertificatePEM(t, now.Add(3*24*time.Hour))
+	client := fake.NewSimpleClientset(
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-ready"}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{
+			Type: corev1.NodeReady, Status: corev1.ConditionTrue,
+		}}}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-notready"}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{
+			Type: corev1.NodeReady, Status: corev1.ConditionFalse,
+		}}}},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "checkout-pending", Namespace: "business", Labels: map[string]string{"app": "checkout-api"}},
+			Status:     corev1.PodStatus{Phase: corev1.PodPending},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "order-crash", Namespace: "business", Labels: map[string]string{"app": "order-api"}},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name: "api", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+				}},
+			},
+		},
+		&corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "business"},
+			Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "checkout-tls", Namespace: "business"},
+			Type:       corev1.SecretTypeTLS,
+			Data:       map[string][]byte{"tls.crt": certificate},
+		},
+	)
+	prometheus := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		_, _ = writer.Write([]byte(`{"status":"success","data":{"result":[{"metric":{"namespace":"business","persistentvolumeclaim":"data"},"value":[1,"85.5"]}]}}`))
+	}))
+	defer prometheus.Close()
+
+	inspector := NewClusterInspector(clusterClients{client: client})
+	checks, _, err := inspector.Inspect(context.Background(), store.Target{
+		ID: "tgt-cluster", Name: "business", Kind: "cluster", PrometheusURL: prometheus.URL,
+	}, DefaultConfig().Threshold)
+	if err != nil {
+		t.Fatalf("inspect cluster: %v", err)
+	}
+	if len(checks) != 5 {
+		t.Fatalf("checks = %+v", checks)
+	}
+	byKey := map[string]store.InspectionCheck{}
+	for _, check := range checks {
+		byKey[check.Key] = check
+	}
+	if status := byKey["cluster.nodes_not_ready"].Status; status != "warn" {
+		t.Fatalf("node status = %q", status)
+	}
+	if status := byKey["cluster.pending_workloads"].Status; status != "warn" {
+		t.Fatalf("pending status = %q", status)
+	}
+	if status := byKey["cluster.crashloop_workloads"].Status; status != "warn" {
+		t.Fatalf("crashloop status = %q", status)
+	}
+	if status := byKey["cluster.pvc_used_percent"].Status; status != "warn" {
+		t.Fatalf("pvc status = %q", status)
+	}
+	if status := byKey["cluster.certificate_expiry_days"].Status; status != "crit" {
+		t.Fatalf("certificate status = %q", status)
+	}
+}
+
+func TestClusterInspectorNodeReadyAndEmptyCluster(t *testing.T) {
+	client := fake.NewSimpleClientset(&corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-ready"},
+		Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{
+			Type: corev1.NodeReady, Status: corev1.ConditionTrue,
+		}}},
+	})
+	inspector := NewClusterInspector(clusterClients{client: client})
+	checks, _, err := inspector.Inspect(context.Background(), store.Target{
+		ID: "tgt-cluster", Name: "business", Kind: "cluster",
+	}, DefaultConfig().Threshold)
+	if err != nil {
+		t.Fatalf("inspect cluster: %v", err)
+	}
+	for _, check := range checks {
+		switch check.Key {
+		case "cluster.nodes_not_ready", "cluster.pending_workloads", "cluster.crashloop_workloads":
+			if check.Status != "ok" {
+				t.Fatalf("%s status = %q, want ok", check.Key, check.Status)
+			}
+		}
+	}
+}
+
+func testCertificatePEM(t *testing.T, notAfter time.Time) []byte {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     notAfter,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}

@@ -29,6 +29,11 @@ func DefaultConfig() Config {
 			"mysql.slow_query_count":            {Warn: 10, Crit: 50},
 			"mysql.connected_threads":           {Warn: 150, Crit: 300},
 			"nginx.config":                      {Warn: 0, Crit: 0},
+			"cluster.nodes_not_ready":           {Warn: 1, Crit: 2},
+			"cluster.pending_workloads":         {Warn: 1, Crit: 3},
+			"cluster.crashloop_workloads":       {Warn: 1, Crit: 3},
+			"cluster.pvc_used_percent":          {Warn: 80, Crit: 90},
+			"cluster.certificate_expiry_days":   {Warn: 30, Crit: 7},
 		},
 	}
 }
@@ -63,7 +68,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 			if strings.TrimSpace(key) == "" {
 				return Config{}, fmt.Errorf("PLATFORM_INSPECTION_THRESHOLDS contains an empty check key")
 			}
-			if threshold.Crit < threshold.Warn {
+			if threshold.Crit < threshold.Warn && !lowerIsWorse(key) {
 				return Config{}, fmt.Errorf("threshold crit must be >= warn for %s", key)
 			}
 			cfg.Thresholds[key] = threshold
@@ -74,4 +79,8 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 
 func (c Config) Threshold(key string) store.InspectionThreshold {
 	return c.Thresholds[key]
+}
+
+func lowerIsWorse(key string) bool {
+	return strings.HasSuffix(strings.TrimSpace(key), "_expiry_days")
 }

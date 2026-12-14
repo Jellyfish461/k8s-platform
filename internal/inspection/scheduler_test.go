@@ -3,6 +3,7 @@ package inspection
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -76,6 +77,50 @@ func TestSchedulerRedisLockAllowsOnlyOneReplica(t *testing.T) {
 	}
 	if repo.created != 1 {
 		t.Fatalf("reports created = %d, want 1", repo.created)
+	}
+}
+
+func TestSchedulerInspectsClusterTargetsAndGroupsByCheck(t *testing.T) {
+	repo := newFakeInspectionRepository()
+	repo.targets = append(repo.targets, store.Target{
+		ID: "tgt-business", Name: "business", Kind: "cluster", Status: "connected", Labels: map[string]string{},
+	})
+	middlewareInspector := &fakeInspector{checks: []store.InspectionCheck{inspectionFinding("kafka.consumer_group_lag", "ok", 0)}}
+	clusterInspector := &fakeInspector{checks: []store.InspectionCheck{
+		inspectionFinding("cluster.nodes_not_ready", "crit", 2),
+	}}
+	ingestor := &fakeIngestor{}
+	scheduler := newTestScheduler(t, repo, middlewareInspector, ingestor, nil)
+	scheduler.cluster = clusterInspector
+
+	reports, signals, err := scheduler.RunOnce(context.Background(), time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	if len(reports) != 2 || len(signals) != 1 {
+		t.Fatalf("reports=%d signals=%d, want 2/1", len(reports), len(signals))
+	}
+	var clusterReport store.InspectionReport
+	for _, report := range reports {
+		if report.TargetID == "tgt-business" {
+			clusterReport = report
+		}
+	}
+	if clusterReport.TargetType != "cluster" || clusterReport.Status != "crit" {
+		t.Fatalf("cluster report = %+v", clusterReport)
+	}
+	if len(ingestor.alerts) != 1 {
+		t.Fatalf("alerts = %+v", ingestor.alerts)
+	}
+	alert := ingestor.alerts[0]
+	if alert.TargetID != "tgt-business" || alert.Namespace != "" || alert.Workload != "" {
+		t.Fatalf("cluster finding location = %+v", alert)
+	}
+	if alert.Labels["target_kind"] != "cluster" || alert.Labels["target_type"] != "cluster" {
+		t.Fatalf("cluster finding labels = %+v", alert.Labels)
+	}
+	if alert.GroupKey == "" || !strings.Contains(alert.GroupKey, "cluster.nodes_not_ready") {
+		t.Fatalf("cluster finding group key = %q", alert.GroupKey)
 	}
 }
 

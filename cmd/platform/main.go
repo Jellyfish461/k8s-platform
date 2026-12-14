@@ -300,6 +300,7 @@ func run() error {
 		inspectionConfig,
 		redisClient,
 		slog.Default(),
+		inspection.WithClusterInspector(inspection.NewClusterInspector(clientFactory)),
 	)
 	if err != nil {
 		return fmt.Errorf("create inspection scheduler: %w", err)

@@ -40,6 +40,7 @@ type Runner interface {
 type Scheduler struct {
 	repo      Repository
 	inspector Inspector
+	cluster   Inspector
 	ingestor  Ingestor
 	cfg       Config
 	redis     redis.UniversalClient
@@ -50,6 +51,12 @@ type Scheduler struct {
 	schedule  cron.Schedule
 }
 
+func WithClusterInspector(inspector Inspector) func(*Scheduler) {
+	return func(scheduler *Scheduler) {
+		scheduler.cluster = inspector
+	}
+}
+
 func NewScheduler(
 	repo Repository,
 	inspector Inspector,
@@ -57,6 +64,7 @@ func NewScheduler(
 	cfg Config,
 	redisClient redis.UniversalClient,
 	logger *slog.Logger,
+	options ...func(*Scheduler),
 ) (*Scheduler, error) {
 	parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 	schedule, err := parser.Parse(cfg.Schedule)
@@ -72,7 +80,7 @@ func NewScheduler(
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Scheduler{
+	scheduler := &Scheduler{
 		repo:      repo,
 		inspector: inspector,
 		ingestor:  ingestor,
@@ -86,7 +94,11 @@ func NewScheduler(
 			cron.SkipIfStillRunning(cronLogger{logger: logger}),
 		)),
 		schedule: schedule,
-	}, nil
+	}
+	for _, option := range options {
+		option(scheduler)
+	}
+	return scheduler, nil
 }
 
 func (s *Scheduler) Start(ctx context.Context) {
@@ -131,7 +143,7 @@ func (s *Scheduler) RunOnce(ctx context.Context, now time.Time) ([]store.Inspect
 	findings := make([]store.Signal, 0)
 	var runErr error
 	for _, target := range page.Items {
-		report, signals, err := s.inspectTarget(ctx, target, now)
+		report, signals, err := s.inspectTarget(ctx, target, now, s.inspector)
 		if err != nil {
 			runErr = err
 			continue
@@ -139,13 +151,33 @@ func (s *Scheduler) RunOnce(ctx context.Context, now time.Time) ([]store.Inspect
 		reports = append(reports, report)
 		findings = append(findings, signals...)
 	}
+	if s.cluster != nil {
+		clusterPage, err := s.repo.ListTargets(ctx, store.TargetFilter{Kind: "cluster", Page: 1, PageSize: 100})
+		if err != nil {
+			return reports, findings, fmt.Errorf("list cluster targets: %w", err)
+		}
+		for _, target := range clusterPage.Items {
+			report, signals, err := s.inspectTarget(ctx, target, now, s.cluster)
+			if err != nil {
+				runErr = err
+				continue
+			}
+			reports = append(reports, report)
+			findings = append(findings, signals...)
+		}
+	}
 	return reports, findings, runErr
 }
 
 var ErrLocked = fmt.Errorf("inspection run already locked")
 
-func (s *Scheduler) inspectTarget(ctx context.Context, target store.Target, startedAt time.Time) (store.InspectionReport, []store.Signal, error) {
-	checks, _, err := s.inspector.Inspect(ctx, target, s.cfg.Threshold)
+func (s *Scheduler) inspectTarget(
+	ctx context.Context,
+	target store.Target,
+	startedAt time.Time,
+	inspector Inspector,
+) (store.InspectionReport, []store.Signal, error) {
+	checks, _, err := inspector.Inspect(ctx, target, s.cfg.Threshold)
 	if err != nil {
 		return store.InspectionReport{}, nil, err
 	}
@@ -166,7 +198,7 @@ func (s *Scheduler) inspectTarget(ctx context.Context, target store.Target, star
 	report, err := s.repo.CreateInspectionReport(ctx, store.InspectionReport{
 		TargetID:           target.ID,
 		TargetName:         target.Name,
-		TargetType:         target.Type,
+		TargetType:         reportTargetType(target),
 		Status:             status,
 		StartedAt:          startedAt,
 		FinishedAt:         startedAt,
@@ -190,7 +222,7 @@ func (s *Scheduler) inspectTarget(ctx context.Context, target store.Target, star
 		if check.Status == "crit" {
 			severity = "critical"
 		}
-		result, err := s.ingestor.SubmitFinding(ctx, convergence.NewFindingSignal(s.findingAlert(report, check, severity, startedAt)))
+		result, err := s.ingestor.SubmitFinding(ctx, convergence.NewFindingSignal(s.findingAlert(report, target, check, severity, startedAt)))
 		if err != nil {
 			return store.InspectionReport{}, nil, fmt.Errorf("ingest finding %s: %w", check.Key, err)
 		}
@@ -214,8 +246,22 @@ func (s *Scheduler) inspectTarget(ctx context.Context, target store.Target, star
 	return report, signals, nil
 }
 
-func (s *Scheduler) findingAlert(report store.InspectionReport, check store.InspectionCheck, severity string, now time.Time) store.AlertInput {
+func (s *Scheduler) findingAlert(
+	report store.InspectionReport,
+	target store.Target,
+	check store.InspectionCheck,
+	severity string,
+	now time.Time,
+) store.AlertInput {
 	fingerprint := fmt.Sprintf("finding:%s:%s", check.Key, report.TargetID)
+	groupKey := convergence.GroupKey(report.TargetID, "middleware", report.TargetType, "", "")
+	namespace := "middleware"
+	workload := report.TargetType
+	if target.Kind == "cluster" {
+		groupKey = convergence.GroupKey(report.TargetID, "cluster", check.Key, "", "")
+		namespace = ""
+		workload = ""
+	}
 	return store.AlertInput{
 		Fingerprint: fingerprint,
 		Kind:        "finding",
@@ -225,15 +271,16 @@ func (s *Scheduler) findingAlert(report store.InspectionReport, check store.Insp
 		Summary:     fmt.Sprintf("%s：%s", report.TargetName, check.Summary),
 		Severity:    severity,
 		Status:      "firing",
-		GroupKey:    convergence.GroupKey(report.TargetID, "middleware", report.TargetType, "", ""),
-		Namespace:   "middleware",
-		Workload:    report.TargetType,
+		GroupKey:    groupKey,
+		Namespace:   namespace,
+		Workload:    workload,
 		TargetID:    report.TargetID,
 		Labels: map[string]string{
 			"check":       check.Key,
 			"check_item":  check.Key,
 			"target_id":   report.TargetID,
 			"target_type": report.TargetType,
+			"target_kind": target.Kind,
 			"severity":    severity,
 		},
 		Annotations: map[string]string{
@@ -244,6 +291,13 @@ func (s *Scheduler) findingAlert(report store.InspectionReport, check store.Insp
 		StartsAt: now,
 		LastSeen: now,
 	}
+}
+
+func reportTargetType(target store.Target) string {
+	if target.Kind == "cluster" {
+		return "cluster"
+	}
+	return target.Type
 }
 
 func reportSummary(checks []store.InspectionCheck) string {
