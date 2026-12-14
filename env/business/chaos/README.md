@@ -36,3 +36,20 @@ sh scripts/fault-library.sh status bad-env
 ```
 
 默认使用 kubeconfig context `k8s-business`；可用 `KUBE_CONTEXT` 覆盖。
+
+## 评测
+
+`scripts/fault-score.sh` 逐条注入故障、等待故障与诊断、与标准根因比对，输出规则诊断和
+Agent 诊断的首位命中、前三命中、耗时与工具调用数。评测只对着运维栈跑，不进 CI；评分逻辑
+本身在 `internal/evaluation` 有表驱动单测。
+
+```sh
+PLATFORM_BASE_URL=http://127.0.0.1:18080 \
+PLATFORM_ADMIN_EMAIL=<admin-email> \
+PLATFORM_ADMIN_PASSWORD=<admin-password> \
+sh scripts/fault-score.sh --reset --faults all
+```
+
+常用参数：`--faults bad-env,bad-image` 只跑指定故障；`--no-agent` 只测规则诊断；
+`--json` 输出机器可读报告；`--incident-timeout 6m` 和 `--agent-timeout 3m` 控制等待上限。
+脚本默认在每条故障评测后恢复现场并关闭对应故障，避免下一条故障混入旧信号。

@@ -9,7 +9,7 @@ COMPOSE := docker compose --project-name k8s-platform
 DEV_COMPOSE := $(COMPOSE) -f deploy/docker-compose.dev.yml --env-file deploy/.env
 PROD_COMPOSE := $(COMPOSE) -f deploy/docker-compose.yml --env-file deploy/.env
 
-.PHONY: help env-init deps dev dev-infra fake-alert smoke auth-acceptance web-acceptance lint test build openapi seed-rules migrate deploy rollback deploy-build release-order validate-env env
+.PHONY: help env-init deps dev dev-infra fake-alert smoke auth-acceptance web-acceptance lint test build openapi seed-rules migrate deploy rollback deploy-build release-order validate-env env fault-library fault-score
 
 SCENARIO ?= single
 
@@ -33,6 +33,8 @@ help:
 	  'make deploy-build rsync source and build compose services on k8s-ops' \
 	  'make release-order RELEASE_VERSION=<v> ORDER_IMAGE_SHA=<sha> release the demo order system' \
 	  'make validate-env validate helm charts, manifests and alert rules' \
+	  'make fault-library list repeatable demo faults' \
+	  'make fault-score [FAULTS=all] score rule and agent diagnoses against the fault library' \
 	  'make env        apply business environment manifests when present'
 
 env-init:
@@ -65,6 +67,12 @@ dev: deps dev-infra
 
 fake-alert:
 	sh scripts/fake-alert.sh $(SCENARIO)
+
+fault-library:
+	sh scripts/fault-library.sh list
+
+fault-score:
+	sh scripts/fault-score.sh $(if $(filter-out all,$(FAULTS)),--faults $(FAULTS),)
 
 smoke:
 	sh scripts/smoke-auth.sh
