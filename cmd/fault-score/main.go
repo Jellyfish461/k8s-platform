@@ -408,8 +408,8 @@ func scoreFault(
 		recoverCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		_ = runFaultScript(recoverCtx, options.faultScript, "recover", item.ID)
-		if options.closeIncident && row.IncidentID != "" {
-			_ = client.closeIncident(recoverCtx, row.IncidentID)
+		if options.closeIncident {
+			_ = resetIncidents(recoverCtx, client)
 		}
 	}()
 	if options.triggerInspections && strings.TrimSpace(options.internalToken) != "" {
