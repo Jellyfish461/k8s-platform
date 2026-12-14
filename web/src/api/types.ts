@@ -20,6 +20,8 @@ export type IncidentTimelineEntry = Schemas["IncidentTimelineEntry"];
 export type Signal = Schemas["Signal"];
 export type SignalPage = Schemas["SignalPage"];
 export type Diagnosis = Schemas["Diagnosis"];
+export type ChangeEvent = Schemas["ChangeEvent"];
+export type ChangePage = Schemas["ChangePage"];
 
 export type Operation = Schemas["Operation"];
 export type OperationPage = Schemas["OperationPage"];

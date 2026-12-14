@@ -78,6 +78,7 @@ interface TargetFormValues {
   profile_oncall?: string;
   profile_key_workloads?: string;
   profile_dependencies?: string;
+  profile_dependency_edges?: string;
   profile_known_quirks?: string;
   profile_maintenance_plan?: string;
 }
@@ -187,6 +188,61 @@ function linesToList(value?: string): string[] | undefined {
     .map((item) => item.trim())
     .filter(Boolean);
   return items.length ? items : undefined;
+}
+
+type DependencyEdgeValue = NonNullable<
+  NonNullable<Target["profile"]>["dependency_edges"]
+>[number];
+
+function dependencyEdgesToText(edges?: DependencyEdgeValue[]): string {
+  if (!edges?.length) return "";
+  return edges
+    .map((edge) => {
+      const downstream = [edge.namespace, edge.workload].filter(Boolean).join("/");
+      const upstream = edge.upstream_kind === "workload"
+        ? [edge.upstream_namespace, edge.upstream].filter(Boolean).join("/")
+        : edge.upstream;
+      const base = `${downstream} -> ${edge.upstream_kind}:${upstream}`;
+      return edge.reason ? `${base} | ${edge.reason}` : base;
+    })
+    .join("\n");
+}
+
+function textToDependencyEdges(value?: string): DependencyEdgeValue[] | undefined {
+  const lines = linesToList(value);
+  if (!lines) return undefined;
+  const edges: DependencyEdgeValue[] = [];
+  for (const line of lines) {
+    const [leftRaw, rightRaw] = line.split("->", 2).map((part) => part.trim());
+    if (!leftRaw || !rightRaw) continue;
+    const [right, reasonRaw] = rightRaw.split("|", 2).map((part) => part.trim());
+    const separator = right.indexOf(":");
+    if (separator < 1) continue;
+    const upstreamKind = right.slice(0, separator).trim().toLowerCase();
+    if (upstreamKind !== "middleware" && upstreamKind !== "workload") continue;
+    const upstreamRef = right.slice(separator + 1).trim();
+    if (!upstreamRef) continue;
+    const leftSlash = leftRaw.indexOf("/");
+    const namespace = leftSlash >= 0 ? leftRaw.slice(0, leftSlash).trim() : "";
+    const workload = leftSlash >= 0 ? leftRaw.slice(leftSlash + 1).trim() : leftRaw;
+    let upstreamNamespace = "";
+    let upstream = upstreamRef;
+    if (upstreamKind === "workload" && upstreamRef.includes("/")) {
+      const [refNamespace, ...rest] = upstreamRef.split("/");
+      upstreamNamespace = refNamespace.trim();
+      upstream = rest.join("/").trim();
+    }
+    if (!workload || !upstream) continue;
+    edges.push({
+      namespace: namespace || undefined,
+      workload,
+      upstream_kind: upstreamKind,
+      upstream,
+      upstream_namespace: upstreamNamespace || undefined,
+      reason: reasonRaw || undefined,
+    });
+  }
+  return edges.length ? edges : undefined;
 }
 
 export function TargetsPage() {
@@ -347,6 +403,7 @@ export function TargetsPage() {
       profile_oncall: target.profile?.oncall,
       profile_key_workloads: target.profile?.key_workloads?.join("\n"),
       profile_dependencies: target.profile?.dependencies?.join("\n"),
+      profile_dependency_edges: dependencyEdgesToText(target.profile?.dependency_edges),
       profile_known_quirks: target.profile?.known_quirks?.join("\n"),
       profile_maintenance_plan: target.profile?.maintenance_plan,
     });
@@ -364,6 +421,7 @@ export function TargetsPage() {
           oncall: values.profile_oncall?.trim() || undefined,
           key_workloads: linesToList(values.profile_key_workloads),
           dependencies: linesToList(values.profile_dependencies),
+          dependency_edges: textToDependencyEdges(values.profile_dependency_edges),
           known_quirks: linesToList(values.profile_known_quirks),
           maintenance_plan:
             values.profile_maintenance_plan?.trim() || undefined,
@@ -887,6 +945,26 @@ export function TargetsPage() {
                     </span>
                   </div>
                   <div>
+                    <span className="micro-label">依赖声明</span>
+                    <span>
+                      {selected.profile.dependency_edges?.length
+                        ? selected.profile.dependency_edges
+                            .map((edge) => {
+                              const downstream = [edge.namespace, edge.workload]
+                                .filter(Boolean)
+                                .join("/");
+                              const upstream = edge.upstream_kind === "workload"
+                                ? [edge.upstream_namespace, edge.upstream]
+                                    .filter(Boolean)
+                                    .join("/")
+                                : edge.upstream;
+                              return `${downstream} → ${edge.upstream_kind}:${upstream}`;
+                            })
+                            .join("；")
+                        : "—"}
+                    </span>
+                  </div>
+                  <div>
                     <span className="micro-label">已知怪癖</span>
                     <span>
                       {selected.profile.known_quirks?.join("；") || "—"}
@@ -1064,6 +1142,15 @@ export function TargetsPage() {
                       <Input.TextArea rows={3} placeholder={"Redis 订单缓存\nKafka 订单事件"} />
                     </Form.Item>
                   </div>
+                  <Form.Item
+                    name="profile_dependency_edges"
+                    label="依赖声明（每行：工作负载 -> 中间件/工作负载）"
+                  >
+                    <Input.TextArea
+                      rows={3}
+                      placeholder={"business/checkout-api -> middleware:order-mysql\nbusiness/checkout-api -> workload:business/order-api"}
+                    />
+                  </Form.Item>
                   <Form.Item
                     name="profile_known_quirks"
                     label="已知怪癖（每行一项）"

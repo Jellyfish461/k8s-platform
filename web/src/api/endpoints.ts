@@ -10,6 +10,7 @@ import type {
   AuthBootstrap,
   AutoExecutionSettingRequest,
   ChangePolicy,
+  ChangePage,
   CloseIncidentRequest,
   CreateDiagnosisRequest,
   CreateOperationRequest,
@@ -118,6 +119,9 @@ export type IncidentLogsQuery = NonNullable<
 export type IncidentMetricsQuery = NonNullable<
   paths["/api/v1/incidents/{incidentId}/metrics"]["get"]["parameters"]["query"]
 >;
+export type ChangeListQuery = NonNullable<
+  paths["/api/v1/changes"]["get"]["parameters"]["query"]
+>;
 
 export const api = {
   healthz() {
@@ -179,6 +183,10 @@ export const api = {
 
   listIncidents(query?: IncidentListQuery) {
     return requestOperation<IncidentPage>("listIncidents", {}, {}, query);
+  },
+
+  listChanges(query?: ChangeListQuery) {
+    return requestOperation<ChangePage>("listChanges", {}, {}, query);
   },
 
   getIncident(incidentId: string) {

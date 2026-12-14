@@ -8,11 +8,12 @@ import (
 )
 
 type Decision struct {
-	SignalID     string
-	SuppressedBy string
-	RuleID       string
-	RuleName     string
-	Reason       string
+	SignalID         string
+	SuppressedBy     string
+	RuleID           string
+	RuleName         string
+	Reason           string
+	ExternalUpstream bool
 }
 
 func Evaluate(detail store.IncidentDetail, definitions []Rule) []Decision {

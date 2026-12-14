@@ -2152,6 +2152,31 @@ components:
           items:
             type: string
             maxLength: 200
+        dependency_edges:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [workload, upstream_kind, upstream]
+            properties:
+              namespace:
+                type: string
+                maxLength: 200
+              workload:
+                type: string
+                maxLength: 200
+              upstream_kind:
+                type: string
+                enum: [middleware, workload]
+              upstream:
+                type: string
+                maxLength: 200
+              upstream_namespace:
+                type: string
+                maxLength: 200
+              reason:
+                type: string
+                maxLength: 200
         known_quirks:
           type: array
           maxItems: 20

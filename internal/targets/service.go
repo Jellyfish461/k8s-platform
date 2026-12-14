@@ -364,13 +364,46 @@ func normalizeClusterProfile(profile *store.ClusterProfile) *store.ClusterProfil
 	profile.MaintenancePlan = strings.TrimSpace(profile.MaintenancePlan)
 	profile.KeyWorkloads = normalizeStringList(profile.KeyWorkloads)
 	profile.Dependencies = normalizeStringList(profile.Dependencies)
+	profile.DependencyEdges = normalizeDependencyEdges(profile.DependencyEdges)
 	profile.KnownQuirks = normalizeStringList(profile.KnownQuirks)
 	if profile.Purpose == "" && profile.Environment == "" && profile.Owner == "" &&
 		profile.OnCall == "" && profile.MaintenancePlan == "" &&
-		len(profile.KeyWorkloads) == 0 && len(profile.Dependencies) == 0 && len(profile.KnownQuirks) == 0 {
+		len(profile.KeyWorkloads) == 0 && len(profile.Dependencies) == 0 &&
+		len(profile.DependencyEdges) == 0 && len(profile.KnownQuirks) == 0 {
 		return nil
 	}
 	return profile
+}
+
+func normalizeDependencyEdges(edges []store.DependencyEdge) []store.DependencyEdge {
+	result := make([]store.DependencyEdge, 0, len(edges))
+	seen := make(map[string]struct{}, len(edges))
+	for _, edge := range edges {
+		edge.Namespace = strings.TrimSpace(edge.Namespace)
+		edge.Workload = strings.TrimSpace(edge.Workload)
+		edge.UpstreamKind = strings.ToLower(strings.TrimSpace(edge.UpstreamKind))
+		if edge.UpstreamKind == "" {
+			edge.UpstreamKind = "middleware"
+		}
+		edge.Upstream = strings.TrimSpace(edge.Upstream)
+		edge.UpstreamNamespace = strings.TrimSpace(edge.UpstreamNamespace)
+		if edge.UpstreamKind == "workload" && edge.UpstreamNamespace == "" {
+			edge.UpstreamNamespace = edge.Namespace
+		}
+		edge.Reason = strings.TrimSpace(edge.Reason)
+		if edge.Workload == "" || edge.Upstream == "" {
+			continue
+		}
+		key := strings.Join([]string{
+			edge.Namespace, edge.Workload, edge.UpstreamKind, edge.Upstream, edge.UpstreamNamespace,
+		}, "\x00")
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		result = append(result, edge)
+	}
+	return result
 }
 
 func normalizeStringList(values []string) []string {
@@ -416,6 +449,30 @@ func validateClusterProfile(profile *store.ClusterProfile) error {
 		for _, value := range values {
 			if len([]rune(value)) > 200 {
 				return fmt.Errorf("集群档案 %s 单项超过 200 字", field)
+			}
+		}
+	}
+	if len(profile.DependencyEdges) > 50 {
+		return errors.New("集群档案 dependency_edges 最多 50 项")
+	}
+	for _, edge := range profile.DependencyEdges {
+		if edge.Workload == "" || edge.Upstream == "" {
+			return errors.New("集群档案 dependency_edges 需要 workload 与 upstream")
+		}
+		switch edge.UpstreamKind {
+		case "middleware", "workload":
+		default:
+			return fmt.Errorf("集群档案 dependency_edges.upstream_kind 不支持 %q", edge.UpstreamKind)
+		}
+		for field, value := range map[string]string{
+			"namespace":          edge.Namespace,
+			"workload":           edge.Workload,
+			"upstream":           edge.Upstream,
+			"upstream_namespace": edge.UpstreamNamespace,
+			"reason":             edge.Reason,
+		} {
+			if len([]rune(value)) > 200 {
+				return fmt.Errorf("集群档案 dependency_edges.%s 超过 200 字", field)
 			}
 		}
 	}

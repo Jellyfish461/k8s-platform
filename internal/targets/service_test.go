@@ -93,3 +93,29 @@ func TestValidateInput(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeAndValidateDependencyEdges(t *testing.T) {
+	profile := normalizeClusterProfile(&store.ClusterProfile{
+		DependencyEdges: []store.DependencyEdge{
+			{Namespace: " business ", Workload: " checkout-api ", UpstreamKind: " MIDDLEWARE ", Upstream: " order-mysql "},
+			{Namespace: "business", Workload: "checkout-api", UpstreamKind: "middleware", Upstream: "order-mysql"},
+			{Namespace: "business", Workload: "checkout-api", UpstreamKind: "workload", Upstream: "order-api"},
+		},
+	})
+	if profile == nil || len(profile.DependencyEdges) != 2 {
+		t.Fatalf("normalized edges = %+v", profile)
+	}
+	if profile.DependencyEdges[0].UpstreamKind != "middleware" {
+		t.Fatalf("upstream kind = %q", profile.DependencyEdges[0].UpstreamKind)
+	}
+	if profile.DependencyEdges[1].UpstreamNamespace != "business" {
+		t.Fatalf("workload upstream namespace = %q", profile.DependencyEdges[1].UpstreamNamespace)
+	}
+	if err := validateClusterProfile(profile); err != nil {
+		t.Fatalf("valid profile rejected: %v", err)
+	}
+	profile.DependencyEdges[0].UpstreamKind = "database"
+	if err := validateClusterProfile(profile); err == nil {
+		t.Fatal("expected unsupported upstream kind to be rejected")
+	}
+}

@@ -368,6 +368,16 @@ export function liveContextText(request: RunRequest): string {
       if (profile.dependencies?.length) {
         lines.push(`  依赖中间件：${profile.dependencies.join("、")}`);
       }
+      if (profile.dependency_edges?.length) {
+        const edges = profile.dependency_edges.map((edge) => {
+          const downstream = [edge.namespace, edge.workload].filter(Boolean).join("/");
+          const upstream = edge.upstream_kind === "workload"
+            ? [edge.upstream_namespace, edge.upstream].filter(Boolean).join("/")
+            : edge.upstream;
+          return `${downstream} -> ${edge.upstream_kind}:${upstream}`;
+        });
+        lines.push(`  依赖声明：${edges.join("；")}`);
+      }
       if (profile.known_quirks?.length) {
         lines.push(`  已知怪癖：${profile.known_quirks.join("、")}`);
       }

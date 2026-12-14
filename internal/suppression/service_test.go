@@ -116,6 +116,142 @@ func TestApplyIgnoresClosedIncident(t *testing.T) {
 	}
 }
 
+func TestApplySuppressesDownstreamWhenMiddlewareUnhealthy(t *testing.T) {
+	detail := store.IncidentDetail{
+		Incident: store.Incident{
+			ID: "inc-downstream", Status: "open", Severity: "critical",
+			TargetID: "tgt-business", Namespace: "business", Workload: "checkout-api",
+		},
+		Signals: []store.Signal{{
+			ID: "sig-downstream", IncidentID: "inc-downstream", Kind: "alert",
+			Name: "HTTPErrorRateHigh", Severity: "critical", Status: "active",
+			Namespace: "business", Workload: "checkout-api",
+		}},
+	}
+	dependencies := &fakeDependencyStore{
+		targets: map[string]store.Target{
+			"tgt-business": {
+				ID: "tgt-business", Kind: "cluster", Status: "connected",
+				Profile: &store.ClusterProfile{DependencyEdges: []store.DependencyEdge{{
+					Namespace: "business", Workload: "checkout-api",
+					UpstreamKind: "middleware", Upstream: "order-mysql",
+				}}},
+			},
+			"tgt-mysql": {
+				ID: "tgt-mysql", Name: "order-mysql", Kind: "middleware",
+				Type: "mysql", ClusterID: "tgt-business", Status: "degraded",
+			},
+		},
+	}
+	suppressions := &fakeSuppressionStore{}
+	service := NewService(
+		fakeIncidentReader{detail: detail},
+		&fakeRuleStore{},
+		suppressions,
+		WithDependencies(dependencies),
+	)
+	if err := service.Apply(context.Background(), "inc-downstream"); err != nil {
+		t.Fatalf("apply suppression: %v", err)
+	}
+	if len(suppressions.updates) != 1 {
+		t.Fatalf("updates = %+v, want 1", suppressions.updates)
+	}
+	update := suppressions.updates[0]
+	if update.SignalID != "sig-downstream" || update.SuppressedBy != "tgt-mysql" {
+		t.Fatalf("unexpected dependency suppression: %+v", update)
+	}
+	if update.Reason == "" {
+		t.Fatal("expected dependency suppression reason")
+	}
+}
+
+func TestApplyIgnoresDependencyWhenUpstreamHealthy(t *testing.T) {
+	detail := store.IncidentDetail{
+		Incident: store.Incident{
+			ID: "inc-downstream", Status: "open", Severity: "critical",
+			TargetID: "tgt-business", Namespace: "business", Workload: "checkout-api",
+		},
+		Signals: []store.Signal{{
+			ID: "sig-downstream", IncidentID: "inc-downstream", Kind: "alert",
+			Name: "HTTPErrorRateHigh", Severity: "critical", Status: "active",
+			Namespace: "business", Workload: "checkout-api",
+		}},
+	}
+	dependencies := &fakeDependencyStore{
+		targets: map[string]store.Target{
+			"tgt-business": {
+				ID: "tgt-business", Kind: "cluster", Status: "connected",
+				Profile: &store.ClusterProfile{DependencyEdges: []store.DependencyEdge{{
+					Namespace: "business", Workload: "checkout-api",
+					UpstreamKind: "middleware", Upstream: "order-mysql",
+				}}},
+			},
+			"tgt-mysql": {
+				ID: "tgt-mysql", Name: "order-mysql", Kind: "middleware",
+				Type: "mysql", ClusterID: "tgt-business", Status: "connected",
+			},
+		},
+	}
+	suppressions := &fakeSuppressionStore{}
+	service := NewService(
+		fakeIncidentReader{detail: detail},
+		&fakeRuleStore{},
+		suppressions,
+		WithDependencies(dependencies),
+	)
+	if err := service.Apply(context.Background(), "inc-downstream"); err != nil {
+		t.Fatalf("apply suppression: %v", err)
+	}
+	if len(suppressions.updates) != 0 {
+		t.Fatalf("updates = %+v, want none", suppressions.updates)
+	}
+}
+
+func TestApplySuppressesDownstreamWhenUpstreamWorkloadIncidentActive(t *testing.T) {
+	detail := store.IncidentDetail{
+		Incident: store.Incident{
+			ID: "inc-downstream", Status: "open", Severity: "warning",
+			TargetID: "tgt-business", Namespace: "business", Workload: "checkout-api",
+		},
+		Signals: []store.Signal{{
+			ID: "sig-downstream", IncidentID: "inc-downstream", Kind: "alert",
+			Name: "HTTPErrorRateHigh", Severity: "warning", Status: "active",
+			Namespace: "business", Workload: "checkout-api",
+		}},
+	}
+	dependencies := &fakeDependencyStore{
+		targets: map[string]store.Target{
+			"tgt-business": {
+				ID: "tgt-business", Kind: "cluster", Status: "connected",
+				Profile: &store.ClusterProfile{DependencyEdges: []store.DependencyEdge{{
+					Namespace: "business", Workload: "checkout-api",
+					UpstreamKind: "workload", Upstream: "order-api",
+					UpstreamNamespace: "business",
+				}}},
+			},
+		},
+		incidents: store.IncidentPage{Items: []store.Incident{{
+			ID: "inc-upstream", Status: "open", Namespace: "business", Workload: "order-api",
+		}}},
+	}
+	suppressions := &fakeSuppressionStore{}
+	service := NewService(
+		fakeIncidentReader{detail: detail},
+		&fakeRuleStore{},
+		suppressions,
+		WithDependencies(dependencies),
+	)
+	if err := service.Apply(context.Background(), "inc-downstream"); err != nil {
+		t.Fatalf("apply suppression: %v", err)
+	}
+	if len(suppressions.updates) != 1 {
+		t.Fatalf("updates = %+v, want 1", suppressions.updates)
+	}
+	if suppressions.updates[0].SuppressedBy != "inc-upstream" {
+		t.Fatalf("unexpected upstream incident: %+v", suppressions.updates[0])
+	}
+}
+
 type fakeIncidentReader struct {
 	detail store.IncidentDetail
 	err    error
@@ -162,6 +298,34 @@ func (s *fakeSuppressionStore) ApplySignalSuppressions(
 	s.called = true
 	s.updates = append([]store.SignalSuppression{}, updates...)
 	return store.Incident{}, nil
+}
+
+type fakeDependencyStore struct {
+	targets   map[string]store.Target
+	incidents store.IncidentPage
+}
+
+func (s *fakeDependencyStore) GetTarget(_ context.Context, id string) (store.Target, error) {
+	target, ok := s.targets[id]
+	if !ok {
+		return store.Target{}, store.ErrNotFound
+	}
+	return target, nil
+}
+
+func (s *fakeDependencyStore) ListTargets(_ context.Context, filter store.TargetFilter) (store.TargetPage, error) {
+	items := make([]store.Target, 0, len(s.targets))
+	for _, target := range s.targets {
+		if filter.Kind != "" && target.Kind != filter.Kind {
+			continue
+		}
+		items = append(items, target)
+	}
+	return store.TargetPage{Items: items, Total: len(items), Page: 1, PageSize: len(items)}, nil
+}
+
+func (s *fakeDependencyStore) ListIncidents(context.Context, store.IncidentFilter) (store.IncidentPage, error) {
+	return s.incidents, nil
 }
 
 func stringPointer(value string) *string {

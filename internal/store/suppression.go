@@ -227,14 +227,17 @@ func planSignalSuppressions(signals []Signal, updates []SignalSuppression) []Sig
 		if !ok || target.Status != "active" || target.Suppressed {
 			continue
 		}
-		upstream, ok := byID[upstreamID]
-		if !ok || upstream.Status != "active" || upstream.Suppressed {
-			continue
+		if !update.ExternalUpstream {
+			upstream, ok := byID[upstreamID]
+			if !ok || upstream.Status != "active" || upstream.Suppressed {
+				continue
+			}
 		}
 		candidates = append(candidates, SignalSuppression{
-			SignalID:     targetID,
-			SuppressedBy: upstreamID,
-			Reason:       strings.TrimSpace(update.Reason),
+			SignalID:         targetID,
+			SuppressedBy:     upstreamID,
+			Reason:           strings.TrimSpace(update.Reason),
+			ExternalUpstream: update.ExternalUpstream,
 		})
 		pendingTargets[targetID] = true
 	}
@@ -252,7 +255,7 @@ func planSignalSuppressions(signals []Signal, updates []SignalSuppression) []Sig
 			if suppressedTargets[candidate.SuppressedBy] {
 				continue
 			}
-			if pendingTargets[candidate.SuppressedBy] {
+			if !candidate.ExternalUpstream && pendingTargets[candidate.SuppressedBy] {
 				next = append(next, candidate)
 				continue
 			}

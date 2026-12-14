@@ -22,7 +22,8 @@ type SuppressionRuleRecord struct {
 }
 
 type SignalSuppression struct {
-	SignalID     string
-	SuppressedBy string
-	Reason       string
+	SignalID         string
+	SuppressedBy     string
+	Reason           string
+	ExternalUpstream bool
 }

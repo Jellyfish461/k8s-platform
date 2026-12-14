@@ -309,7 +309,11 @@ func setStrictClusterProfile(ctx context.Context, repository *store.Postgres) er
 			OnCall:       "strict-profile-oncall",
 			KeyWorkloads: []string{"checkout-api"},
 			Dependencies: []string{"Redis 订单缓存"},
-			KnownQuirks:  []string{"strict-profile-quirk 发布后预热"},
+			DependencyEdges: []store.DependencyEdge{{
+				Namespace: "business", Workload: "checkout-api",
+				UpstreamKind: "middleware", Upstream: "strict-dependency-edge-order-mysql",
+			}},
+			KnownQuirks: []string{"strict-profile-quirk 发布后预热"},
 		},
 	})
 	return err
@@ -1218,6 +1222,7 @@ func (e *strictEnvironment) verifyClusterAwareness(t *testing.T) {
 		"strict-profile-owner",
 		"strict-profile-oncall",
 		"strict-profile-quirk",
+		"strict-dependency-edge-order-mysql",
 	} {
 		if e.llm.requestsCount(marker) == 0 {
 			t.Fatalf("LLM prompt did not include cluster profile marker %s", marker)

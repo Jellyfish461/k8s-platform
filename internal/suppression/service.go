@@ -29,10 +29,17 @@ type SuppressionStore interface {
 	) (store.Incident, error)
 }
 
+type DependencyStore interface {
+	GetTarget(ctx context.Context, id string) (store.Target, error)
+	ListTargets(ctx context.Context, filter store.TargetFilter) (store.TargetPage, error)
+	ListIncidents(ctx context.Context, filter store.IncidentFilter) (store.IncidentPage, error)
+}
+
 type Service struct {
 	incidents    IncidentReader
 	rules        RuleStore
 	suppressions SuppressionStore
+	dependencies DependencyStore
 	maxSeverity  func(...string) string
 	logger       *slog.Logger
 }
@@ -52,6 +59,12 @@ func WithLogger(logger *slog.Logger) Option {
 		if logger != nil {
 			service.logger = logger
 		}
+	}
+}
+
+func WithDependencies(store DependencyStore) Option {
+	return func(service *Service) {
+		service.dependencies = store
 	}
 }
 
@@ -121,6 +134,11 @@ func (s *Service) Apply(ctx context.Context, incidentID string) error {
 		definitions = append(definitions, rule)
 	}
 	decisions := Evaluate(detail, definitions)
+	if dependencyDecisions, err := s.dependencyDecisions(ctx, detail); err != nil {
+		s.logger.Warn("evaluate dependency suppressions failed", "incident", incidentID, "error", err)
+	} else {
+		decisions = mergeDecisions(decisions, dependencyDecisions)
+	}
 	suppressed := make(map[string]struct{}, len(decisions))
 	for _, decision := range decisions {
 		suppressed[decision.SignalID] = struct{}{}
@@ -151,9 +169,10 @@ func (s *Service) Apply(ctx context.Context, incidentID string) error {
 	updates := make([]store.SignalSuppression, 0, len(decisions))
 	for _, decision := range decisions {
 		updates = append(updates, store.SignalSuppression{
-			SignalID:     decision.SignalID,
-			SuppressedBy: decision.SuppressedBy,
-			Reason:       decision.Reason,
+			SignalID:         decision.SignalID,
+			SuppressedBy:     decision.SuppressedBy,
+			Reason:           decision.Reason,
+			ExternalUpstream: decision.ExternalUpstream,
 		})
 	}
 	if _, err := s.suppressions.ApplySignalSuppressions(ctx, incidentID, updates, s.maxSeverity); err != nil {

@@ -63,6 +63,7 @@ func NewConvergence(options ConvergenceOptions) (*Convergence, error) {
 			options.Repository,
 			options.Repository,
 			suppression.WithMaxSeverity(options.Config.MaxSeverity),
+			suppression.WithDependencies(options.Repository),
 		),
 		PodResolver: podResolver,
 	}

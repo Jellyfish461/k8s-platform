@@ -10,14 +10,26 @@ type TargetSecretRef struct {
 }
 
 type ClusterProfile struct {
-	Purpose         string   `json:"purpose,omitempty"`
-	Environment     string   `json:"environment,omitempty"`
-	Owner           string   `json:"owner,omitempty"`
-	OnCall          string   `json:"oncall,omitempty"`
-	KeyWorkloads    []string `json:"key_workloads,omitempty"`
-	Dependencies    []string `json:"dependencies,omitempty"`
-	KnownQuirks     []string `json:"known_quirks,omitempty"`
-	MaintenancePlan string   `json:"maintenance_plan,omitempty"`
+	Purpose         string           `json:"purpose,omitempty"`
+	Environment     string           `json:"environment,omitempty"`
+	Owner           string           `json:"owner,omitempty"`
+	OnCall          string           `json:"oncall,omitempty"`
+	KeyWorkloads    []string         `json:"key_workloads,omitempty"`
+	Dependencies    []string         `json:"dependencies,omitempty"`
+	DependencyEdges []DependencyEdge `json:"dependency_edges,omitempty"`
+	KnownQuirks     []string         `json:"known_quirks,omitempty"`
+	MaintenancePlan string           `json:"maintenance_plan,omitempty"`
+}
+
+// DependencyEdge declares that a workload depends on a middleware target or
+// another workload. The first version drives suppression, not incident grouping.
+type DependencyEdge struct {
+	Namespace         string `json:"namespace,omitempty"`
+	Workload          string `json:"workload"`
+	UpstreamKind      string `json:"upstream_kind"`
+	Upstream          string `json:"upstream"`
+	UpstreamNamespace string `json:"upstream_namespace,omitempty"`
+	Reason            string `json:"reason,omitempty"`
 }
 
 type Target struct {

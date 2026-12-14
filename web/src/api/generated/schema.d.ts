@@ -1091,6 +1091,15 @@ export interface components {
             oncall?: string;
             key_workloads?: string[];
             dependencies?: string[];
+            dependency_edges?: {
+                namespace?: string;
+                workload: string;
+                /** @enum {string} */
+                upstream_kind: "middleware" | "workload";
+                upstream: string;
+                upstream_namespace?: string;
+                reason?: string;
+            }[];
             known_quirks?: string[];
             maintenance_plan?: string;
         };
