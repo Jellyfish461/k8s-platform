@@ -51,6 +51,33 @@ func TestKnowledgeGoldenBaseline(t *testing.T) {
 	repository := teststore.Repository(t)
 	ctx := context.Background()
 	service := NewService(repository, nil, time.Second)
+	rerankConfigured := false
+	rerankBaseURL := strings.TrimSpace(os.Getenv("RERANK_BASE_URL"))
+	if rerankBaseURL == "" {
+		rerankBaseURL = strings.TrimSpace(os.Getenv("EMBEDDING_BASE_URL"))
+	}
+	rerankModel := strings.TrimSpace(os.Getenv("RERANK_MODEL"))
+	if rerankModel == "" {
+		rerankModel = "BAAI/bge-reranker-v2-m3"
+	}
+	if rerankBaseURL != "" {
+		rerankAPIKey := strings.TrimSpace(os.Getenv("RERANK_API_KEY"))
+		if rerankAPIKey == "" {
+			rerankAPIKey = strings.TrimSpace(os.Getenv("EMBEDDING_API_KEY"))
+		}
+		reranker := NewOpenAIReranker(rerankBaseURL, rerankAPIKey, rerankModel)
+		if rawTimeout := strings.TrimSpace(os.Getenv("RERANK_TIMEOUT")); rawTimeout != "" {
+			rerankAwait, err := time.ParseDuration(rawTimeout)
+			if err != nil || rerankAwait <= 0 {
+				t.Fatalf("invalid RERANK_TIMEOUT %q", rawTimeout)
+			}
+			reranker.client.Timeout = rerankAwait
+			service.rerankAwait = rerankAwait
+		}
+		service.WithReranker(reranker)
+		rerankConfigured = true
+	}
+	t.Logf("knowledge golden rerank: enabled=%v model=%s", rerankConfigured, rerankModel)
 	ids := make(map[string]string, len(fixture.Entries))
 	for _, entry := range fixture.Entries {
 		created, err := service.Create(ctx, store.KnowledgeInput{
@@ -106,6 +133,9 @@ func TestKnowledgeGoldenBaseline(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatalf("search golden case %s: %v", goldenCase.ID, err)
+		}
+		if rerankConfigured && strings.Contains(page.Warning, "重排") {
+			t.Fatalf("rerank failed for golden case %s: %s", goldenCase.ID, page.Warning)
 		}
 		rank := 0
 		for index, entry := range page.Items {

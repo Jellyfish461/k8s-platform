@@ -110,7 +110,20 @@ func run() error {
 	if embeddingBaseURL := env("EMBEDDING_BASE_URL", ""); embeddingBaseURL != "" && env("EMBEDDING_MODEL", "") != "" {
 		embedder = knowledge.NewOpenAIEmbedder(embeddingBaseURL, env("EMBEDDING_API_KEY", ""), env("EMBEDDING_MODEL", ""))
 	}
+	var reranker knowledge.Reranker
+	rerankBaseURL := env("RERANK_BASE_URL", env("EMBEDDING_BASE_URL", ""))
+	rerankModel := env("RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
+	if rerankBaseURL != "" && rerankModel != "" {
+		reranker = knowledge.NewOpenAIReranker(
+			rerankBaseURL,
+			env("RERANK_API_KEY", env("EMBEDDING_API_KEY", "")),
+			rerankModel,
+		)
+	}
 	knowledgeService := knowledge.NewService(repository, embedder, 5*time.Second)
+	if reranker != nil {
+		knowledgeService.WithReranker(reranker)
+	}
 
 	addr := env("MCP_HTTP_ADDR", ":8081")
 	version := env("MCP_VERSION", buildinfo.Version)

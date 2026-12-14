@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -19,11 +21,17 @@ const (
 	StatusDraft     = "draft"
 	StatusPublished = "published"
 
-	promptBodyRunes = 6000
+	promptBodyRunes  = 6000
+	rerankCandidates = 30
+	rerankTimeout    = 15 * time.Second
 )
 
 type Embedder interface {
 	Embed(ctx context.Context, text string) ([]float32, error)
+}
+
+type Reranker interface {
+	Rerank(ctx context.Context, query string, documents []string) ([]float64, error)
 }
 
 type DraftGenerator interface {
@@ -48,6 +56,8 @@ type Service struct {
 	repo           Store
 	embedder       Embedder
 	embeddingAwait time.Duration
+	reranker       Reranker
+	rerankAwait    time.Duration
 	drafter        DraftGenerator
 	incidents      IncidentReader
 }
@@ -56,7 +66,17 @@ func NewService(repo Store, embedder Embedder, embeddingAwait time.Duration) *Se
 	if embeddingAwait <= 0 {
 		embeddingAwait = 5 * time.Second
 	}
-	return &Service{repo: repo, embedder: embedder, embeddingAwait: embeddingAwait}
+	return &Service{
+		repo:           repo,
+		embedder:       embedder,
+		embeddingAwait: embeddingAwait,
+		rerankAwait:    rerankTimeout,
+	}
+}
+
+func (s *Service) WithReranker(reranker Reranker) *Service {
+	s.reranker = reranker
+	return s
 }
 
 func (s *Service) WithDrafter(drafter DraftGenerator) *Service {
@@ -115,25 +135,133 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 
 func (s *Service) Search(ctx context.Context, filter store.KnowledgeFilter) (store.KnowledgePage, error) {
 	normalizeFilter(&filter)
-	warning := ""
+	warnings := make([]string, 0, 2)
 	if strings.TrimSpace(filter.Query) != "" && s.embedder != nil {
 		embedCtx, cancel := context.WithTimeout(ctx, s.embeddingAwait)
 		embedding, err := s.embedder.Embed(embedCtx, searchInput(filter.Query))
 		cancel()
 		if err != nil {
-			warning = "语义检索暂不可用，已降级为结构化与全文召回"
+			warnings = append(warnings, "语义检索暂不可用，已降级为结构化与全文召回")
 		} else {
 			filter.Embedding = embedding
 		}
 	}
-	result, err := s.repo.SearchKnowledge(ctx, filter)
+	page, pageSize := normalizeSearchPage(filter.Page, filter.PageSize)
+	filter.Page = page
+	filter.PageSize = pageSize
+	rerankQuery := strings.TrimSpace(filter.Query)
+	offset := (page - 1) * pageSize
+	useRerank := rerankQuery != "" && s.reranker != nil && offset < rerankCandidates
+
+	var (
+		result store.KnowledgePage
+		err    error
+	)
+	if !useRerank {
+		result, err = s.repo.SearchKnowledge(ctx, filter)
+	} else {
+		candidateFilter := filter
+		candidateFilter.Page = 1
+		candidateFilter.PageSize = min(100, max(rerankCandidates, offset+pageSize))
+		result, err = s.repo.SearchKnowledge(ctx, candidateFilter)
+		if err == nil {
+			candidateCount := min(rerankCandidates, len(result.Items))
+			scores, rerankErr := s.rerank(ctx, rerankQuery, result.Items[:candidateCount])
+			if rerankErr != nil {
+				warnings = append(warnings, "重排服务暂不可用，已降级为融合排序")
+			} else {
+				applyRerankScores(result.Items[:candidateCount], scores)
+			}
+			if offset >= len(result.Items) {
+				result.Items = []store.KnowledgeEntry{}
+			} else {
+				result.Items = result.Items[offset:min(offset+pageSize, len(result.Items))]
+			}
+			result.Page = page
+			result.PageSize = pageSize
+		}
+	}
 	if err != nil {
 		return store.KnowledgePage{}, err
 	}
-	if warning != "" {
-		result.Warning = warning
+	if len(warnings) > 0 {
+		joined := strings.Join(warnings, "；")
+		if result.Warning != "" {
+			result.Warning += "；" + joined
+		} else {
+			result.Warning = joined
+		}
 	}
 	return result, nil
+}
+
+func normalizeSearchPage(page, pageSize int) (int, int) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+	return page, pageSize
+}
+
+func (s *Service) rerank(ctx context.Context, query string, entries []store.KnowledgeEntry) ([]float64, error) {
+	documents := make([]string, len(entries))
+	for index, entry := range entries {
+		documents[index] = rerankDocument(entry)
+	}
+	rerankCtx, cancel := context.WithTimeout(ctx, s.rerankAwait)
+	defer cancel()
+	scores, err := s.reranker.Rerank(rerankCtx, query, documents)
+	if err != nil {
+		return nil, err
+	}
+	if len(scores) != len(documents) {
+		return nil, fmt.Errorf("reranker returned %d scores for %d documents", len(scores), len(documents))
+	}
+	for _, score := range scores {
+		if math.IsNaN(score) || math.IsInf(score, 0) {
+			return nil, errors.New("reranker returned a non-finite score")
+		}
+	}
+	return scores, nil
+}
+
+func rerankDocument(entry store.KnowledgeEntry) string {
+	parts := make([]string, 0, 3)
+	if title := strings.TrimSpace(entry.Title); title != "" {
+		parts = append(parts, title)
+	}
+	if summary := strings.TrimSpace(entry.Summary); summary != "" {
+		parts = append(parts, summary)
+	}
+	body := strings.TrimSpace(entry.Snippet)
+	if body == "" {
+		body = strings.TrimSpace(entry.Body)
+	}
+	if body != "" {
+		runes := []rune(body)
+		if len(runes) > 1200 {
+			body = string(runes[:1200])
+		}
+		parts = append(parts, body)
+	}
+	return strings.Join(parts, "\n")
+}
+
+func applyRerankScores(entries []store.KnowledgeEntry, scores []float64) {
+	reordered := make([]store.KnowledgeEntry, len(entries))
+	copy(reordered, entries)
+	for index := range reordered {
+		reordered[index].Score = scores[index]
+	}
+	sort.SliceStable(reordered, func(left, right int) bool {
+		return reordered[left].Score > reordered[right].Score
+	})
+	copy(entries, reordered)
 }
 
 func (s *Service) PromptRefs(ctx context.Context, refs []string) ([]store.KnowledgeEntry, error) {
