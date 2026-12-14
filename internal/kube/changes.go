@@ -15,7 +15,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/tools/cache"
 
@@ -566,13 +565,13 @@ func eventChangeOccurredAt(event *corev1.Event) time.Time {
 		return time.Now().UTC()
 	}
 	if !event.LastTimestamp.Time.IsZero() {
-		return event.LastTimestamp.Time.UTC()
+		return event.LastTimestamp.UTC()
 	}
 	if !event.EventTime.Time.IsZero() {
-		return event.EventTime.Time.UTC()
+		return event.EventTime.UTC()
 	}
 	if !event.CreationTimestamp.Time.IsZero() {
-		return event.CreationTimestamp.Time.UTC()
+		return event.CreationTimestamp.UTC()
 	}
 	return time.Now().UTC()
 }
@@ -649,11 +648,4 @@ func isWatchedEventChange(event *corev1.Event) bool {
 		namespace = event.Namespace
 	}
 	return event.InvolvedObject.Kind == "Node" || watchNamespace(namespace)
-}
-
-func changeObjectMeta(value metav1.Object) (string, string) {
-	if value == nil {
-		return "", ""
-	}
-	return value.GetNamespace(), value.GetName()
 }
