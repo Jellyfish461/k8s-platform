@@ -92,7 +92,7 @@ func (s *server) putNotificationSettings(c *gin.Context) {
 func validateWebhookURL(value string) error {
 	parsed, err := url.Parse(value)
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return errors.New("Webhook 地址必须是合法的 http 或 https URL")
+		return errors.New("webhook 地址必须是合法的 http 或 https URL")
 	}
 	return nil
 }

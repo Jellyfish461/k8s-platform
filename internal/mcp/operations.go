@@ -385,7 +385,7 @@ func (s *Server) acquireNamespaceSlot(ctx context.Context, namespace string, lim
 	s.slotsMu.Lock()
 	slots := s.namespaceSlots[namespace]
 	if slots == nil || cap(slots) != limit {
-		if slots == nil || len(slots) == 0 {
+		if len(slots) == 0 {
 			slots = make(chan struct{}, limit)
 			s.namespaceSlots[namespace] = slots
 		}
