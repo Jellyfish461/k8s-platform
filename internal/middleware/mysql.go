@@ -128,7 +128,7 @@ func (collector *MySQLCollector) read(ctx context.Context, target store.Target, 
 	pingCtx, cancelPing := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelPing()
 	if err := database.PingContext(pingCtx); err != nil {
-		return mysqlReading{}, fmt.Errorf("MySQL 连接失败: %w", redactError(err, credentials))
+		return mysqlReading{}, fmt.Errorf("mysql 连接失败: %w", redactError(err, credentials))
 	}
 
 	queryCtx, cancelQuery := context.WithTimeout(ctx, 10*time.Second)

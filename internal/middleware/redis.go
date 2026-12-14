@@ -101,14 +101,14 @@ func (collector *RedisCollector) read(ctx context.Context, target store.Target, 
 	pingCtx, cancelPing := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelPing()
 	if err := client.Ping(pingCtx).Err(); err != nil {
-		return redisReading{}, fmt.Errorf("Redis PING failed: %w", err)
+		return redisReading{}, fmt.Errorf("redis PING failed: %w", err)
 	}
 
 	infoCtx, cancelInfo := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelInfo()
 	info, err := client.Info(infoCtx, "memory", "clients", "stats").Result()
 	if err != nil {
-		return redisReading{}, fmt.Errorf("Redis INFO failed: %w", redactError(err, credentials))
+		return redisReading{}, fmt.Errorf("redis INFO failed: %w", redactError(err, credentials))
 	}
 	fields := parseRedisInfo(info)
 	used, maximum := atoi(fields["used_memory"]), atoi(fields["maxmemory"])

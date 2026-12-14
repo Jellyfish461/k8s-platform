@@ -416,7 +416,7 @@ func registerToolHandler[T any](name string, handler func(*Server, context.Conte
 	operations.AttachToolHandler(name, func(ctx context.Context, runtime any, arguments json.RawMessage, operationID string) (operations.ToolResult, string, error) {
 		server, ok := runtime.(*Server)
 		if !ok {
-			return operations.ToolResult{}, "", fmt.Errorf("MCP runtime type mismatch")
+			return operations.ToolResult{}, "", fmt.Errorf("mcp runtime type mismatch")
 		}
 		var args T
 		if err := json.Unmarshal(arguments, &args); err != nil {
