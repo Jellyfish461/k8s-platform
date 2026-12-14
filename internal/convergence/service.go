@@ -10,6 +10,7 @@ import (
 
 	"k8s-platform/internal/notify"
 	"k8s-platform/internal/store"
+	"k8s-platform/internal/suppression"
 )
 
 type Service struct {
@@ -33,6 +34,7 @@ type Diagnoser interface {
 
 type Suppressor interface {
 	Apply(ctx context.Context, incidentID string) error
+	ResolveDependency(ctx context.Context, targetID, namespace, workload string) (suppression.DependencyMatch, bool, error)
 }
 
 type PodResolver interface {
@@ -56,6 +58,7 @@ type Repository interface {
 	RecordSignalHit(ctx context.Context, signalID string, lastSeen, windowStart time.Time, signalSeverity, incidentSeverity string) (store.Signal, store.Incident, error)
 	FindGroupIncident(ctx context.Context, alert store.AlertInput, groupKey string, since time.Time) (store.Incident, error)
 	AttachSignalToIncident(ctx context.Context, alert store.AlertInput, incidentID string, observedAt time.Time, incidentSeverity string) (store.Incident, store.Signal, error)
+	AttachSuppressedSignalToIncident(ctx context.Context, alert store.AlertInput, incidentID string, observedAt time.Time, suppressedBy, reason string, maxSeverity func(...string) string) (store.Incident, store.Signal, error)
 	FindPreviousIncident(ctx context.Context, alert store.AlertInput, groupKey string) (store.Incident, error)
 	CreateIncidentWithSignal(ctx context.Context, alert store.AlertInput, groupKey string, linkedIncidentIDs []string, observedAt time.Time) (store.Incident, store.Signal, error)
 }
@@ -187,6 +190,12 @@ func (s *Service) ingestAlert(ctx context.Context, alert store.AlertInput) (stor
 		return store.AlertIngest{}, fmt.Errorf("find recent signal: %w", err)
 	}
 
+	if result, matched, err := s.attachDownstreamToUpstream(ctx, alert, now); err != nil {
+		return store.AlertIngest{}, err
+	} else if matched {
+		return result, nil
+	}
+
 	if _, err := s.SealIdle(ctx); err != nil {
 		return store.AlertIngest{}, err
 	}
@@ -280,6 +289,12 @@ func (s *Service) ingestEvent(ctx context.Context, event store.AlertInput) (stor
 		}
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return store.AlertIngest{}, fmt.Errorf("find active event signal: %w", err)
+	}
+
+	if result, matched, err := s.attachDownstreamToUpstream(ctx, event, now); err != nil {
+		return store.AlertIngest{}, err
+	} else if matched {
+		return result, nil
 	}
 
 	if _, err := s.SealIdle(ctx); err != nil {
@@ -481,6 +496,51 @@ func (s *Service) attachSignal(ctx context.Context, alert store.AlertInput, inci
 	}, now)
 	s.cacheGroupWindow(ctx, updatedIncident)
 	return store.AlertIngest{Incident: &updatedIncident, Signal: signal}, nil
+}
+
+func (s *Service) attachDownstreamToUpstream(
+	ctx context.Context,
+	alert store.AlertInput,
+	now time.Time,
+) (store.AlertIngest, bool, error) {
+	if s.suppressor == nil {
+		return store.AlertIngest{}, false, nil
+	}
+	match, matched, err := s.suppressor.ResolveDependency(ctx, alert.TargetID, alert.Namespace, alert.Workload)
+	if err != nil {
+		s.logger.Warn("resolve dependency failed",
+			"target", alert.TargetID,
+			"namespace", alert.Namespace,
+			"workload", alert.Workload,
+			"error", err,
+		)
+		return store.AlertIngest{}, false, nil
+	}
+	if !matched || strings.TrimSpace(match.UpstreamIncident) == "" {
+		return store.AlertIngest{}, false, nil
+	}
+	incident, signal, err := s.repo.AttachSuppressedSignalToIncident(
+		ctx,
+		alert,
+		match.UpstreamIncident,
+		now,
+		match.SuppressedBy,
+		match.Reason,
+		s.cfg.MaxSeverity,
+	)
+	if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrNotFound) {
+		return store.AlertIngest{}, false, nil
+	}
+	if err != nil {
+		return store.AlertIngest{}, false, fmt.Errorf("attach downstream signal to upstream incident: %w", err)
+	}
+	s.cacheFingerprintWindow(ctx, alert.Fingerprint, FingerprintWindow{
+		SignalID:    signal.ID,
+		IncidentID:  incident.ID,
+		WindowStart: now,
+		Count:       1,
+	}, now)
+	return store.AlertIngest{Incident: &incident, Signal: signal}, true, nil
 }
 
 func (s *Service) createIncident(ctx context.Context, alert store.AlertInput, now time.Time) (store.AlertIngest, error) {

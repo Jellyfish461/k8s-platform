@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +41,10 @@ func TestClusterInspectorBuildsHealthChecks(t *testing.T) {
 		}}}},
 		&corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Name: "checkout-pending", Namespace: "business", Labels: map[string]string{"app": "checkout-api"}},
+			Status:     corev1.PodStatus{Phase: corev1.PodPending},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "payments-pending", Namespace: "payments", Labels: map[string]string{"app": "payments-api"}},
 			Status:     corev1.PodStatus{Phase: corev1.PodPending},
 		},
 		&corev1.Pod{
@@ -85,6 +90,9 @@ func TestClusterInspectorBuildsHealthChecks(t *testing.T) {
 	}
 	if status := byKey["cluster.pending_workloads"].Status; status != "warn" {
 		t.Fatalf("pending status = %q", status)
+	}
+	if !strings.Contains(byKey["cluster.pending_workloads"].Summary, "payments/payments-api") {
+		t.Fatalf("pending summary missed non-business namespace: %q", byKey["cluster.pending_workloads"].Summary)
 	}
 	if status := byKey["cluster.crashloop_workloads"].Status; status != "warn" {
 		t.Fatalf("crashloop status = %q", status)

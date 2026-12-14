@@ -21,6 +21,10 @@ func Evaluate(detail store.IncidentDetail, definitions []Rule, now time.Time) st
 func EvaluateForScope(detail store.IncidentDetail, definitions []Rule, now time.Time, environment string) store.Diagnosis {
 	now = now.UTC()
 	views := signalViews(detail)
+	changes := detail.RuleChanges
+	if changes == nil {
+		changes = detail.Changes
+	}
 	hits := make([]ruleHit, 0)
 	for _, rule := range definitions {
 		if !rule.EnabledValue() {
@@ -29,7 +33,7 @@ func EvaluateForScope(detail store.IncidentDetail, definitions []Rule, now time.
 		if !rule.Scope.Matches(detail.Incident.TargetID, environment) {
 			continue
 		}
-		hit := matchRule(rule, views, detail.Changes, detail.Incident.OpenedAt)
+		hit := matchRule(rule, views, changes, detail.Incident.OpenedAt)
 		if len(hit.evidence) == 0 {
 			continue
 		}

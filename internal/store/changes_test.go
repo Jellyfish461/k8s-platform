@@ -92,6 +92,16 @@ func TestChangeEventsFilterAndIncidentWindow(t *testing.T) {
 	if len(changes) != 1 || changes[0].Summary != "镜像 checkout-api: v1 -> v2" {
 		t.Fatalf("incident changes = %+v", changes)
 	}
+	detail, err := repository.GetIncident(ctx, incident.ID)
+	if err != nil {
+		t.Fatalf("get incident detail: %v", err)
+	}
+	if len(detail.Changes) != 1 || detail.Changes[0].Summary != "镜像 checkout-api: v1 -> v2" {
+		t.Fatalf("timeline changes = %+v, want only the one-hour window", detail.Changes)
+	}
+	if len(detail.RuleChanges) != 2 {
+		t.Fatalf("rule changes = %+v, want changes within 24 hours", detail.RuleChanges)
+	}
 
 	nodeIncident := incident
 	nodeIncident.Namespace = ""

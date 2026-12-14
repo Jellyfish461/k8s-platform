@@ -15,16 +15,13 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	klabels "k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/tools/cache"
 
 	"k8s-platform/internal/store"
 )
-
-var changeNamespaces = map[string]struct{}{
-	"business":   {},
-	"middleware": {},
-}
 
 type ChangeRecorder interface {
 	RecordChange(ctx context.Context, input store.ChangeInput) (store.ChangeEvent, error)
@@ -51,42 +48,41 @@ func (w *ChangeWatcher) Run(ctx context.Context, target store.Target) error {
 	if target.Kind != "cluster" || strings.TrimSpace(target.KubeconfigPath) == "" || w.recorder == nil {
 		return nil
 	}
-	if _, err := w.recorder.DeleteChangeEventsBefore(ctx, time.Now().UTC().Add(-30*24*time.Hour)); err != nil {
-		w.logger.Warn("prune change events failed", "target", target.Name, "error", err)
-	}
+	w.prune(ctx, target)
 	client, err := w.clients.Client(target.KubeconfigPath, target.KubeContext)
 	if err != nil {
 		return err
 	}
 	factory := informers.NewSharedInformerFactory(client, 0)
 	var synced atomic.Bool
-	handleUpdate := func(kind, objectKind, namespace, name string, summary string, labels map[string]string) {
+	handleUpdate := func(kind, objectKind, namespace, name string, summary string, labels map[string]string, actor string) {
 		if !synced.Load() || summary == "" {
 			return
 		}
-		w.record(ctx, target, kind, objectKind, namespace, name, "updated", summary, labels, "")
+		w.record(ctx, target, kind, objectKind, namespace, name, "updated", summary, labels, actor, "")
 	}
-	handleAdd := func(kind, objectKind, namespace, name, summary string, labels map[string]string) {
+	handleAdd := func(kind, objectKind, namespace, name, summary string, labels map[string]string, actor string) {
 		if !synced.Load() || summary == "" {
 			return
 		}
-		w.record(ctx, target, kind, objectKind, namespace, name, "created", summary, labels, "")
+		w.record(ctx, target, kind, objectKind, namespace, name, "created", summary, labels, actor, "")
 	}
-	handleDelete := func(kind, objectKind, namespace, name string, labels map[string]string) {
+	handleDelete := func(kind, objectKind, namespace, name string, labels map[string]string, actor string) {
 		if !synced.Load() {
 			return
 		}
-		w.record(ctx, target, kind, objectKind, namespace, name, "deleted", objectKind+" 被删除", labels, "")
+		w.record(ctx, target, kind, objectKind, namespace, name, "deleted", objectKind+" 被删除", labels, actor, "")
 	}
 
 	deployments := factory.Apps().V1().Deployments().Informer()
+	deploymentLister := factory.Apps().V1().Deployments().Lister()
 	if _, err := deployments.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
 			value, ok := obj.(*appsv1.Deployment)
 			if !ok || !watchNamespace(value.Namespace) {
 				return
 			}
-			handleAdd("workload", "Deployment", value.Namespace, value.Name, workloadAddedSummary(value.Spec.Template, value.Spec.Replicas), workloadLabels(value.Labels))
+			handleAdd("workload", "Deployment", value.Namespace, value.Name, workloadAddedSummary(value.Spec.Template, value.Spec.Replicas), workloadLabels(value.Labels), objectActor(value))
 		},
 		UpdateFunc: func(oldObj, newObj any) {
 			oldValue, oldOK := oldObj.(*appsv1.Deployment)
@@ -95,12 +91,12 @@ func (w *ChangeWatcher) Run(ctx context.Context, target store.Target) error {
 				return
 			}
 			if summary := deploymentSummary(oldValue, newValue); summary != "" {
-				handleUpdate("workload", "Deployment", newValue.Namespace, newValue.Name, summary, workloadLabels(newValue.Labels))
+				handleUpdate("workload", "Deployment", newValue.Namespace, newValue.Name, summary, workloadLabels(newValue.Labels), objectActor(newValue))
 			}
 		},
 		DeleteFunc: func(obj any) {
 			if value, ok := obj.(*appsv1.Deployment); ok && watchNamespace(value.Namespace) {
-				handleDelete("workload", "Deployment", value.Namespace, value.Name, workloadLabels(value.Labels))
+				handleDelete("workload", "Deployment", value.Namespace, value.Name, workloadLabels(value.Labels), "")
 			}
 		},
 	}); err != nil {
@@ -108,13 +104,14 @@ func (w *ChangeWatcher) Run(ctx context.Context, target store.Target) error {
 	}
 
 	statefulSets := factory.Apps().V1().StatefulSets().Informer()
+	statefulSetLister := factory.Apps().V1().StatefulSets().Lister()
 	if _, err := statefulSets.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
 			value, ok := obj.(*appsv1.StatefulSet)
 			if !ok || !watchNamespace(value.Namespace) {
 				return
 			}
-			handleAdd("workload", "StatefulSet", value.Namespace, value.Name, workloadAddedSummary(value.Spec.Template, value.Spec.Replicas), workloadLabels(value.Labels))
+			handleAdd("workload", "StatefulSet", value.Namespace, value.Name, workloadAddedSummary(value.Spec.Template, value.Spec.Replicas), workloadLabels(value.Labels), objectActor(value))
 		},
 		UpdateFunc: func(oldObj, newObj any) {
 			oldValue, oldOK := oldObj.(*appsv1.StatefulSet)
@@ -123,16 +120,54 @@ func (w *ChangeWatcher) Run(ctx context.Context, target store.Target) error {
 				return
 			}
 			if summary := statefulSetSummary(oldValue, newValue); summary != "" {
-				handleUpdate("workload", "StatefulSet", newValue.Namespace, newValue.Name, summary, workloadLabels(newValue.Labels))
+				handleUpdate("workload", "StatefulSet", newValue.Namespace, newValue.Name, summary, workloadLabels(newValue.Labels), objectActor(newValue))
 			}
 		},
 		DeleteFunc: func(obj any) {
 			if value, ok := obj.(*appsv1.StatefulSet); ok && watchNamespace(value.Namespace) {
-				handleDelete("workload", "StatefulSet", value.Namespace, value.Name, workloadLabels(value.Labels))
+				handleDelete("workload", "StatefulSet", value.Namespace, value.Name, workloadLabels(value.Labels), "")
 			}
 		},
 	}); err != nil {
 		return fmt.Errorf("watch statefulsets: %w", err)
+	}
+
+	referencingWorkloads := func(namespace, name string) []string {
+		found := map[string]struct{}{}
+		if values, err := deploymentLister.Deployments(namespace).List(klabels.Everything()); err == nil {
+			for _, value := range values {
+				if podTemplateReferencesConfigMap(value.Spec.Template, name) {
+					found[value.Name] = struct{}{}
+				}
+			}
+		}
+		if values, err := statefulSetLister.StatefulSets(namespace).List(klabels.Everything()); err == nil {
+			for _, value := range values {
+				if podTemplateReferencesConfigMap(value.Spec.Template, name) {
+					found[value.Name] = struct{}{}
+				}
+			}
+		}
+		result := make([]string, 0, len(found))
+		for workload := range found {
+			result = append(result, workload)
+		}
+		sort.Strings(result)
+		return result
+	}
+	recordConfigMapChange := func(changeType, namespace, name, summary, actor string) {
+		if !synced.Load() {
+			return
+		}
+		workloads := referencingWorkloads(namespace, name)
+		if len(workloads) == 0 {
+			w.record(ctx, target, "config", "ConfigMap", namespace, name, changeType, summary, nil, actor, "")
+			return
+		}
+		for _, workload := range workloads {
+			w.record(ctx, target, "config", "ConfigMap", namespace, name, changeType, summary,
+				map[string]string{"workload": workload}, actor, "")
+		}
 	}
 
 	configMaps := factory.Core().V1().ConfigMaps().Informer()
@@ -142,7 +177,7 @@ func (w *ChangeWatcher) Run(ctx context.Context, target store.Target) error {
 			if !ok || !watchNamespace(value.Namespace) || isSystemConfigMap(value) {
 				return
 			}
-			handleAdd("config", "ConfigMap", value.Namespace, value.Name, configMapSummary(nil, value), nil)
+			recordConfigMapChange("created", value.Namespace, value.Name, configMapSummary(nil, value), objectActor(value))
 		},
 		UpdateFunc: func(oldObj, newObj any) {
 			oldValue, oldOK := oldObj.(*corev1.ConfigMap)
@@ -151,12 +186,12 @@ func (w *ChangeWatcher) Run(ctx context.Context, target store.Target) error {
 				return
 			}
 			if summary := configMapSummary(oldValue, newValue); summary != "" {
-				handleUpdate("config", "ConfigMap", newValue.Namespace, newValue.Name, summary, nil)
+				recordConfigMapChange("updated", newValue.Namespace, newValue.Name, summary, objectActor(newValue))
 			}
 		},
 		DeleteFunc: func(obj any) {
 			if value, ok := obj.(*corev1.ConfigMap); ok && watchNamespace(value.Namespace) && !isSystemConfigMap(value) {
-				handleDelete("config", "ConfigMap", value.Namespace, value.Name, nil)
+				recordConfigMapChange("deleted", value.Namespace, value.Name, "ConfigMap 被删除", "")
 			}
 		},
 	}); err != nil {
@@ -170,7 +205,7 @@ func (w *ChangeWatcher) Run(ctx context.Context, target store.Target) error {
 			if !ok || !watchNamespace(value.Namespace) {
 				return
 			}
-			handleAdd("hpa", "HorizontalPodAutoscaler", value.Namespace, value.Name, hpaSummary(nil, value), nil)
+			handleAdd("hpa", "HorizontalPodAutoscaler", value.Namespace, value.Name, hpaSummary(nil, value), hpaLabels(value), objectActor(value))
 		},
 		UpdateFunc: func(oldObj, newObj any) {
 			oldValue, oldOK := oldObj.(*autoscalingv2.HorizontalPodAutoscaler)
@@ -179,12 +214,12 @@ func (w *ChangeWatcher) Run(ctx context.Context, target store.Target) error {
 				return
 			}
 			if summary := hpaSummary(oldValue, newValue); summary != "" {
-				handleUpdate("hpa", "HorizontalPodAutoscaler", newValue.Namespace, newValue.Name, summary, nil)
+				handleUpdate("hpa", "HorizontalPodAutoscaler", newValue.Namespace, newValue.Name, summary, hpaLabels(newValue), objectActor(newValue))
 			}
 		},
 		DeleteFunc: func(obj any) {
 			if value, ok := obj.(*autoscalingv2.HorizontalPodAutoscaler); ok && watchNamespace(value.Namespace) {
-				handleDelete("hpa", "HorizontalPodAutoscaler", value.Namespace, value.Name, nil)
+				handleDelete("hpa", "HorizontalPodAutoscaler", value.Namespace, value.Name, hpaLabels(value), "")
 			}
 		},
 	}); err != nil {
@@ -200,7 +235,7 @@ func (w *ChangeWatcher) Run(ctx context.Context, target store.Target) error {
 				return
 			}
 			if summary := nodeSummary(oldValue, newValue); summary != "" {
-				handleUpdate("node", "Node", "", newValue.Name, summary, nil)
+				handleUpdate("node", "Node", "", newValue.Name, summary, nil, objectActor(newValue))
 			}
 		},
 	}); err != nil {
@@ -223,8 +258,22 @@ func (w *ChangeWatcher) Run(ctx context.Context, target store.Target) error {
 	}
 	synced.Store(true)
 	w.logger.Info("kubernetes change informers synced", "target", target.Name)
-	<-ctx.Done()
-	return nil
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			w.prune(ctx, target)
+		}
+	}
+}
+
+func (w *ChangeWatcher) prune(ctx context.Context, target store.Target) {
+	if _, err := w.recorder.DeleteChangeEventsBefore(ctx, time.Now().UTC().Add(-30*24*time.Hour)); err != nil {
+		w.logger.Warn("prune change events failed", "target", target.Name, "error", err)
+	}
 }
 
 func (w *ChangeWatcher) record(
@@ -232,10 +281,15 @@ func (w *ChangeWatcher) record(
 	target store.Target,
 	kind, objectKind, namespace, name, changeType, summary string,
 	labels map[string]string,
+	actor string,
 	rawRef string,
 ) {
 	occurredAt := time.Now().UTC()
-	id := changeID(target.ID, kind, objectKind, namespace, name, changeType, occurredAt, summary)
+	workload := ""
+	if labels != nil {
+		workload = labels["workload"]
+	}
+	id := changeID(target.ID, kind, objectKind, namespace, name, changeType, workload, occurredAt, summary)
 	if _, err := w.recorder.RecordChange(ctx, store.ChangeInput{
 		ID:         id,
 		TargetID:   target.ID,
@@ -245,6 +299,7 @@ func (w *ChangeWatcher) record(
 		Name:       name,
 		ChangeType: changeType,
 		Summary:    summary,
+		Actor:      strings.TrimSpace(actor),
 		OccurredAt: occurredAt,
 		Labels:     labels,
 		RawRef:     rawRef,
@@ -260,11 +315,57 @@ func (w *ChangeWatcher) record(
 }
 
 func watchNamespace(namespace string) bool {
-	if namespace == "" {
-		return false
+	return strings.TrimSpace(namespace) != ""
+}
+
+func objectActor(meta metav1.Object) string {
+	if meta == nil {
+		return ""
 	}
-	_, ok := changeNamespaces[namespace]
-	return ok
+	best := ""
+	var bestAt time.Time
+	for _, field := range meta.GetManagedFields() {
+		if strings.EqualFold(strings.TrimSpace(field.Subresource), "status") {
+			continue
+		}
+		manager := strings.TrimSpace(field.Manager)
+		if manager == "" {
+			continue
+		}
+		at := time.Time{}
+		if field.Time != nil {
+			at = field.Time.Time.UTC()
+		}
+		if best == "" || at.After(bestAt) || (at.Equal(bestAt) && manager < best) {
+			best = manager
+			bestAt = at
+		}
+	}
+	return best
+}
+
+func podTemplateReferencesConfigMap(template corev1.PodTemplateSpec, name string) bool {
+	for _, volume := range template.Spec.Volumes {
+		if volume.ConfigMap != nil && volume.ConfigMap.Name == name {
+			return true
+		}
+	}
+	containers := make([]corev1.Container, 0, len(template.Spec.InitContainers)+len(template.Spec.Containers))
+	containers = append(containers, template.Spec.InitContainers...)
+	containers = append(containers, template.Spec.Containers...)
+	for _, container := range containers {
+		for _, source := range container.EnvFrom {
+			if source.ConfigMapRef != nil && source.ConfigMapRef.Name == name {
+				return true
+			}
+		}
+		for _, env := range container.Env {
+			if env.ValueFrom != nil && env.ValueFrom.ConfigMapKeyRef != nil && env.ValueFrom.ConfigMapKeyRef.Name == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isSystemConfigMap(value *corev1.ConfigMap) bool {
@@ -341,6 +442,12 @@ func replicasChange(oldValue, newValue *int32) string {
 
 func templateChangeSummary(oldTemplate, newTemplate corev1.PodTemplateSpec) []string {
 	parts := make([]string, 0, 4)
+	if !reflect.DeepEqual(oldTemplate.Annotations, newTemplate.Annotations) {
+		parts = append(parts, "Pod 模板注解变更")
+	}
+	if !reflect.DeepEqual(oldTemplate.Spec.Volumes, newTemplate.Spec.Volumes) {
+		parts = append(parts, "卷配置变更")
+	}
 	oldContainers := containersByName(oldTemplate.Spec.Containers)
 	newContainers := containersByName(newTemplate.Spec.Containers)
 	names := make([]string, 0, len(newContainers))
@@ -447,6 +554,17 @@ func hpaSummary(oldValue, newValue *autoscalingv2.HorizontalPodAutoscaler) strin
 		parts = append(parts, "扩缩容行为变更")
 	}
 	return strings.Join(parts, "；")
+}
+
+func hpaLabels(value *autoscalingv2.HorizontalPodAutoscaler) map[string]string {
+	if value == nil {
+		return nil
+	}
+	labels := make(map[string]string)
+	if workload := strings.TrimSpace(value.Spec.ScaleTargetRef.Name); workload != "" {
+		labels["workload"] = workload
+	}
+	return labels
 }
 
 func nodeSummary(oldValue, newValue *corev1.Node) string {

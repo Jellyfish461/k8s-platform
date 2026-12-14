@@ -332,6 +332,9 @@ func (s *Server) listInspectionReportsToolCall(ctx context.Context, args listIns
 }
 
 func (s *Server) listChangesToolCall(ctx context.Context, args listChangesArguments, _ string) (any, string, error) {
+	if result, summary, needsTarget := s.unresolvedTarget(ctx, args.TargetID); needsTarget {
+		return result, summary, nil
+	}
 	from, err := parseTime(args.From)
 	if err != nil {
 		return nil, "from 必须是 RFC3339 时间", fmt.Errorf("from 必须是 RFC3339 时间")

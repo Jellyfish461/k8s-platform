@@ -93,6 +93,7 @@ type IncidentDetail struct {
 	Operations    []Operation             `json:"operations"`
 	KnowledgeRefs []IncidentKnowledgeRef  `json:"knowledge_refs"`
 	Changes       []ChangeEvent           `json:"changes,omitempty"`
+	RuleChanges   []ChangeEvent           `json:"-"`
 }
 
 type IncidentKnowledgeRef struct {

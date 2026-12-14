@@ -131,6 +131,69 @@ func TestInspectionSchedulerTriggerRequiresInternalToken(t *testing.T) {
 	}
 }
 
+func TestClusterInspectionFindingAPISeam(t *testing.T) {
+	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	ctx := context.Background()
+	startedAt := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	report, err := harness.repo.CreateInspectionReport(ctx, store.InspectionReport{
+		TargetID:           "tgt-business",
+		TargetName:         "business",
+		TargetType:         "cluster",
+		Status:             "warn",
+		StartedAt:          startedAt,
+		DurationMS:         1200,
+		RetentionExpiresAt: startedAt.Add(90 * 24 * time.Hour),
+	}, []store.InspectionCheck{{
+		Key:     "cluster.crashloop_workloads",
+		Name:    "CrashLoopBackOff 工作负载",
+		Status:  "warn",
+		Summary: "1 个工作负载：business/checkout-api(1)",
+	}})
+	if err != nil {
+		t.Fatalf("create cluster inspection report: %v", err)
+	}
+	_, signal, err := harness.repo.CreateIncidentWithSignal(ctx, store.AlertInput{
+		Fingerprint: "fp-cluster-inspection-api",
+		Kind:        "finding",
+		Source:      "inspection",
+		Name:        "cluster.crashloop_workloads",
+		Message:     "1 个工作负载处于 CrashLoopBackOff",
+		Severity:    "warning",
+		Status:      "active",
+		GroupKey:    "inspection/cluster.crashloop_workloads",
+		TargetID:    "tgt-business",
+		Labels: map[string]string{
+			"target_type": "cluster",
+			"check_item":  "cluster.crashloop_workloads",
+		},
+		StartsAt: startedAt,
+		LastSeen: startedAt,
+	}, "inspection/cluster.crashloop_workloads", nil, startedAt)
+	if err != nil {
+		t.Fatalf("create cluster inspection signal: %v", err)
+	}
+	if err := harness.repo.RecordInspectionFinding(ctx, report.ID, report.Checks[0].ID, signal.ID, "warning"); err != nil {
+		t.Fatalf("record cluster inspection finding: %v", err)
+	}
+	if err := harness.repo.FinishInspectionReport(ctx, report.ID, "warn", "发现 CrashLoopBackOff 工作负载", startedAt.Add(time.Second), 1); err != nil {
+		t.Fatalf("finish cluster inspection report: %v", err)
+	}
+
+	router := NewServer(harness.repo, harness.signer, harness.optsForInspection(harness.repo, &fakeInspectionRunner{}))
+	token := loginToken(t, router, "viewer@example.invalid", "viewer-password")
+	detail := performRequest(router, http.MethodGet, "/api/v1/inspection-reports/"+report.ID, token, "")
+	if detail.Code != http.StatusOK {
+		t.Fatalf("cluster report detail status = %d, body = %s", detail.Code, detail.Body.String())
+	}
+	var result store.InspectionReportDetail
+	if err := json.Unmarshal(detail.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode cluster report detail: %v", err)
+	}
+	if result.TargetType != "cluster" || len(result.Findings) != 1 || result.Findings[0].ID != signal.ID {
+		t.Fatalf("cluster inspection detail = %+v", result)
+	}
+}
+
 func (h *testHarness) optsForInspection(
 	reports store.InspectionRepository,
 	runner inspection.Runner,

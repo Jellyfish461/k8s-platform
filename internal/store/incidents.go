@@ -676,20 +676,54 @@ func (p *Postgres) AttachSignalToIncident(
 	observedAt time.Time,
 	incidentSeverity string,
 ) (Incident, Signal, error) {
+	return p.attachSignalToIncident(ctx, alert, incidentID, observedAt,
+		func(_ string, _ []Signal) string { return incidentSeverity }, nil)
+}
+
+type signalAttachmentSuppression struct {
+	suppressedBy string
+	reason       string
+}
+
+func (p *Postgres) AttachSuppressedSignalToIncident(
+	ctx context.Context,
+	alert AlertInput,
+	incidentID string,
+	observedAt time.Time,
+	suppressedBy, reason string,
+	maxSeverity func(...string) string,
+) (Incident, Signal, error) {
+	suppression := &signalAttachmentSuppression{suppressedBy: suppressedBy, reason: reason}
+	return p.attachSignalToIncident(ctx, alert, incidentID, observedAt,
+		func(currentSeverity string, signals []Signal) string {
+			return severityAfterSuppression(signals, currentSeverity, maxSeverity)
+		},
+		suppression,
+	)
+}
+
+func (p *Postgres) attachSignalToIncident(
+	ctx context.Context,
+	alert AlertInput,
+	incidentID string,
+	observedAt time.Time,
+	chooseSeverity func(currentSeverity string, signals []Signal) string,
+	suppression *signalAttachmentSuppression,
+) (Incident, Signal, error) {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Incident{}, Signal{}, fmt.Errorf("begin attach transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var status string
+	var status, currentSeverity string
 	var sealedAt, closedAt sql.NullTime
 	err = tx.QueryRowContext(ctx, `
-		SELECT status, sealed_at, closed_at
+		SELECT status, severity, sealed_at, closed_at
 		FROM incidents
 		WHERE id = $1
 		FOR UPDATE
-	`, incidentID).Scan(&status, &sealedAt, &closedAt)
+	`, incidentID).Scan(&status, &currentSeverity, &sealedAt, &closedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Incident{}, Signal{}, ErrNotFound
 	}
@@ -698,6 +732,24 @@ func (p *Postgres) AttachSignalToIncident(
 	}
 	if !incidents.CanReceiveSignal(status) {
 		return Incident{}, Signal{}, ErrConflict
+	}
+	if suppression != nil {
+		var activeSignalID string
+		err = tx.QueryRowContext(ctx, `
+			SELECT id
+			FROM signals
+			WHERE incident_id = $1
+				AND status = 'active'
+				AND suppressed = false
+			LIMIT 1
+			FOR SHARE
+		`, incidentID).Scan(&activeSignalID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return Incident{}, Signal{}, ErrConflict
+		}
+		if err != nil {
+			return Incident{}, Signal{}, fmt.Errorf("revalidate upstream incident signals: %w", err)
+		}
 	}
 
 	firstSeen := alert.StartsAt.UTC()
@@ -708,13 +760,46 @@ func (p *Postgres) AttachSignalToIncident(
 	if err != nil {
 		return Incident{}, Signal{}, err
 	}
+	if suppression != nil {
+		suppressedBy := strings.TrimSpace(suppression.suppressedBy)
+		reason := strings.TrimSpace(suppression.reason)
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE signals
+			SET suppressed = true,
+				suppressed_by = $2,
+				suppression_reason = $3,
+				updated_at = now()
+			WHERE id = $1
+		`, signal.ID, nullString(suppressedBy), nullString(reason)); err != nil {
+			return Incident{}, Signal{}, fmt.Errorf("suppress attached signal: %w", err)
+		}
+		signal.Suppressed = true
+		if suppressedBy != "" {
+			signal.SuppressedBy = &suppressedBy
+		}
+		signal.SuppressionReason = reason
+	}
+
+	plannedSeverity := currentSeverity
+	if chooseSeverity != nil {
+		signals := []Signal(nil)
+		if suppression != nil {
+			signals, err = incidentSignalsTx(ctx, tx, incidentID)
+			if err != nil {
+				return Incident{}, Signal{}, err
+			}
+		}
+		if computed := strings.TrimSpace(chooseSeverity(currentSeverity, signals)); computed != "" {
+			plannedSeverity = computed
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE incidents
 		SET severity = $2,
 			last_signal_at = GREATEST(last_signal_at, $3),
 			updated_at = now()
 		WHERE id = $1
-	`, incidentID, incidentSeverity, observedAt); err != nil {
+	`, incidentID, plannedSeverity, observedAt); err != nil {
 		return Incident{}, Signal{}, fmt.Errorf("update incident after attach: %w", err)
 	}
 	incident, err := scanIncident(tx.QueryRowContext(ctx, incidentSelect+` WHERE i.id = $1`, incidentID))
@@ -725,6 +810,29 @@ func (p *Postgres) AttachSignalToIncident(
 		return Incident{}, Signal{}, fmt.Errorf("commit attach transaction: %w", err)
 	}
 	return incident, signal, nil
+}
+
+func incidentSignalsTx(ctx context.Context, tx *sql.Tx, incidentID string) ([]Signal, error) {
+	rows, err := tx.QueryContext(ctx, signalSelect+`
+		WHERE s.incident_id = $1
+		ORDER BY s.first_seen ASC, s.id ASC
+	`, incidentID)
+	if err != nil {
+		return nil, fmt.Errorf("load incident signals: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	signals := make([]Signal, 0)
+	for rows.Next() {
+		signal, scanErr := scanSignal(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		signals = append(signals, signal)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate incident signals: %w", err)
+	}
+	return signals, nil
 }
 
 func (p *Postgres) ListIncidents(ctx context.Context, filter IncidentFilter) (IncidentPage, error) {
@@ -961,7 +1069,11 @@ func (p *Postgres) GetIncident(ctx context.Context, id string) (IncidentDetail, 
 	if err != nil {
 		return IncidentDetail{}, err
 	}
-	changes, err := p.ListIncidentChanges(ctx, incident, time.Hour, 20)
+	changes, err := p.ListIncidentChanges(ctx, incident, time.Hour, 200)
+	if err != nil {
+		return IncidentDetail{}, err
+	}
+	ruleChanges, err := p.ListIncidentChanges(ctx, incident, 24*time.Hour, 200)
 	if err != nil {
 		return IncidentDetail{}, err
 	}
@@ -1044,6 +1156,7 @@ func (p *Postgres) GetIncident(ctx context.Context, id string) (IncidentDetail, 
 		Operations:    operations,
 		KnowledgeRefs: knowledgeRefs,
 		Changes:       changes,
+		RuleChanges:   ruleChanges,
 	}, nil
 }
 

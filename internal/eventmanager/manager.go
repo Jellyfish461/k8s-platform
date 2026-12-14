@@ -2,6 +2,7 @@ package eventmanager
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -135,26 +136,53 @@ func (m *Manager) runTarget(ctx context.Context, target store.Target, run *watch
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var wg sync.WaitGroup
-	start := func(name string, run func(context.Context) error) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := run(runCtx); err != nil && runCtx.Err() == nil {
-				m.logger.Warn(name+" stopped", "target", target.Name, "error", err)
-				if name == "event watcher" {
-					_ = m.targets.UpdateTargetStatus(ctx, target.ID, "unreachable", err.Error(), latencyMS, time.Now().UTC())
-				}
-				cancel()
-			}
-		}()
-	}
-	start("event watcher", func(runCtx context.Context) error {
-		return m.watcher.Run(runCtx, target)
-	})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		err := m.watcher.Run(runCtx, target)
+		if runCtx.Err() != nil {
+			return
+		}
+		if err == nil {
+			err = errors.New("watcher stopped unexpectedly")
+		}
+		m.logger.Warn("event watcher stopped", "target", target.Name, "error", err)
+		_ = m.targets.UpdateTargetStatus(ctx, target.ID, "unreachable", err.Error(), latencyMS, time.Now().UTC())
+		cancel()
+	}()
 	if m.changeWatcher != nil {
-		start("change watcher", func(runCtx context.Context) error {
-			return m.changeWatcher.Run(runCtx, target)
-		})
+		wg.Add(1)
+		go func(runCtx context.Context) {
+			defer wg.Done()
+			backoff := time.Second
+			for {
+				err := m.changeWatcher.Run(runCtx, target)
+				if runCtx.Err() != nil {
+					return
+				}
+				if err == nil {
+					err = errors.New("watcher stopped unexpectedly")
+				}
+				m.logger.Warn("change watcher stopped; retrying",
+					"target", target.Name,
+					"error", err,
+					"retry_in", backoff,
+				)
+				timer := time.NewTimer(backoff)
+				select {
+				case <-runCtx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+				if backoff < time.Minute {
+					backoff *= 2
+					if backoff > time.Minute {
+						backoff = time.Minute
+					}
+				}
+			}
+		}(runCtx)
 	}
 	wg.Wait()
 }

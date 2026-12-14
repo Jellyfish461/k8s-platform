@@ -9,6 +9,13 @@ import (
 	"k8s-platform/internal/store"
 )
 
+type DependencyMatch struct {
+	SuppressedBy     string
+	UpstreamIncident string
+	RuleID           string
+	Reason           string
+}
+
 func mergeDecisions(primary, additional []Decision) []Decision {
 	if len(additional) == 0 {
 		return primary
@@ -55,31 +62,83 @@ func (s *Service) dependencyDecisions(ctx context.Context, detail store.Incident
 	if len(active) == 0 {
 		return nil, nil
 	}
-
+	match, matched, err := s.resolveDeclaredDependency(ctx, cluster, detail.Incident)
+	if err != nil || !matched {
+		return nil, err
+	}
 	decisions := make([]Decision, 0, len(active))
+	for _, signal := range active {
+		decisions = append(decisions, Decision{
+			SignalID:         signal.ID,
+			SuppressedBy:     match.SuppressedBy,
+			RuleID:           match.RuleID,
+			RuleName:         "依赖上游不健康",
+			Reason:           match.Reason,
+			ExternalUpstream: true,
+		})
+	}
+	return decisions, nil
+}
+
+// ResolveDependency finds a declared upstream dependency for a downstream
+// workload and reports whether it is currently unhealthy. When an upstream
+// incident already exists, UpstreamIncident is its incident ID so convergence
+// can attach the downstream signal to that incident instead of opening another.
+func (s *Service) ResolveDependency(
+	ctx context.Context,
+	targetID, namespace, workload string,
+) (DependencyMatch, bool, error) {
+	if s.dependencies == nil || strings.TrimSpace(targetID) == "" || strings.TrimSpace(workload) == "" {
+		return DependencyMatch{}, false, nil
+	}
+	cluster, err := s.dependencies.GetTarget(ctx, targetID)
+	if errors.Is(err, store.ErrNotFound) {
+		return DependencyMatch{}, false, nil
+	}
+	if err != nil {
+		return DependencyMatch{}, false, err
+	}
+	incident := store.Incident{
+		TargetID:  cluster.ID,
+		Namespace: namespace,
+		Workload:  workload,
+	}
+	return s.resolveDeclaredDependency(ctx, cluster, incident)
+}
+
+func (s *Service) resolveDeclaredDependency(
+	ctx context.Context,
+	cluster store.Target,
+	incident store.Incident,
+) (DependencyMatch, bool, error) {
+	if cluster.Profile == nil || len(cluster.Profile.DependencyEdges) == 0 {
+		return DependencyMatch{}, false, nil
+	}
+	var fallback DependencyMatch
+	hasFallback := false
 	for _, edge := range cluster.Profile.DependencyEdges {
-		if !edgeMatchesIncident(edge, detail.Incident) {
+		if !edgeMatchesIncident(edge, incident) {
 			continue
 		}
-		suppressedBy, reason, unhealthy, err := s.upstreamUnhealthy(ctx, cluster, detail.Incident, edge)
+		match, unhealthy, err := s.upstreamUnhealthy(ctx, cluster, incident, edge)
 		if err != nil {
-			return nil, err
+			return DependencyMatch{}, false, err
 		}
 		if !unhealthy {
 			continue
 		}
-		for _, signal := range active {
-			decisions = append(decisions, Decision{
-				SignalID:         signal.ID,
-				SuppressedBy:     suppressedBy,
-				RuleID:           "dependency:" + edge.UpstreamKind + ":" + edge.Upstream,
-				RuleName:         "依赖上游不健康",
-				Reason:           reason,
-				ExternalUpstream: true,
-			})
+		if match.UpstreamIncident != "" {
+			return match, true, nil
+		}
+		if !hasFallback {
+			fallback = match
+			hasFallback = true
 		}
 	}
-	return decisions, nil
+	if hasFallback {
+		return fallback, true, nil
+	}
+	return DependencyMatch{}, false, nil
 }
 
 func edgeMatchesIncident(edge store.DependencyEdge, incident store.Incident) bool {
@@ -98,24 +157,46 @@ func (s *Service) upstreamUnhealthy(
 	cluster store.Target,
 	incident store.Incident,
 	edge store.DependencyEdge,
-) (string, string, bool, error) {
+) (DependencyMatch, bool, error) {
+	ruleID := "dependency:" + edge.UpstreamKind + ":" + edge.Upstream
 	switch edge.UpstreamKind {
 	case "middleware":
 		target, found, err := s.findMiddlewareTarget(ctx, cluster.ID, edge.Upstream)
 		if err != nil || !found {
-			return "", "", false, err
+			return DependencyMatch{}, false, err
 		}
-		if !unhealthyTargetStatus(target.Status) {
-			return "", "", false, nil
+		upstreamIncident, err := s.activeMiddlewareIncident(ctx, cluster.ID, target)
+		if err != nil {
+			return DependencyMatch{}, false, err
+		}
+		if upstreamIncident == nil && !unhealthyTargetStatus(target.Status) {
+			return DependencyMatch{}, false, nil
 		}
 		reason := strings.TrimSpace(edge.Reason)
 		if reason == "" {
-			reason = fmt.Sprintf(
-				"上游中间件 %s 状态为 %s，抑制下游工作负载 %s/%s 的相关信号",
-				target.Name, target.Status, incident.Namespace, incident.Workload,
-			)
+			if upstreamIncident != nil {
+				reason = fmt.Sprintf(
+					"上游中间件 %s 存在活跃故障 %s，抑制并挂接下游工作负载 %s/%s 的相关信号",
+					target.Name, upstreamIncident.ID, incident.Namespace, incident.Workload,
+				)
+			} else {
+				reason = fmt.Sprintf(
+					"上游中间件 %s 状态为 %s，抑制下游工作负载 %s/%s 的相关信号",
+					target.Name, target.Status, incident.Namespace, incident.Workload,
+				)
+			}
 		}
-		return target.ID, reason, true, nil
+		match := DependencyMatch{
+			SuppressedBy: target.ID,
+			RuleID:       ruleID,
+			Reason:       reason,
+		}
+		upstreamID := ""
+		if upstreamIncident != nil {
+			upstreamID = upstreamIncident.ID
+		}
+		match.UpstreamIncident = upstreamID
+		return match, true, nil
 	case "workload":
 		namespace := strings.TrimSpace(edge.UpstreamNamespace)
 		if namespace == "" {
@@ -130,7 +211,7 @@ func (s *Service) upstreamUnhealthy(
 			Workloads:  []string{edge.Upstream},
 		})
 		if err != nil {
-			return "", "", false, err
+			return DependencyMatch{}, false, err
 		}
 		for _, upstream := range page.Items {
 			if upstream.ID == incident.ID {
@@ -143,12 +224,108 @@ func (s *Service) upstreamUnhealthy(
 					namespace, edge.Upstream, upstream.ID, incident.Namespace, incident.Workload,
 				)
 			}
-			return upstream.ID, reason, true, nil
+			return DependencyMatch{
+				SuppressedBy:     upstream.ID,
+				UpstreamIncident: upstream.ID,
+				RuleID:           ruleID,
+				Reason:           reason,
+			}, true, nil
 		}
-		return "", "", false, nil
+		return DependencyMatch{}, false, nil
 	default:
-		return "", "", false, nil
+		return DependencyMatch{}, false, nil
 	}
+}
+
+func (s *Service) activeMiddlewareIncident(
+	ctx context.Context,
+	clusterID string,
+	target store.Target,
+) (*store.Incident, error) {
+	if strings.TrimSpace(target.ID) != "" {
+		page, err := s.dependencies.ListIncidents(ctx, store.IncidentFilter{
+			Page:     1,
+			PageSize: 100,
+			TargetID: target.ID,
+			Statuses: []string{"open", "diagnosed"},
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, candidate := range page.Items {
+			detail, detailErr := s.incidents.GetIncident(ctx, candidate.ID)
+			if errors.Is(detailErr, store.ErrNotFound) {
+				continue
+			}
+			if detailErr != nil {
+				return nil, detailErr
+			}
+			if hasActiveUnsuppressedSignal(detail) {
+				return &detail.Incident, nil
+			}
+		}
+	}
+	if strings.TrimSpace(clusterID) == "" || clusterID == target.ID {
+		return nil, nil
+	}
+	page, err := s.dependencies.ListIncidents(ctx, store.IncidentFilter{
+		Page:     1,
+		PageSize: 100,
+		TargetID: clusterID,
+		Statuses: []string{"open", "diagnosed"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	namespace := middlewareNamespace(target)
+	for index := range page.Items {
+		candidate := page.Items[index]
+		detail, detailErr := s.incidents.GetIncident(ctx, candidate.ID)
+		if errors.Is(detailErr, store.ErrNotFound) {
+			continue
+		}
+		if detailErr != nil {
+			return nil, detailErr
+		}
+		if hasActiveUnsuppressedSignal(detail) && middlewareIncidentMatches(detail, target, namespace) {
+			return &detail.Incident, nil
+		}
+	}
+	return nil, nil
+}
+
+func hasActiveUnsuppressedSignal(detail store.IncidentDetail) bool {
+	for _, signal := range detail.Signals {
+		if signal.Status == "active" && !signal.Suppressed {
+			return true
+		}
+	}
+	return false
+}
+
+func middlewareIncidentMatches(detail store.IncidentDetail, target store.Target, namespace string) bool {
+	targetType := strings.ToLower(strings.TrimSpace(target.Type))
+	targetName := strings.ToLower(strings.TrimSpace(target.Name))
+	workload := strings.ToLower(strings.TrimSpace(detail.Incident.Workload))
+	if namespace != "" && detail.Incident.Namespace != "" && detail.Incident.Namespace != namespace {
+		return false
+	}
+	if targetType != "" && (workload == targetType || workload == targetName) {
+		return true
+	}
+	for _, signal := range detail.Signals {
+		if targetType != "" && strings.EqualFold(strings.TrimSpace(signal.Labels["target_type"]), targetType) {
+			return true
+		}
+	}
+	return false
+}
+
+func middlewareNamespace(target store.Target) string {
+	if target.SecretRef != nil && strings.TrimSpace(target.SecretRef.Namespace) != "" {
+		return strings.TrimSpace(target.SecretRef.Namespace)
+	}
+	return "middleware"
 }
 
 func (s *Service) findMiddlewareTarget(
@@ -162,6 +339,9 @@ func (s *Service) findMiddlewareTarget(
 	}
 	target, err := s.dependencies.GetTarget(ctx, reference)
 	if err == nil {
+		if clusterID != "" && target.ClusterID != clusterID {
+			return store.Target{}, false, nil
+		}
 		return target, true, nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {

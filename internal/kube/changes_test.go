@@ -26,9 +26,10 @@ func TestDeploymentChangeSummary(t *testing.T) {
 	newValue.Spec.Replicas = &replicasThree
 	newValue.Spec.Template.Spec.Containers[0].Image = "registry/api:v2"
 	newValue.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "MODE", Value: "canary"}}
+	newValue.Spec.Template.Annotations = map[string]string{"kubectl.kubernetes.io/restartedAt": "2026-12-14T00:00:00Z"}
 
 	summary := deploymentSummary(oldValue, newValue)
-	for _, marker := range []string{"副本 1 -> 3", "镜像 api: registry/api:v1 -> registry/api:v2", "环境变量 api 变更"} {
+	for _, marker := range []string{"Pod 模板注解变更", "副本 1 -> 3", "镜像 api: registry/api:v1 -> registry/api:v2", "环境变量 api 变更"} {
 		if !strings.Contains(summary, marker) {
 			t.Fatalf("summary %q missing %q", summary, marker)
 		}
@@ -56,9 +57,13 @@ func TestConfigMapAndHPAChangeSummaries(t *testing.T) {
 	newHPA := oldHPA.DeepCopy()
 	newHPA.Spec.MinReplicas = &minTwo
 	newHPA.Spec.MaxReplicas = 20
+	newHPA.Spec.ScaleTargetRef.Name = "checkout-api"
 	summary = hpaSummary(oldHPA, newHPA)
 	if !strings.Contains(summary, "副本范围 1-10 -> 2-20") {
 		t.Fatalf("hpa summary = %q", summary)
+	}
+	if labels := hpaLabels(newHPA); labels["workload"] != "checkout-api" {
+		t.Fatalf("hpa labels = %+v", labels)
 	}
 }
 
@@ -81,7 +86,46 @@ func TestNodeReadyChangeAndChangeClue(t *testing.T) {
 	}
 	event.Namespace = "monitoring"
 	event.InvolvedObject.Namespace = "monitoring"
+	if !isWatchedEventChange(event) {
+		t.Fatal("change clues should not be restricted to business/middleware")
+	}
+	event.Namespace = ""
+	event.InvolvedObject.Namespace = ""
 	if isWatchedEventChange(event) {
-		t.Fatal("event outside business/middleware was treated as a change clue")
+		t.Fatal("namespace-less workload event was treated as a change clue")
+	}
+}
+
+func TestObjectActorAndConfigMapWorkloadReference(t *testing.T) {
+	older := metav1.NewTime(time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC))
+	newer := metav1.NewTime(time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC))
+	latest := metav1.NewTime(time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC))
+	config := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name:      "checkout-config",
+		Namespace: "business",
+		ManagedFields: []metav1.ManagedFieldsEntry{
+			{Manager: "kubectl-create", Time: &older, Operation: metav1.ManagedFieldsOperationUpdate},
+			{Manager: "kube-controller-manager", Subresource: "status", Time: &newer, Operation: metav1.ManagedFieldsOperationUpdate},
+			{Manager: "kubectl-client-side-apply", Time: &newer, Operation: metav1.ManagedFieldsOperationUpdate},
+			{Manager: "hpa-controller", Subresource: "scale", Time: &latest, Operation: metav1.ManagedFieldsOperationUpdate},
+		},
+	}}
+	if actor := objectActor(config); actor != "hpa-controller" {
+		t.Fatalf("object actor = %q", actor)
+	}
+
+	template := corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+		Name: "api",
+		EnvFrom: []corev1.EnvFromSource{{
+			ConfigMapRef: &corev1.ConfigMapEnvSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "checkout-config"},
+			},
+		}},
+	}}}}
+	if !podTemplateReferencesConfigMap(template, "checkout-config") {
+		t.Fatal("ConfigMap envFrom reference was not detected")
+	}
+	if podTemplateReferencesConfigMap(template, "other-config") {
+		t.Fatal("unrelated ConfigMap was treated as referenced")
 	}
 }

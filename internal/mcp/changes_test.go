@@ -59,3 +59,42 @@ func TestMCPListChangesUsesSessionScope(t *testing.T) {
 		t.Fatalf("change not returned: %s", encoded)
 	}
 }
+
+func TestMCPListChangesReturnsCandidatesWhenScopeAmbiguous(t *testing.T) {
+	handler, repo, signer, _ := newTestMCP(t)
+	if _, err := repo.CreateTarget(context.Background(), store.TargetInput{
+		Name: "second", Kind: "cluster", KubeconfigPath: "/tmp/second-kubeconfig",
+	}); err != nil {
+		t.Fatalf("create second cluster: %v", err)
+	}
+	token, _, err := signer.Sign(auth.SessionIdentity{
+		ConversationID: "conv-changes-ambiguous",
+		UserID:         "user-1",
+		Mode:           auth.SessionModeChat,
+	})
+	if err != nil {
+		t.Fatalf("sign session: %v", err)
+	}
+	response := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_changes","arguments":{}}}`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("list_changes status = %d, body = %s", response.Code, response.Body.String())
+	}
+	rpc := decodeRPC(t, response)
+	var result toolResult
+	if err := json.Unmarshal(rpc.Result, &result); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("list_changes returned error: %+v", result.Content)
+	}
+	var candidate struct {
+		Status     string              `json:"status"`
+		Candidates []map[string]string `json:"candidates"`
+	}
+	if err := json.Unmarshal(toolData(t, result), &candidate); err != nil {
+		t.Fatalf("decode candidate result: %v", err)
+	}
+	if candidate.Status != "needs_target" || len(candidate.Candidates) != 2 {
+		t.Fatalf("unexpected candidate result: %+v", candidate)
+	}
+}

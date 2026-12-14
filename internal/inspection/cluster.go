@@ -115,22 +115,20 @@ func (inspector *ClusterInspector) podCheck(
 ) store.InspectionCheck {
 	check := store.InspectionCheck{Key: key, Name: name, Unit: "workloads", Metric: key}
 	counts := map[string]int{}
-	for _, namespace := range []string{"business", "middleware"} {
-		pods, err := client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
-		if err != nil {
-			check.Status = "warn"
-			check.Summary = fmt.Sprintf("读取 %s Pod 失败：%v", namespace, err)
-			return check
+	pods, err := client.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		check.Status = "warn"
+		check.Summary = fmt.Sprintf("读取 Pod 失败：%v", err)
+		return check
+	}
+	for _, pod := range pods.Items {
+		if key == "cluster.pending_workloads" && pod.Status.Phase != corev1.PodPending {
+			continue
 		}
-		for _, pod := range pods.Items {
-			if key == "cluster.pending_workloads" && pod.Status.Phase != corev1.PodPending {
-				continue
-			}
-			if key == "cluster.crashloop_workloads" && !podCrashLooping(&pod) {
-				continue
-			}
-			counts[namespace+"/"+podWorkloadName(&pod)]++
+		if key == "cluster.crashloop_workloads" && !podCrashLooping(&pod) {
+			continue
 		}
+		counts[pod.Namespace+"/"+podWorkloadName(&pod)]++
 	}
 	observed := float64(len(counts))
 	check.Observed = &observed
@@ -181,17 +179,15 @@ func (inspector *ClusterInspector) pvcCheck(
 		Status: "ok",
 	}
 	unbound := make([]string, 0)
-	for _, namespace := range []string{"business", "middleware"} {
-		pvcs, err := client.CoreV1().PersistentVolumeClaims(namespace).List(ctx, metav1.ListOptions{})
-		if err != nil {
-			check.Status = "warn"
-			check.Summary = fmt.Sprintf("读取 %s PVC 失败：%v", namespace, err)
-			return check
-		}
-		for _, pvc := range pvcs.Items {
-			if pvc.Status.Phase != corev1.ClaimBound {
-				unbound = append(unbound, namespace+"/"+pvc.Name)
-			}
+	pvcs, err := client.CoreV1().PersistentVolumeClaims("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		check.Status = "warn"
+		check.Summary = fmt.Sprintf("读取 PVC 失败：%v", err)
+		return check
+	}
+	for _, pvc := range pvcs.Items {
+		if pvc.Status.Phase != corev1.ClaimBound {
+			unbound = append(unbound, pvc.Namespace+"/"+pvc.Name)
 		}
 	}
 	if len(unbound) > 0 {
@@ -205,7 +201,7 @@ func (inspector *ClusterInspector) pvcCheck(
 		return check
 	}
 	metrics, values, err := queryPrometheus(ctx, inspector.http, prometheusURL,
-		`max(kubelet_volume_stats_used_bytes{namespace=~"business|middleware"} / kubelet_volume_stats_capacity_bytes{namespace=~"business|middleware"} * 100)`)
+		`max(kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes * 100)`)
 	if err != nil {
 		check.Summary = "PVC 均已绑定；用量指标不可用：" + err.Error()
 		check.Details = map[string]any{"prometheus_error": err.Error()}
@@ -248,23 +244,21 @@ func (inspector *ClusterInspector) certificateCheck(
 		at    time.Time
 	}
 	expiries := make([]expiry, 0)
-	for _, namespace := range []string{"business", "middleware"} {
-		secrets, err := client.CoreV1().Secrets(namespace).List(ctx, metav1.ListOptions{})
-		if err != nil {
-			check.Status = "warn"
-			check.Summary = fmt.Sprintf("读取 %s TLS Secret 失败：%v", namespace, err)
-			return check, nil
+	secrets, err := client.CoreV1().Secrets("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		check.Status = "warn"
+		check.Summary = fmt.Sprintf("读取 TLS Secret 失败：%v", err)
+		return check, nil
+	}
+	for _, secret := range secrets.Items {
+		if secret.Type != corev1.SecretTypeTLS {
+			continue
 		}
-		for _, secret := range secrets.Items {
-			if secret.Type != corev1.SecretTypeTLS {
-				continue
-			}
-			certificate, parseErr := parsePEMCertificate(secret.Data["tls.crt"])
-			if parseErr != nil {
-				continue
-			}
-			expiries = append(expiries, expiry{label: namespace + "/" + secret.Name, at: certificate.NotAfter})
+		certificate, parseErr := parsePEMCertificate(secret.Data["tls.crt"])
+		if parseErr != nil {
+			continue
 		}
+		expiries = append(expiries, expiry{label: secret.Namespace + "/" + secret.Name, at: certificate.NotAfter})
 	}
 	if credentialExpiry, err := kubeconfigExpiry(target.KubeconfigPath, target.KubeContext); err == nil && !credentialExpiry.IsZero() {
 		expiries = append(expiries, expiry{label: "kubeconfig", at: credentialExpiry})

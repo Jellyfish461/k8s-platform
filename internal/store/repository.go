@@ -46,6 +46,7 @@ type Repository interface {
 	ListIncidentKnowledgeRefs(ctx context.Context, incidentID string) ([]IncidentKnowledgeRef, error)
 	CreateIncidentWithSignal(ctx context.Context, alert AlertInput, groupKey string, linksToPrevious []string, observedAt time.Time) (Incident, Signal, error)
 	AttachSignalToIncident(ctx context.Context, alert AlertInput, incidentID string, observedAt time.Time, incidentSeverity string) (Incident, Signal, error)
+	AttachSuppressedSignalToIncident(ctx context.Context, alert AlertInput, incidentID string, observedAt time.Time, suppressedBy, reason string, maxSeverity func(...string) string) (Incident, Signal, error)
 	ListIncidents(ctx context.Context, filter IncidentFilter) (IncidentPage, error)
 	GetIncident(ctx context.Context, id string) (IncidentDetail, error)
 	UpsertDiagnosis(ctx context.Context, diagnosis Diagnosis) (Diagnosis, error)
