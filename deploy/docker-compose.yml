@@ -37,7 +37,7 @@ services:
         GOPROXY: ${GO_DOCKER_PROXY:-https://goproxy.cn,direct}
         VERSION: ${PLATFORM_VERSION:?set PLATFORM_VERSION to the deployed commit sha}
         COMMIT: ${PLATFORM_COMMIT:?set PLATFORM_COMMIT to the deployed commit sha}
-    command: ["/usr/local/bin/platform", "--migrate"]
+    command: ["--migrate"]
     environment:
       PLATFORM_DATABASE_URL: postgres://${PLATFORM_PG_USER}:${PLATFORM_PG_PASSWORD}@postgres:5432/${PLATFORM_PG_DATABASE}?sslmode=disable
     depends_on:

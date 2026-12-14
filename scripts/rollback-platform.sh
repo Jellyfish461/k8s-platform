@@ -42,7 +42,9 @@ set_env MCP_VERSION '$IMAGE_TAG'
 set_env MCP_COMMIT '$IMAGE_TAG'
 set_env AGENT_VERSION '$IMAGE_TAG'
 set_env AGENT_COMMIT '$IMAGE_TAG'
-docker compose --project-name k8s-platform -f deploy/docker-compose.yml --env-file deploy/.env pull
+if [ "${PULL_IMAGES:-1}" = "1" ]; then
+  docker compose --project-name k8s-platform -f deploy/docker-compose.yml --env-file deploy/.env pull
+fi
 docker compose --project-name k8s-platform -f deploy/docker-compose.yml --env-file deploy/.env up -d --remove-orphans
 EOF
 

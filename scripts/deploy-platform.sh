@@ -60,7 +60,9 @@ set_env MCP_VERSION '$IMAGE_TAG'
 set_env MCP_COMMIT '$IMAGE_TAG'
 set_env AGENT_VERSION '$IMAGE_TAG'
 set_env AGENT_COMMIT '$IMAGE_TAG'
-docker compose --project-name k8s-platform -f deploy/docker-compose.yml --env-file deploy/.env pull
+if [ "${PULL_IMAGES:-1}" = "1" ]; then
+  docker compose --project-name k8s-platform -f deploy/docker-compose.yml --env-file deploy/.env pull
+fi
 docker compose --project-name k8s-platform -f deploy/docker-compose.yml --env-file deploy/.env up -d --remove-orphans
 EOF
 }
@@ -118,7 +120,8 @@ fi
 if [ "${SKIP_SMOKE:-0}" != "1" ]; then
   : "${SMOKE_EMAIL:?SMOKE_EMAIL is required unless SKIP_SMOKE=1}"
   : "${SMOKE_PASSWORD:?SMOKE_PASSWORD is required unless SKIP_SMOKE=1}"
-  if ! BASE_URL="http://$OPS_HOST:8080" SMOKE_EMAIL="$SMOKE_EMAIL" SMOKE_PASSWORD="$SMOKE_PASSWORD" sh "$root/scripts/smoke-auth.sh"; then
+  smoke_base_url=${SMOKE_BASE_URL:-http://$OPS_HOST:8080}
+  if ! BASE_URL="$smoke_base_url" SMOKE_EMAIL="$SMOKE_EMAIL" SMOKE_PASSWORD="$SMOKE_PASSWORD" sh "$root/scripts/smoke-auth.sh"; then
     echo "smoke test failed; restoring previous images" >&2
     remote_rollback || true
     wait_health || true
