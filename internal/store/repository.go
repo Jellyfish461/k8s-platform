@@ -49,6 +49,10 @@ type Repository interface {
 	ListIncidents(ctx context.Context, filter IncidentFilter) (IncidentPage, error)
 	GetIncident(ctx context.Context, id string) (IncidentDetail, error)
 	UpsertDiagnosis(ctx context.Context, diagnosis Diagnosis) (Diagnosis, error)
+	RecordChange(ctx context.Context, input ChangeInput) (ChangeEvent, error)
+	ListChanges(ctx context.Context, filter ChangeFilter) (ChangePage, error)
+	ListIncidentChanges(ctx context.Context, incident Incident, window time.Duration, limit int) ([]ChangeEvent, error)
+	DeleteChangeEventsBefore(ctx context.Context, before time.Time) (int, error)
 
 	ListKnowledgeEntries(ctx context.Context, filter KnowledgeFilter) (KnowledgePage, error)
 	GetKnowledgeEntry(ctx context.Context, id string) (KnowledgeEntry, error)

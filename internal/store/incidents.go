@@ -961,8 +961,12 @@ func (p *Postgres) GetIncident(ctx context.Context, id string) (IncidentDetail, 
 	if err != nil {
 		return IncidentDetail{}, err
 	}
+	changes, err := p.ListIncidentChanges(ctx, incident, time.Hour, 20)
+	if err != nil {
+		return IncidentDetail{}, err
+	}
 
-	timeline := make([]IncidentTimelineEntry, 0, len(signals)+len(operations)+len(diagnoses)+1)
+	timeline := make([]IncidentTimelineEntry, 0, len(signals)+len(operations)+len(diagnoses)+len(changes)+1)
 	for _, signal := range signals {
 		statusLabel := "活跃"
 		if signal.Status == "resolved" {
@@ -1006,6 +1010,18 @@ func (p *Postgres) GetIncident(ctx context.Context, id string) (IncidentDetail, 
 			Status: diagnosis.Source,
 		})
 	}
+	for _, change := range changes {
+		timeline = append(timeline, IncidentTimelineEntry{
+			ID:     "tl-" + change.ID,
+			Type:   "change",
+			At:     change.OccurredAt,
+			Title:  "变更 " + change.Kind + " " + change.Name,
+			Detail: change.Summary,
+			Actor:  change.Actor,
+			RefID:  change.ID,
+			Status: change.ChangeType,
+		})
+	}
 	if incident.ClosedAt != nil {
 		timeline = append(timeline, IncidentTimelineEntry{
 			ID:     "tl-closure-" + incident.ID,
@@ -1027,6 +1043,7 @@ func (p *Postgres) GetIncident(ctx context.Context, id string) (IncidentDetail, 
 		Timeline:      timeline,
 		Operations:    operations,
 		KnowledgeRefs: knowledgeRefs,
+		Changes:       changes,
 	}, nil
 }
 

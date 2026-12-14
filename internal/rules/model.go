@@ -29,14 +29,16 @@ type Rule struct {
 }
 
 type MatchDefinition struct {
-	All             []MatchDefinition `yaml:"all" json:"all,omitempty"`
-	Any             []MatchDefinition `yaml:"any" json:"any,omitempty"`
-	AlertNames      StringList        `yaml:"alertname" json:"alertname,omitempty"`
-	Labels          map[string]string `yaml:"labels" json:"labels,omitempty"`
-	EventReason     StringList        `yaml:"event_reason" json:"event_reason,omitempty"`
-	MessageContains StringList        `yaml:"message_contains" json:"message_contains,omitempty"`
-	TargetTypes     StringList        `yaml:"target_type" json:"target_type,omitempty"`
-	CheckItems      StringList        `yaml:"check_item" json:"check_item,omitempty"`
+	All                 []MatchDefinition `yaml:"all" json:"all,omitempty"`
+	Any                 []MatchDefinition `yaml:"any" json:"any,omitempty"`
+	AlertNames          StringList        `yaml:"alertname" json:"alertname,omitempty"`
+	Labels              map[string]string `yaml:"labels" json:"labels,omitempty"`
+	EventReason         StringList        `yaml:"event_reason" json:"event_reason,omitempty"`
+	MessageContains     StringList        `yaml:"message_contains" json:"message_contains,omitempty"`
+	TargetTypes         StringList        `yaml:"target_type" json:"target_type,omitempty"`
+	CheckItems          StringList        `yaml:"check_item" json:"check_item,omitempty"`
+	ChangeWithinMinutes int               `yaml:"change_within_minutes" json:"change_within_minutes,omitempty"`
+	ChangeKinds         StringList        `yaml:"change_kind" json:"change_kind,omitempty"`
 }
 
 type StringList = ruleset.StringList
@@ -170,10 +172,26 @@ func (match MatchDefinition) hasLeaf() bool {
 		len(match.EventReason) > 0 ||
 		len(match.MessageContains) > 0 ||
 		len(match.TargetTypes) > 0 ||
-		len(match.CheckItems) > 0 {
+		len(match.CheckItems) > 0 ||
+		match.hasChangeCondition() {
 		return true
 	}
 	return len(match.All) > 0 || len(match.Any) > 0
+}
+
+func (match MatchDefinition) hasChangeCondition() bool {
+	return match.ChangeWithinMinutes > 0 || len(match.ChangeKinds) > 0
+}
+
+func (match MatchDefinition) hasSignalLeaf() bool {
+	return len(match.AlertNames) > 0 ||
+		len(match.Labels) > 0 ||
+		len(match.EventReason) > 0 ||
+		len(match.MessageContains) > 0 ||
+		len(match.TargetTypes) > 0 ||
+		len(match.CheckItems) > 0 ||
+		len(match.All) > 0 ||
+		len(match.Any) > 0
 }
 
 func (match MatchDefinition) Matches(labels map[string]string) bool {
@@ -213,6 +231,9 @@ func (match MatchDefinition) Matches(labels map[string]string) bool {
 }
 
 func validateMatchLeaves(match MatchDefinition, path string) error {
+	if path != "match" && match.hasChangeCondition() {
+		return fmt.Errorf("%s.change_within_minutes is only supported at the top-level match", path)
+	}
 	for _, lists := range []struct {
 		name  string
 		items StringList
@@ -230,6 +251,21 @@ func validateMatchLeaves(match MatchDefinition, path string) error {
 	for key, value := range match.Labels {
 		if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
 			return fmt.Errorf("%s.labels must use non-empty keys and values", path)
+		}
+	}
+	if match.ChangeWithinMinutes < 0 || match.ChangeWithinMinutes > 24*60 {
+		return fmt.Errorf("%s.change_within_minutes must be between 0 and 1440", path)
+	}
+	if match.ChangeWithinMinutes == 0 && len(match.ChangeKinds) > 0 {
+		return fmt.Errorf("%s.change_kind requires change_within_minutes", path)
+	}
+	for index := range match.ChangeKinds {
+		value := strings.ToLower(strings.TrimSpace(match.ChangeKinds[index]))
+		switch value {
+		case "workload", "config", "hpa", "node", "event":
+			match.ChangeKinds[index] = value
+		default:
+			return fmt.Errorf("%s.change_kind contains unsupported value %q", path, value)
 		}
 	}
 	return nil

@@ -428,6 +428,19 @@ var toolCatalog = []ToolDefinition{
 		Parameters:  []Parameter{{Name: "target_id", Type: "string", Description: "cluster 目标；省略时使用会话作用域"}},
 	},
 	{
+		Name:        "list_changes",
+		Description: "用途：按集群目标、时间窗、变更类型与命名空间列出变更事件（工作负载、配置、HPA、节点与 Normal 事件线索）。不用于：读取信号、触发发布或修改资源。示例：{\"target_id\":\"tgt-business\",\"from\":\"2026-12-14T08:00:00Z\",\"to\":\"2026-12-14T09:00:00Z\",\"kind\":\"workload\",\"limit\":20}。",
+		Parameters: []Parameter{
+			{Name: "target_id", Type: "string", Description: "cluster 目标；省略时使用会话作用域"},
+			{Name: "kind", Type: "string", Enum: []string{"workload", "config", "hpa", "node", "event"}},
+			{Name: "namespace", Type: "string"},
+			{Name: "workload", Type: "string"},
+			timeParameter("from"),
+			timeParameter("to"),
+			{Name: "limit", Type: "integer", Minimum: intPointer(1), Maximum: intPointer(200), Default: 50},
+		},
+	},
+	{
 		Name:        "list_inspection_reports",
 		Description: "用途：按目标、状态和时间范围分页查询巡检报告。不用于：触发巡检或读取单个检查项的原始日志。示例：{\"status\":[\"warn\",\"crit\"],\"page\":1}。",
 		Parameters: append([]Parameter{

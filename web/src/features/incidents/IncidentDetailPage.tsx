@@ -550,6 +550,8 @@ function TimelineSection({ detail }: { detail: IncidentDetail }) {
         return <SafetyCertificateOutlined />;
       case "run":
         return <PlayCircleOutlined />;
+      case "change":
+        return <ThunderboltOutlined />;
       case "closure":
         return <CheckCircleOutlined />;
       default:
@@ -562,7 +564,7 @@ function TimelineSection({ detail }: { detail: IncidentDetail }) {
       title="时间线"
       aside={`${entries.length} 个事件`}
       helpTitle="时间线"
-      help="按时间汇总信号、诊断、操作、审批与关闭记录，用来还原故障从发现到处置的完整过程。"
+      help="按时间汇总信号、变更、诊断、操作、审批与关闭记录，用来还原故障从发现到处置的完整过程。"
       className="timeline-section"
     >
       {entries.length ? (
@@ -598,7 +600,7 @@ function TimelineSection({ detail }: { detail: IncidentDetail }) {
       ) : (
         <EmptyState
           title="没有时间线记录"
-          copy="信号、诊断、操作与审批的变化会按时间写入这里。"
+          copy="信号、变更、诊断、操作与审批的变化会按时间写入这里。"
         />
       )}
     </Section>

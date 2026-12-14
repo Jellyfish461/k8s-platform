@@ -28,6 +28,7 @@ type EventWatcher struct {
 	clients  ClientProvider
 	resolver *PodResolver
 	sink     EventSink
+	changes  ChangeRecorder
 	logger   *slog.Logger
 	lookback time.Duration
 }
@@ -60,6 +61,12 @@ func NewEventWatcher(
 func WithEventLookback(lookback time.Duration) func(*EventWatcher) {
 	return func(watcher *EventWatcher) {
 		watcher.lookback = lookback
+	}
+}
+
+func WithChangeRecorder(recorder ChangeRecorder) func(*EventWatcher) {
+	return func(watcher *EventWatcher) {
+		watcher.changes = recorder
 	}
 }
 
@@ -119,10 +126,23 @@ func newEventInformer(ctx context.Context, client kubernetes.Interface) cache.Sh
 
 func (w *EventWatcher) handle(ctx context.Context, target store.Target, obj any, cutoff time.Time) {
 	event, ok := obj.(*corev1.Event)
-	if !ok || event == nil || event.Type != corev1.EventTypeWarning {
+	if !ok || event == nil {
 		return
 	}
 	if w.lookback > 0 && eventLastSeen(event).Before(cutoff) {
+		return
+	}
+	if event.Type != corev1.EventTypeWarning {
+		if w.changes != nil && isWatchedEventChange(event) {
+			if _, err := w.changes.RecordChange(ctx, changeEventInput(target, event)); err != nil {
+				w.logger.Warn("record normal event change clue failed",
+					"target", target.Name,
+					"namespace", event.Namespace,
+					"event", event.Reason,
+					"error", err,
+				)
+			}
+		}
 		return
 	}
 	input := eventInput(ctx, target, event, w.resolver, w.logger)

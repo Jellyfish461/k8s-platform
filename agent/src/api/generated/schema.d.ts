@@ -659,6 +659,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 变更事件列表
+         * @description 返回故障上下文使用的紧凑变更摘要；变更事件不是信号，不参与去重、抑制或成组。
+         */
+        get: operations["listChanges"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/inspection-reports": {
         parameters: {
             query?: never;
@@ -1281,7 +1301,7 @@ export interface components {
         };
         RootCauseEvidence: {
             /** @enum {string} */
-            kind: "signal" | "event" | "log" | "metric" | "resource" | "knowledge";
+            kind: "signal" | "event" | "log" | "metric" | "resource" | "knowledge" | "change";
             summary: string;
             ref?: string;
             /** Format: date-time */
@@ -1493,7 +1513,7 @@ export interface components {
         IncidentTimelineEntry: {
             id: string;
             /** @enum {string} */
-            type: "signal" | "diagnosis" | "operation" | "approval" | "run" | "closure" | "comment";
+            type: "signal" | "diagnosis" | "operation" | "approval" | "run" | "closure" | "comment" | "change";
             /** Format: date-time */
             at: string;
             title: string;
@@ -1569,6 +1589,7 @@ export interface components {
             timeline: components["schemas"]["IncidentTimelineEntry"][];
             operations: components["schemas"]["Operation"][];
             knowledge_refs?: components["schemas"]["IncidentKnowledgeRef"][];
+            changes?: components["schemas"]["ChangeEvent"][];
             active_run?: components["schemas"]["AgentRun"];
         };
         IncidentKnowledgeRef: {
@@ -1717,6 +1738,32 @@ export interface components {
             total: number;
             page: number;
             page_size: number;
+        };
+        /** @enum {string} */
+        ChangeKind: "workload" | "config" | "hpa" | "node" | "event";
+        ChangeEvent: {
+            id: string;
+            target_id: string;
+            kind: components["schemas"]["ChangeKind"];
+            object_kind: string;
+            namespace?: string;
+            name: string;
+            /** @enum {string} */
+            change_type: "created" | "updated" | "deleted" | "event";
+            summary: string;
+            actor?: string;
+            /** Format: date-time */
+            occurred_at: string;
+            labels?: {
+                [key: string]: string;
+            };
+            raw_ref?: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        ChangePage: {
+            items: components["schemas"]["ChangeEvent"][];
+            total: number;
         };
         /** @description 知识条目的集群范围；空对象表示全局。 */
         KnowledgeScope: {
@@ -3581,6 +3628,35 @@ export interface operations {
                 };
                 content?: never;
             };
+        };
+    };
+    listChanges: {
+        parameters: {
+            query?: {
+                target_id?: string;
+                kind?: components["schemas"]["ChangeKind"];
+                namespace?: string;
+                workload?: string;
+                from?: string;
+                to?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 变更事件列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangePage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
         };
     };
     listInspectionReports: {

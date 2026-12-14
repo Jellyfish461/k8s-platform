@@ -1261,7 +1261,8 @@ const document = {
               "log",
               "metric",
               "resource",
-              "knowledge"
+              "knowledge",
+              "change"
             ]
           },
           "summary": {
@@ -1975,7 +1976,8 @@ const document = {
               "approval",
               "run",
               "closure",
-              "comment"
+              "comment",
+              "change"
             ]
           },
           "at": {
@@ -2207,6 +2209,12 @@ const document = {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/IncidentKnowledgeRef"
+            }
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChangeEvent"
             }
           },
           "active_run": {
@@ -2718,6 +2726,101 @@ const document = {
           "page_size": {
             "type": "integer",
             "minimum": 1
+          }
+        }
+      },
+      "ChangeKind": {
+        "type": "string",
+        "enum": [
+          "workload",
+          "config",
+          "hpa",
+          "node",
+          "event"
+        ]
+      },
+      "ChangeEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "target_id",
+          "kind",
+          "object_kind",
+          "name",
+          "change_type",
+          "summary",
+          "occurred_at",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ChangeKind"
+          },
+          "object_kind": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "change_type": {
+            "type": "string",
+            "enum": [
+              "created",
+              "updated",
+              "deleted",
+              "event"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "string"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "raw_ref": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ChangePage": {
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChangeEvent"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },

@@ -217,6 +217,54 @@ func TestEvaluateSortsByConfidenceAndDeduplicates(t *testing.T) {
 	}
 }
 
+func TestEvaluateChangeConditionUsesIncidentWindow(t *testing.T) {
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	rule := Rule{
+		ID:         "change-before-failure",
+		Name:       "故障前存在变更",
+		Cause:      "故障前存在相关变更",
+		Confidence: 0.55,
+		Match: MatchDefinition{
+			ChangeWithinMinutes: 60,
+			ChangeKinds:         StringList{"workload"},
+		},
+	}
+	change := store.ChangeEvent{
+		ID: "chg-1", Kind: "workload", ObjectKind: "Deployment",
+		Namespace: "business", Name: "checkout-api",
+		Summary: "镜像 checkout-api: v1 -> v2", OccurredAt: now.Add(-10 * time.Minute),
+	}
+	detail := store.IncidentDetail{
+		Incident: store.Incident{ID: "inc-change", OpenedAt: now},
+		Changes:  []store.ChangeEvent{change},
+	}
+	diagnosis := Evaluate(detail, []Rule{rule}, now)
+	if len(diagnosis.RootCauses) != 1 || len(diagnosis.RootCauses[0].Evidence) != 1 {
+		t.Fatalf("change rule did not hit: %+v", diagnosis)
+	}
+	if diagnosis.RootCauses[0].Evidence[0].Kind != "change" || diagnosis.RootCauses[0].Evidence[0].Ref != "chg-1" {
+		t.Fatalf("change evidence = %+v", diagnosis.RootCauses[0].Evidence)
+	}
+
+	detail.Changes[0].OccurredAt = now.Add(-2 * time.Hour)
+	if diagnosis := Evaluate(detail, []Rule{rule}, now); len(diagnosis.RootCauses) != 0 {
+		t.Fatalf("outside-window change matched: %+v", diagnosis)
+	}
+
+	rule.Match.AlertNames = StringList{"DeploymentUnavailable"}
+	detail.Changes[0].OccurredAt = now.Add(-10 * time.Minute)
+	if diagnosis := Evaluate(detail, []Rule{rule}, now); len(diagnosis.RootCauses) != 0 {
+		t.Fatalf("change rule matched without the signal condition: %+v", diagnosis)
+	}
+	detail.Signals = []store.Signal{{
+		ID: "sig-1", Kind: "alert", Name: "DeploymentUnavailable", LastSeen: now,
+	}}
+	diagnosis = Evaluate(detail, []Rule{rule}, now)
+	if len(diagnosis.RootCauses) != 1 || len(diagnosis.RootCauses[0].Evidence) != 2 {
+		t.Fatalf("signal+change rule evidence = %+v", diagnosis)
+	}
+}
+
 func TestEvaluateCollectsAlertAndEventEvidence(t *testing.T) {
 	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	rule := Rule{
@@ -389,20 +437,21 @@ func TestBuiltinDiagnosisRulesSeed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed builtin rules: %v", err)
 	}
-	if count != 10 {
-		t.Fatalf("seeded = %d, want 10", count)
+	if count != 11 {
+		t.Fatalf("seeded = %d, want 11", count)
 	}
 	want := map[string]bool{
-		"app-crashloop":         true,
-		"app-oomkilled":         true,
-		"node-notready":         true,
-		"deployment-replicas":   true,
-		"kafka-consumer-lag":    true,
-		"mysql-slow-query":      true,
-		"redis-memory-high":     true,
-		"nginx-config-error":    true,
-		"pod-image-pull":        true,
-		"node-storage-pressure": true,
+		"app-crashloop":                true,
+		"app-oomkilled":                true,
+		"node-notready":                true,
+		"deployment-replicas":          true,
+		"kafka-consumer-lag":           true,
+		"mysql-slow-query":             true,
+		"redis-memory-high":            true,
+		"nginx-config-error":           true,
+		"pod-image-pull":               true,
+		"node-storage-pressure":        true,
+		"recent-change-before-failure": true,
 	}
 	for _, record := range store.records {
 		if !want[record.ID] {

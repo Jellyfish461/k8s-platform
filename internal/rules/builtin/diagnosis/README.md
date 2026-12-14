@@ -9,7 +9,9 @@ upsert 到 PostgreSQL；`PLATFORM_RULES_DIR` 可追加挂载目录。
 - `enabled` 可选，默认 `true`。
 - `priority` 影响同置信度排序；数值越大越靠前。
 - `match` 支持 `all`、`any`、`alertname`、`event_reason`、`labels`、
-  `message_contains`、`target_type` 和 `check_item`；同一层级不能混用组合与叶子条件。
+  `message_contains`、`target_type`、`check_item`、`change_within_minutes`
+  和 `change_kind`；同一层级不能混用组合与叶子条件。变更条件只读取故障前
+  时间窗内的 change_events，不把变更事件当作信号。
 - `confidence` 取 0–1；`summary` 作为最高命中规则的诊断摘要。
 - `steps[*].title` 必填；`remediation[*].description` 必填。
 - 建议携带 `tool` 的写入处置必须保持默认高危审批；`kb_refs` 指向知识库 SOP。

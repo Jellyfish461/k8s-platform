@@ -109,6 +109,16 @@ type listInspectionReportsArguments struct {
 	To       string   `json:"to"`
 }
 
+type listChangesArguments struct {
+	TargetID  string `json:"target_id"`
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace"`
+	Workload  string `json:"workload"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+	Limit     int    `json:"limit"`
+}
+
 type queryMetricsArguments struct {
 	Query    string `json:"query"`
 	Start    string `json:"start"`
@@ -319,6 +329,38 @@ func (s *Server) listInspectionReportsToolCall(ctx context.Context, args listIns
 		return nil, "", err
 	}
 	return page, summary, nil
+}
+
+func (s *Server) listChangesToolCall(ctx context.Context, args listChangesArguments, _ string) (any, string, error) {
+	from, err := parseTime(args.From)
+	if err != nil {
+		return nil, "from 必须是 RFC3339 时间", fmt.Errorf("from 必须是 RFC3339 时间")
+	}
+	to, err := parseTime(args.To)
+	if err != nil {
+		return nil, "to 必须是 RFC3339 时间", fmt.Errorf("to 必须是 RFC3339 时间")
+	}
+	if from != nil && to != nil && from.After(*to) {
+		return nil, "from 不能晚于 to", fmt.Errorf("from 不能晚于 to")
+	}
+	filter := store.ChangeFilter{
+		TargetID:  s.effectiveTargetID(ctx, args.TargetID),
+		Kind:      strings.TrimSpace(args.Kind),
+		Namespace: strings.TrimSpace(args.Namespace),
+		Workload:  strings.TrimSpace(args.Workload),
+		Limit:     args.Limit,
+	}
+	if from != nil {
+		filter.From = *from
+	}
+	if to != nil {
+		filter.To = *to
+	}
+	page, err := s.repo.ListChanges(ctx, filter)
+	if err != nil {
+		return nil, "读取变更事件失败", fmt.Errorf("读取变更事件失败")
+	}
+	return page, fmt.Sprintf("返回 %d 条变更事件", page.Total), nil
 }
 
 func (s *Server) queryMetricsToolCall(ctx context.Context, args queryMetricsArguments, _ string) (any, string, error) {

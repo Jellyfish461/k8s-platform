@@ -29,7 +29,7 @@ func EvaluateForScope(detail store.IncidentDetail, definitions []Rule, now time.
 		if !rule.Scope.Matches(detail.Incident.TargetID, environment) {
 			continue
 		}
-		hit := matchRule(rule, views)
+		hit := matchRule(rule, views, detail.Changes, detail.Incident.OpenedAt)
 		if len(hit.evidence) == 0 {
 			continue
 		}
@@ -158,23 +158,71 @@ func signalLabels(incident store.Incident, signal store.Signal) map[string]strin
 	return labels
 }
 
-func matchRule(rule Rule, views []signalView) ruleHit {
+func matchRule(rule Rule, views []signalView, changes []store.ChangeEvent, incidentAt time.Time) ruleHit {
 	hit := ruleHit{rule: rule, evidence: make([]store.RootCauseEvidence, 0)}
+	changeEvidence := matchRuleChanges(rule.Match, changes, incidentAt)
+	if rule.Match.hasChangeCondition() && len(changeEvidence) == 0 {
+		return hit
+	}
 	seen := map[string]struct{}{}
-	for _, view := range views {
-		if !rule.Match.Matches(view.labels) {
+	if rule.Match.hasSignalLeaf() {
+		for _, view := range views {
+			if !rule.Match.Matches(view.labels) {
+				continue
+			}
+			if _, ok := seen[view.signal.ID]; ok {
+				continue
+			}
+			seen[view.signal.ID] = struct{}{}
+			hit.evidence = append(hit.evidence, evidenceFor(view.signal))
+			if len(hit.evidence) == 10 {
+				break
+			}
+		}
+		if len(hit.evidence) == 0 {
+			return hit
+		}
+	}
+	hit.evidence = append(hit.evidence, changeEvidence...)
+	return hit
+}
+
+func matchRuleChanges(match MatchDefinition, changes []store.ChangeEvent, incidentAt time.Time) []store.RootCauseEvidence {
+	if !match.hasChangeCondition() {
+		return nil
+	}
+	window := time.Duration(match.ChangeWithinMinutes) * time.Minute
+	from := incidentAt.Add(-window)
+	kinds := make(map[string]struct{}, len(match.ChangeKinds))
+	for _, kind := range match.ChangeKinds {
+		kinds[kind] = struct{}{}
+	}
+	evidence := make([]store.RootCauseEvidence, 0, 5)
+	for _, change := range changes {
+		if change.OccurredAt.Before(from) || change.OccurredAt.After(incidentAt) {
 			continue
 		}
-		if _, ok := seen[view.signal.ID]; ok {
-			continue
+		if len(kinds) > 0 {
+			if _, ok := kinds[change.Kind]; !ok {
+				continue
+			}
 		}
-		seen[view.signal.ID] = struct{}{}
-		hit.evidence = append(hit.evidence, evidenceFor(view.signal))
-		if len(hit.evidence) == 10 {
+		observed := change.OccurredAt.UTC()
+		summary := fmt.Sprintf("变更 %s %s/%s：%s", change.Kind, change.Namespace, change.Name, change.Summary)
+		if change.Namespace == "" {
+			summary = fmt.Sprintf("变更 %s %s：%s", change.Kind, change.Name, change.Summary)
+		}
+		evidence = append(evidence, store.RootCauseEvidence{
+			Kind:       "change",
+			Summary:    truncate(summary, 220),
+			Ref:        change.ID,
+			ObservedAt: &observed,
+		})
+		if len(evidence) == 5 {
 			break
 		}
 	}
-	return hit
+	return evidence
 }
 
 func evidenceFor(signal store.Signal) store.RootCauseEvidence {

@@ -12,9 +12,10 @@ import (
 )
 
 type Manager struct {
-	targets store.TargetRepository
-	watcher *kube.EventWatcher
-	logger  *slog.Logger
+	targets       store.TargetRepository
+	watcher       *kube.EventWatcher
+	changeWatcher targetWatcher
+	logger        *slog.Logger
 
 	mu     sync.Mutex
 	active map[string]*watcherRun
@@ -26,16 +27,32 @@ type watcherRun struct {
 	cancel         context.CancelFunc
 }
 
-func NewManager(targets store.TargetRepository, watcher *kube.EventWatcher, logger *slog.Logger) *Manager {
+type targetWatcher interface {
+	Run(ctx context.Context, target store.Target) error
+}
+
+type Option func(*Manager)
+
+func WithChangeWatcher(watcher targetWatcher) Option {
+	return func(manager *Manager) {
+		manager.changeWatcher = watcher
+	}
+}
+
+func NewManager(targets store.TargetRepository, watcher *kube.EventWatcher, logger *slog.Logger, options ...Option) *Manager {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Manager{
+	manager := &Manager{
 		targets: targets,
 		watcher: watcher,
 		logger:  logger,
 		active:  map[string]*watcherRun{},
 	}
+	for _, option := range options {
+		option(manager)
+	}
+	return manager
 }
 
 func (m *Manager) Run(ctx context.Context) {
@@ -115,10 +132,31 @@ func (m *Manager) runTarget(ctx context.Context, target store.Target, run *watch
 		return
 	}
 
-	if err := m.watcher.Run(ctx, target); err != nil && ctx.Err() == nil {
-		m.logger.Warn("event watcher stopped", "target", target.Name, "error", err)
-		_ = m.targets.UpdateTargetStatus(ctx, target.ID, "unreachable", err.Error(), latencyMS, time.Now().UTC())
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	start := func(name string, run func(context.Context) error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := run(runCtx); err != nil && runCtx.Err() == nil {
+				m.logger.Warn(name+" stopped", "target", target.Name, "error", err)
+				if name == "event watcher" {
+					_ = m.targets.UpdateTargetStatus(ctx, target.ID, "unreachable", err.Error(), latencyMS, time.Now().UTC())
+				}
+				cancel()
+			}
+		}()
 	}
+	start("event watcher", func(runCtx context.Context) error {
+		return m.watcher.Run(runCtx, target)
+	})
+	if m.changeWatcher != nil {
+		start("change watcher", func(runCtx context.Context) error {
+			return m.changeWatcher.Run(runCtx, target)
+		})
+	}
+	wg.Wait()
 }
 
 func errorString(err error, fallback string) string {

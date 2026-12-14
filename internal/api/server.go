@@ -134,6 +134,7 @@ func NewServer(repo *store.Postgres, signer *auth.Signer, opts Options) *gin.Eng
 	authenticated.GET("/incidents/:id", s.getIncident)
 	authenticated.GET("/incidents/:id/logs", s.getIncidentLogs)
 	authenticated.GET("/incidents/:id/metrics", s.getIncidentMetrics)
+	authenticated.GET("/changes", s.listChanges)
 	authenticated.POST("/incidents/:id/close", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.closeIncident)
 	authenticated.GET("/targets", s.listTargets)
 	authenticated.GET("/targets/:targetId", s.getTarget)

@@ -1,0 +1,22 @@
+# 变更事件不是信号；该规则只读取故障前时间窗内的 change_events。
+id: recent-change-before-failure
+name: 故障前存在相关变更
+description: 故障前 60 分钟内有工作负载、配置、HPA 或节点变更。
+enabled: true
+priority: 40
+match:
+  change_within_minutes: 60
+  change_kind: [workload, config, hpa, node]
+cause: 故障前 60 分钟内存在相关变更
+confidence: 0.55
+summary: 故障前存在变更，需先核对变更内容与时间是否与症状吻合。
+steps:
+  - title: 核对变更时间与故障起点
+    detail: 对比时间线中的变更、首个信号与严重级别升级时间。
+  - title: 检查变更是否可回滚
+    detail: 确认最近一次发布、配置或 HPA 调整的 revision 与回滚路径。
+  - title: 观察变更后的指标与日志
+    detail: 重点对比错误率、延迟、重启次数与依赖健康度是否在变更后恶化。
+remediation:
+  - title: 回滚最近一次可疑变更
+    description: 若变更时间与故障起点吻合，优先回滚到上一个稳定版本，再观察信号是否恢复。

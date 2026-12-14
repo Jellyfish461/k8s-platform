@@ -92,6 +92,7 @@ type IncidentDetail struct {
 	Timeline      []IncidentTimelineEntry `json:"timeline"`
 	Operations    []Operation             `json:"operations"`
 	KnowledgeRefs []IncidentKnowledgeRef  `json:"knowledge_refs"`
+	Changes       []ChangeEvent           `json:"changes,omitempty"`
 }
 
 type IncidentKnowledgeRef struct {

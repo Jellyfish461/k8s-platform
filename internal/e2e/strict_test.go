@@ -191,6 +191,13 @@ func TestStrictPlatformMCPAgentSuite(t *testing.T) {
 	if err := setStrictClusterProfile(ctx, repository); err != nil {
 		t.Fatalf("set strict cluster profile: %v", err)
 	}
+	if _, err := repository.RecordChange(ctx, store.ChangeInput{
+		TargetID: businessTargetID, Kind: "workload", ObjectKind: "Deployment",
+		Namespace: "business", Name: "checkout-api", ChangeType: "updated",
+		Summary: "strict-change-image checkout-api v1 -> v2", OccurredAt: clock.Now().Add(-5 * time.Minute),
+	}); err != nil {
+		t.Fatalf("record strict change: %v", err)
+	}
 	adminID, adminToken, viewerID, viewerToken, approverID, approverToken, secondaryApproverToken :=
 		seedStrictUsers(t, repository)
 	signer := strictSigner(t)
@@ -1218,6 +1225,9 @@ func (e *strictEnvironment) verifyClusterAwareness(t *testing.T) {
 	}
 	if e.llm.requestsCount("态势：未关闭 critical=") == 0 {
 		t.Fatal("LLM prompt did not include the situational card")
+	}
+	if e.llm.requestsCount("strict-change-image") == 0 {
+		t.Fatal("LLM prompt did not include the recent change entry")
 	}
 	if e.llm.requestsCount("可用指标模板") == 0 || e.llm.requestsCount("redis_memory") == 0 {
 		t.Fatal("LLM prompt did not include the metric template catalog")

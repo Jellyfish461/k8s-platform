@@ -319,8 +319,15 @@ func run() error {
 		converger,
 		slog.Default(),
 		kube.WithEventLookback(eventLookback),
+		kube.WithChangeRecorder(repository),
 	)
-	eventManager := eventmanager.NewManager(repository, eventWatcher, slog.Default())
+	changeWatcher := kube.NewChangeWatcher(clientFactory, repository, slog.Default())
+	eventManager := eventmanager.NewManager(
+		repository,
+		eventWatcher,
+		slog.Default(),
+		eventmanager.WithChangeWatcher(changeWatcher),
+	)
 	if _, err := bootstrap.ExecuteStartup(ctx, bootstrap.StartupDependencies{
 		Convergence:  converger,
 		EventManager: eventManager,
