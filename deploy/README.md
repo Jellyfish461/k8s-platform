@@ -25,6 +25,19 @@ PLATFORM_CONVERGENCE_SEVERITY_ORDER=critical,warning,info
 PLATFORM_CONVERGENCE_DEFAULT_SEVERITY=warning
 ```
 
+通知与收敛时限同样在 `deploy/.env` 配置；批准 / 拒绝链接的签名密钥必须让
+`platform` 与 `mcp-server` 使用同一个值：
+
+```sh
+PLATFORM_PUBLIC_BASE_URL=http://<ops-ip>:8080
+PLATFORM_NOTIFICATION_TOKEN_SECRET=<random>
+MCP_NOTIFICATION_TOKEN_SECRET=<same-random>
+MCP_CONVERGENCE_TIMEOUT=2m
+MCP_CONVERGENCE_POLL=2s
+```
+
+未显式设置时两者回退到 `MCP_INTERNAL_TOKEN`，便于本地兼容；部署到运维机时应生成独立随机值。
+
 巡检调度、保留期与阈值使用 5 字段 cron 与 Go duration：
 
 ```sh

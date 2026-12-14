@@ -87,6 +87,26 @@ _Avoid_: 错误类型、返回码、拦截状态
 **受保护命名空间 (Protected Namespace)**:
 被护栏列为禁止写入的集群命名空间，清单硬编码在工具层。
 
+**处置定义 (Remediation Definition)**:
+带后置条件的操作模板：工具、参数、恢复断言与时限。“重启并验证”是首个内置定义。
+_Avoid_: 处置模板、修复动作、playbook（易与 SOP 混淆）
+
+**处置有效性 (Remediation Effectiveness)**:
+处置执行后按后置条件检查得到的结论：`effective`、`ineffective`、`unknown`；`unknown` 表示所需数据不可得，不等同于执行失败。
+_Avoid_: 处置结果、成功率、恢复状态
+
+**变更冻结窗口 (Change Freeze Window)**:
+管理员配置的一段时间与作用范围；窗口内的写入仍进入审批，但强制标注“冻结期”，不直接拒绝。
+_Avoid_: 封板、维护窗口（维护窗口不一定冻结变更）
+
+**单命名空间并发上限 (Per-namespace Concurrency Limit)**:
+同一命名空间内同时执行的写入操作上限；超限操作排队，并在操作结果中说明等待。
+_Avoid_: 全局并发、限流（客户端限流是另一概念）
+
+**只读命令白名单 (Read-only Command Allowlist)**:
+容器内执行命令时硬编码允许的只读诊断命令集合；不在集合内的命令在创建操作前被拒绝，属于不可配置护栏。
+_Avoid_: exec 白名单、命令过滤、安全命令（含义不清）
+
 ### 知识
 
 **知识条目 (Knowledge Entry)**:

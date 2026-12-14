@@ -111,7 +111,7 @@ k8s-platform/
 | **诊断** Diagnosis | source: rules / agent；root_causes[]（cause、confidence、evidence[]）；steps[]；remediation[]（description、tool?、params?）；summary | 故障至少始终有一个规则诊断（零命中 → “原因未知 + 通用步骤”） |
 | **目标** Target | kind: cluster（kubeconfig 路径、可选 context、告警入站路径与凭据哈希、Prometheus / Loki 地址）/ middleware（类型、地址、`secretRef`、所属 cluster） | 中间件凭据**只**存于所属集群 Secret，平台连接时按 `cluster_id` 现取 |
 | **工具** Tool | name；read / write；high_risk；MCP 注解 readOnlyHint / destructiveHint | MCP 唯一工具面 |
-| **操作** Operation | tool；params；target；initiator（用户、Agent 会话或 system）；status；result；auto | 可执行调用记一条；只读直接 executing → succeeded / failed；高危走 pending_approval → approved / rejected → executing → succeeded / failed；护栏拦截与模式拒绝直接落终态 failed；参数非法不建操作 |
+| **操作** Operation | tool；params；target；initiator（用户、Agent 会话或 system）；status；result；auto；remediation_id；effectiveness（effective / ineffective / unknown）；effectiveness_detail；policy_note；approval_notified_at；escalated_at | 可执行调用记一条；只读直接 executing → succeeded / failed；高危走 pending_approval → approved / rejected → executing → succeeded / failed；护栏拦截与模式拒绝直接落终态 failed；参数非法不建操作 |
 | **审批** Approval | operation；approver；decision；reason | 审批者 ≠ 发起者，后端强制 |
 | **巡检** Inspection / **巡检报告** InspectionReport | target 类型；检查项；排期 / 结果 | 巡检发现越阈值 → 合成为信号注入收敛管道 |
 | **知识条目** KnowledgeEntry | type: sop / case；title；body；tags；embedding(1024)；incident_ref | 案例由已关闭故障一键沉淀 |
@@ -149,11 +149,14 @@ k8s-platform/
 - **循环边界（agent 服务实施）**：每轮 ≤ 20 次工具调用、≤ 3 分钟，超限 `abort()`；每用户并发 1、全局并发 4 由 platform 控制。
 - **审批流**：写入工具调用 → mcp-server 判定高危 → 创建 pending_approval 操作并**立即返回** `{operation_id, status}` → 审批队列 → 批准则 platform 触发 mcp-server 执行 → 结果写回 → Agent 调 `get_operation` 获取；拒绝带理由。管理员显式开启自动执行后，命中低风险白名单（工具 + `key=value;key=value` 参数模式）的 chat 写入会直接执行并标记 `auto=true`；不匹配仍进入审批，受保护命名空间和诊断模式拒绝永远优先。
 - **护栏**：受保护命名空间 `kube-system`、`monitoring` 硬编码；写入工具对受保护命名空间一律拒绝，审批不可绕过，执行前二次校验；每条护栏规则有测试。
+- **处置闭环**：写入操作的成功条件是变更在集群里收敛（观测到的代与期望一致、可用副本达到期望值），超时写明卡住的 Pod 与原因；扩缩容走 scale 子资源，受 HPA 管理时拒绝；删 Pod 走 eviction。处置定义 = 工具 + 参数 + 后置条件（告警恢复、指标回到阈值内、重启率归零），执行后回写 `effective` / `ineffective` / `unknown`；故障恢复时记录有效操作，无效时给出下一步建议。
+- **爆炸半径**：管理员可配置变更冻结窗口与单命名空间并发上限；冻结期内的写入仍进入审批并标注 `policy_note`，超限写入排队。容器内执行命令使用硬编码只读白名单，非白名单命令在创建操作前被拒绝，输出留痕进操作记录。
+- **通知与升级**：故障产生、诊断就绪、待审批三类事件推送通用 Webhook；批准 / 拒绝链接使用一次性、限时的签名令牌，回调复用既有审批接口并照常执行审批者、护栏与模式策略；待审批超时按提醒间隔与升级对象配置升级，通知失败不阻塞主流程。
 - **UI**：React 聊天侧栏（Ant Design X），带页面上下文（在故障页附该故障、在目标页附该目标）；工具卡片显示名称 / 参数 / 状态 / 结果摘要，审批中显示“等待审批”，批准后自动变“已执行”。
 
 ### 6.1 工具清单
 
-只读：`list_targets`、`list_incidents`、`get_incident`、`list_signals`、`get_events`、`query_metrics`、`query_logs`、`get_resource`、`describe_resource`、`get_target_status`、`list_inspection_reports`、`search_knowledge`、`get_operation`。
+只读：`list_targets`、`list_incidents`、`get_incident`、`list_signals`、`get_events`、`query_metrics`、`query_logs`、`get_resource`、`describe_resource`、`get_target_status`、`list_inspection_reports`、`search_knowledge`、`get_operation`、`list_remediation_definitions`。
 写入：`scale_workload`、`restart_workload`、`delete_pod`、`rollback_workload`、`exec_in_pod`。
 
 ## 7. 规则引擎
