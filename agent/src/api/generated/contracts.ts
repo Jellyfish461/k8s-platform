@@ -3493,6 +3493,12 @@ const document = {
               "type": "string"
             }
           },
+          "metric_catalog": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MetricTemplate"
+            }
+          },
           "incident": {
             "$ref": "#/components/schemas/AgentIncidentPrompt"
           },
@@ -3531,6 +3537,28 @@ const document = {
           },
           "situational_card": {
             "$ref": "#/components/schemas/SituationalCard"
+          }
+        }
+      },
+      "MetricTemplate": {
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "unit"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
           }
         }
       },

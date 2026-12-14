@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/kube"
+	"k8s-platform/internal/obs"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/targetresolve"
 	"strings"
@@ -122,6 +124,16 @@ type queryLogsArguments struct {
 	To        string `json:"to"`
 	Limit     int    `json:"limit"`
 	TargetID  string `json:"target_id"`
+	Pattern   string `json:"pattern"`
+}
+
+type listResourcesArguments struct {
+	TargetID      string `json:"target_id"`
+	IncidentID    string `json:"incident_id"`
+	Kind          string `json:"kind"`
+	Namespace     string `json:"namespace"`
+	LabelSelector string `json:"label_selector"`
+	Status        string `json:"status"`
 }
 
 type targetStatusArguments struct {
@@ -233,11 +245,64 @@ func (s *Server) queryLogsToolCall(ctx context.Context, args queryLogsArguments,
 	if result, summary, needsTarget := s.unresolvedTarget(ctx, args.TargetID); needsTarget {
 		return result, summary, nil
 	}
-	result, summary, err := s.queryLogs(ctx, args)
+	result, _, err := s.queryLogs(ctx, args)
 	if err != nil {
 		return nil, "", err
 	}
-	return result, summary, nil
+	patterns := aggregateLogPatterns(result, args.Pattern)
+	return patterns, fmt.Sprintf(
+		"返回 %d 条日志，归并为 %d 个模式",
+		patterns.TotalEntries,
+		patterns.PatternCount,
+	), nil
+}
+
+func (s *Server) listResourcesToolCall(ctx context.Context, args listResourcesArguments, _ string) (any, string, error) {
+	if s.opts.Targets == nil || s.opts.Resources == nil {
+		return nil, "", fmt.Errorf("集群资源查询服务未配置")
+	}
+	if result, summary, needsTarget := s.unresolvedTarget(ctx, args.TargetID); needsTarget {
+		return result, summary, nil
+	}
+	target, err := resolveClusterTarget(ctx, s.opts.Targets, s.effectiveTargetID(ctx, args.TargetID))
+	if err != nil {
+		if message, ambiguous := targetresolve.CandidateMessage(err); ambiguous {
+			return needsTargetResult{
+				Status:     "needs_target",
+				Message:    message,
+				Candidates: targetresolveCandidates(err),
+			}, message, nil
+		}
+		return nil, "", err
+	}
+	list, err := s.opts.Resources.ListResources(
+		ctx,
+		target.KubeconfigPath,
+		strings.TrimSpace(args.Namespace),
+		strings.TrimSpace(args.Kind),
+		strings.TrimSpace(args.LabelSelector),
+		target.KubeContext,
+	)
+	if err != nil {
+		return nil, "", err
+	}
+	statusFilter := strings.ToLower(strings.TrimSpace(args.Status))
+	if statusFilter != "" {
+		filtered := make([]kube.ResourceRow, 0, len(list.Items))
+		for _, item := range list.Items {
+			if strings.Contains(strings.ToLower(item.Status), statusFilter) {
+				filtered = append(filtered, item)
+			}
+		}
+		list.Items = filtered
+		list.Total = len(filtered)
+	}
+	return list, fmt.Sprintf("返回 %d 个 %s 资源", len(list.Items), list.Kind), nil
+}
+
+func (s *Server) listMetricTemplatesToolCall(context.Context, struct{}, string) (any, string, error) {
+	templates := obs.MetricTemplates()
+	return map[string]any{"items": templates, "total": len(templates)}, fmt.Sprintf("返回 %d 个可用指标模板", len(templates)), nil
 }
 
 func (s *Server) getTargetStatusToolCall(ctx context.Context, args targetStatusArguments, _ string) (any, string, error) {

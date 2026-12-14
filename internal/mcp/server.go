@@ -82,6 +82,7 @@ type TargetStatusProvider interface {
 type ResourceProvider interface {
 	GetResource(ctx context.Context, kubeconfigPath, namespace, kind, name string, contextName ...string) (kube.ResourceResult, error)
 	DescribeResource(ctx context.Context, kubeconfigPath, namespace, kind, name string, contextName ...string) (kube.ResourceDescription, error)
+	ListResources(ctx context.Context, kubeconfigPath, namespace, kind, labelSelector string, contextName ...string) (kube.ResourceList, error)
 }
 
 type KnowledgeSearcher interface {
@@ -437,6 +438,14 @@ func registerToolHandler[T any](name string, handler func(*Server, context.Conte
 		if err != nil {
 			return operations.ToolResult{}, "", err
 		}
+		if !operations.IsWriteTool(name) {
+			if audited, ok := value.(auditedResourceResult); ok {
+				audited.Data = shapeReadResult(audited.Data, arguments)
+				value = audited
+			} else {
+				value = shapeReadResult(value, arguments)
+			}
+		}
 		return toolSuccess(value), summary, nil
 	})
 }
@@ -446,10 +455,12 @@ func init() {
 	registerToolHandler("list_incidents", (*Server).listIncidentsToolCall)
 	registerToolHandler("get_incident", (*Server).getIncident)
 	registerToolHandler("get_events", (*Server).getEventsToolCall)
+	registerToolHandler("list_resources", (*Server).listResourcesToolCall)
 	registerToolHandler("search_knowledge", (*Server).searchKnowledge)
 	registerToolHandler("list_inspection_reports", (*Server).listInspectionReportsToolCall)
 	registerToolHandler("query_metrics", (*Server).queryMetricsToolCall)
 	registerToolHandler("query_logs", (*Server).queryLogsToolCall)
+	registerToolHandler("list_metric_templates", (*Server).listMetricTemplatesToolCall)
 	registerToolHandler("get_target_status", (*Server).getTargetStatusToolCall)
 	registerToolHandler("get_target_profile", (*Server).getTargetProfileToolCall)
 	registerToolHandler("list_targets", (*Server).listTargetsToolCall)

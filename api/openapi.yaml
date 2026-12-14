@@ -3879,6 +3879,10 @@ components:
           type: array
           items:
             type: string
+        metric_catalog:
+          type: array
+          items:
+            $ref: "#/components/schemas/MetricTemplate"
         incident:
           $ref: "#/components/schemas/AgentIncidentPrompt"
         page_context: {}
@@ -3903,6 +3907,19 @@ components:
           $ref: "#/components/schemas/ClusterProfile"
         situational_card:
           $ref: "#/components/schemas/SituationalCard"
+
+    MetricTemplate:
+      type: object
+      required: [key, label, unit]
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        unit:
+          type: string
+        description:
+          type: string
 
     AgentIncidentPrompt:
       type: object

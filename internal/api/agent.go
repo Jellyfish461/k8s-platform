@@ -18,6 +18,7 @@ import (
 	"k8s-platform/internal/agentclient"
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/knowledge"
+	"k8s-platform/internal/obs"
 	"k8s-platform/internal/operations"
 	"k8s-platform/internal/store"
 )
@@ -109,6 +110,9 @@ type agentEventEnvelope struct {
 func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequest) *agentclient.RunContext {
 	runContext := &agentclient.RunContext{
 		PageContext: request.PageContext,
+	}
+	for _, metric := range obs.MetricTemplates() {
+		runContext.MetricCatalog = append(runContext.MetricCatalog, agentclient.MetricTemplate(metric))
 	}
 
 	targets, err := s.opts.Targets.List(ctx, store.TargetFilter{Page: 1, PageSize: 100})

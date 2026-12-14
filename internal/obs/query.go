@@ -8,6 +8,25 @@ import (
 	"k8s-platform/internal/store"
 )
 
+type MetricTemplate struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Unit        string `json:"unit"`
+	Description string `json:"description"`
+}
+
+func MetricTemplates() []MetricTemplate {
+	return []MetricTemplate{
+		{Key: "restarts", Label: "重启次数", Unit: "count", Description: "指定时间窗内工作负载容器的重启增量"},
+		{Key: "cpu", Label: "CPU 使用率", Unit: "cores", Description: "Pod 容器 CPU 使用核数"},
+		{Key: "memory", Label: "内存工作集", Unit: "bytes", Description: "Pod 容器内存工作集"},
+		{Key: "kafka_lag", Label: "Kafka 消费延迟", Unit: "messages", Description: "消费组累计 lag"},
+		{Key: "redis_memory", Label: "Redis 内存", Unit: "bytes", Description: "Redis 实例已用内存"},
+		{Key: "mysql_slow_queries", Label: "MySQL 慢查询", Unit: "count", Description: "时间窗内慢查询增量"},
+		{Key: "nginx_requests", Label: "Nginx 请求速率", Unit: "req/s", Description: "Nginx 每秒请求数"},
+	}
+}
+
 func incidentWindow(incident store.Incident, from, to *time.Time) (time.Time, time.Time, error) {
 	defaultFrom := incident.OpenedAt.Add(-IncidentWindowPad)
 	defaultTo := incident.OpenedAt.Add(IncidentWindowPad)

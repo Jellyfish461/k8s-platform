@@ -67,11 +67,29 @@ func (definition ToolDefinition) LookupParameter(name string) (Parameter, bool) 
 func (definition ToolDefinition) InputSchema() map[string]any {
 	required := make([]string, 0)
 	properties := make(map[string]any)
+	hasLimitParameter := false
 	for _, parameter := range definition.Parameters {
 		if parameter.Required {
 			required = append(required, parameter.Name)
 		}
 		properties[parameter.Name] = parameter.schema()
+		if parameter.Name == "limit" {
+			hasLimitParameter = true
+		}
+	}
+	if !definition.Write {
+		if !hasLimitParameter {
+			properties["limit"] = map[string]any{
+				"type":        "integer",
+				"minimum":     1,
+				"maximum":     100,
+				"description": "列表默认返回条数；不传时使用工具默认值",
+			}
+		}
+		properties["full"] = map[string]any{
+			"type":        "boolean",
+			"description": "true 时绕过默认条数与字节裁剪；仅在明确需要全量时使用",
+		}
 	}
 	sort.Strings(required)
 	schema := map[string]any{
@@ -149,8 +167,31 @@ func (definition ToolDefinition) Decode(arguments json.RawMessage) error {
 		value = map[string]any{}
 	}
 	for name := range value {
+		if !definition.Write && name == "full" {
+			continue
+		}
+		if !definition.Write && name == "limit" {
+			if _, exists := definition.LookupParameter("limit"); !exists {
+				continue
+			}
+		}
 		if _, ok := definition.LookupParameter(name); !ok {
 			return fmt.Errorf("未知参数 %s", name)
+		}
+	}
+	if !definition.Write {
+		if raw, present := value["full"]; present && raw != nil {
+			if _, ok := raw.(bool); !ok {
+				return fmt.Errorf("full 必须是 boolean")
+			}
+		}
+		if raw, present := value["limit"]; present && raw != nil {
+			if _, exists := definition.LookupParameter("limit"); !exists {
+				number, ok := raw.(float64)
+				if !ok || number < 1 || number > 100 {
+					return fmt.Errorf("limit 必须是 1 到 100 的整数")
+				}
+			}
 		}
 	}
 	for _, parameter := range definition.Parameters {
@@ -353,7 +394,13 @@ var toolCatalog = []ToolDefinition{
 			withRequired(timeParameter("to")),
 			{Name: "limit", Type: "integer", Minimum: intPointer(1), Maximum: intPointer(500), Default: 200},
 			{Name: "target_id", Type: "string", Description: "cluster 目标；仅一个 cluster 目标时可省略"},
+			{Name: "pattern", Type: "string", Description: "按已归并的模式精确展开，缺省返回 Top 模式与样例"},
 		},
+	},
+	{
+		Name:        "list_metric_templates",
+		Description: "用途：列出本环境可用的故障指标模板（key、名称、单位与说明）。不用于：查询实际指标数值。示例：{}。",
+		Parameters:  []Parameter{},
 	},
 	{
 		Name:        "get_target_status",
@@ -403,6 +450,19 @@ var toolCatalog = []ToolDefinition{
 			{Name: "environment", Type: "string", Description: "按环境标签收窄；缺省从目标档案读取"},
 			{Name: "page", Type: "integer", Minimum: intPointer(1), Default: 1},
 			{Name: "page_size", Type: "integer", Minimum: intPointer(1), Maximum: intPointer(100), Default: 20},
+		},
+	},
+	{
+		Name:        "list_resources",
+		Description: "用途：按类型、命名空间、标签与状态列出 Kubernetes 资源，返回紧凑行（名称、就绪、状态、重启、节点、年龄）。不用于：读取完整对象或 Secret。示例：{\"kind\":\"pods\",\"namespace\":\"business\",\"label_selector\":\"app=checkout-api\",\"status\":\"CrashLoopBackOff\"}。",
+		OpenWorld:   true,
+		Parameters: []Parameter{
+			{Name: "kind", Type: "string", Required: true, Examples: []string{"pods", "deployments", "nodes", "services"}},
+			{Name: "namespace", Type: "string", Description: "namespaced 资源必填；cluster-scoped 资源留空"},
+			{Name: "label_selector", Type: "string", Description: "Kubernetes label selector，例如 app=checkout-api"},
+			{Name: "status", Type: "string", Description: "按返回状态子串过滤，例如 CrashLoopBackOff 或 NotReady"},
+			{Name: "target_id", Type: "string", Description: "cluster 目标；仅一个 cluster 目标时可省略"},
+			{Name: "incident_id", Type: "string", Description: "诊断时用于审计关联，可选"},
 		},
 	},
 	{

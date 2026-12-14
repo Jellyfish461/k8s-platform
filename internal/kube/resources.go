@@ -109,12 +109,211 @@ type ResourceDescription struct {
 	Events      []ResourceResult `json:"events,omitempty"`
 }
 
+type ResourceRow struct {
+	Namespace string `json:"namespace,omitempty"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Ready     string `json:"ready"`
+	Status    string `json:"status"`
+	Restarts  int64  `json:"restarts"`
+	Node      string `json:"node,omitempty"`
+	Age       string `json:"age"`
+}
+
+type ResourceList struct {
+	Kind      string        `json:"kind"`
+	Namespace string        `json:"namespace,omitempty"`
+	Total     int           `json:"total"`
+	Items     []ResourceRow `json:"items"`
+}
+
+func (s *ResourceService) ListResources(
+	ctx context.Context,
+	kubeconfigPath, namespace, kind, labelSelector string,
+	contextName ...string,
+) (ResourceList, error) {
+	ctx, cancel := context.WithTimeout(ctx, resourceTimeout)
+	defer cancel()
+	gvr, clusterScoped, err := resolveResourceKind(kind)
+	if err != nil {
+		return ResourceList{}, err
+	}
+	if err := validateResourceTarget(namespace, clusterScoped); err != nil {
+		return ResourceList{}, err
+	}
+	client, err := s.clients.DynamicClient(kubeconfigPath, contextName...)
+	if err != nil {
+		return ResourceList{}, err
+	}
+	var readable dynamic.ResourceInterface = client.Resource(gvr)
+	if !clusterScoped {
+		readable = client.Resource(gvr).Namespace(namespace)
+	}
+	objects, err := readable.List(ctx, metav1.ListOptions{LabelSelector: strings.TrimSpace(labelSelector), Limit: 200})
+	if err != nil {
+		return ResourceList{}, fmt.Errorf("list Kubernetes resources: %w", err)
+	}
+	rows := make([]ResourceRow, 0, len(objects.Items))
+	for index := range objects.Items {
+		rows = append(rows, resourceRow(objects.Items[index].Object, kind))
+	}
+	return ResourceList{Kind: kind, Namespace: namespace, Total: len(rows), Items: rows}, nil
+}
+
 func (s *ResourceService) GetResource(ctx context.Context, kubeconfigPath, namespace, kind, name string, contextName ...string) (ResourceResult, error) {
 	object, err := s.getObject(ctx, kubeconfigPath, namespace, kind, name, contextName...)
 	if err != nil {
 		return ResourceResult{}, err
 	}
 	return resourceResult(object)
+}
+
+func resourceRow(object map[string]any, kind string) ResourceRow {
+	metadata, _ := object["metadata"].(map[string]any)
+	status, _ := object["status"].(map[string]any)
+	spec, _ := object["spec"].(map[string]any)
+	row := ResourceRow{
+		Kind:      kind,
+		Name:      stringValue(metadata["name"]),
+		Namespace: stringValue(metadata["namespace"]),
+		Ready:     "-",
+		Status:    stringValue(status["phase"]),
+		Age:       resourceAge(stringValue(metadata["creationTimestamp"])),
+		Node:      stringValue(spec["nodeName"]),
+	}
+	normalized := strings.ToLower(strings.TrimSpace(kind))
+	normalized = strings.TrimSuffix(normalized, "s") + "s"
+	switch normalized {
+	case "pods":
+		row.Ready, row.Status, row.Restarts = podRow(status)
+	case "deployments", "statefulsets":
+		desired := int64Value(spec["replicas"])
+		ready := int64Value(status["readyReplicas"])
+		row.Ready = fmt.Sprintf("%d/%d", ready, desired)
+		row.Status = workloadStatus(status)
+	case "daemonsets":
+		desired := int64Value(status["desiredNumberScheduled"])
+		ready := int64Value(status["numberReady"])
+		row.Ready = fmt.Sprintf("%d/%d", ready, desired)
+		row.Status = workloadStatus(status)
+	case "nodes":
+		row.Ready, row.Status = nodeRow(status)
+		row.Node = row.Name
+		row.Namespace = ""
+	case "persistentvolumeclaims":
+		row.Status = stringValue(status["phase"])
+	case "cronjobs":
+		row.Status = "suspended"
+		if suspended, ok := spec["suspend"].(bool); !ok || !suspended {
+			row.Status = "active"
+		}
+	case "jobs":
+		succeeded := int64Value(status["succeeded"])
+		failed := int64Value(status["failed"])
+		row.Status = fmt.Sprintf("succeeded=%d failed=%d", succeeded, failed)
+	}
+	if row.Status == "" {
+		row.Status = "unknown"
+	}
+	return row
+}
+
+func podRow(status map[string]any) (string, string, int64) {
+	phase := stringValue(status["phase"])
+	containerStatuses, _ := status["containerStatuses"].([]any)
+	ready := 0
+	restarts := int64(0)
+	reason := ""
+	for _, item := range containerStatuses {
+		container, _ := item.(map[string]any)
+		if value, ok := container["ready"].(bool); ok && value {
+			ready++
+		}
+		restarts += int64Value(container["restartCount"])
+		state, _ := container["state"].(map[string]any)
+		for _, key := range []string{"waiting", "terminated"} {
+			detail, _ := state[key].(map[string]any)
+			if value := stringValue(detail["reason"]); value != "" {
+				reason = value
+			}
+		}
+	}
+	readyText := fmt.Sprintf("%d/%d", ready, len(containerStatuses))
+	if reason != "" {
+		phase = reason
+	}
+	return readyText, phase, restarts
+}
+
+func workloadStatus(status map[string]any) string {
+	conditions, _ := status["conditions"].([]any)
+	for _, item := range conditions {
+		condition, _ := item.(map[string]any)
+		if stringValue(condition["status"]) != "True" {
+			continue
+		}
+		switch stringValue(condition["type"]) {
+		case "Available":
+			return "Available"
+		case "Progressing":
+			return "Progressing"
+		}
+	}
+	return "NotAvailable"
+}
+
+func nodeRow(status map[string]any) (string, string) {
+	conditions, _ := status["conditions"].([]any)
+	for _, item := range conditions {
+		condition, _ := item.(map[string]any)
+		if stringValue(condition["type"]) != "Ready" {
+			continue
+		}
+		if stringValue(condition["status"]) == "True" {
+			return "1/1", "Ready"
+		}
+		return "0/1", "NotReady"
+	}
+	return "0/1", "Unknown"
+}
+
+func stringValue(value any) string {
+	text, _ := value.(string)
+	return text
+}
+
+func int64Value(value any) int64 {
+	switch number := value.(type) {
+	case int64:
+		return number
+	case int:
+		return int64(number)
+	case float64:
+		return int64(number)
+	case json.Number:
+		result, _ := number.Int64()
+		return result
+	default:
+		return 0
+	}
+}
+
+func resourceAge(raw string) string {
+	created, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return "-"
+	}
+	age := time.Since(created)
+	switch {
+	case age >= 24*time.Hour:
+		return fmt.Sprintf("%dd", int(age/(24*time.Hour)))
+	case age >= time.Hour:
+		return fmt.Sprintf("%dh", int(age/time.Hour))
+	case age >= time.Minute:
+		return fmt.Sprintf("%dm", int(age/time.Minute))
+	default:
+		return fmt.Sprintf("%ds", int(age/time.Second))
+	}
 }
 
 func (s *ResourceService) DescribeResource(ctx context.Context, kubeconfigPath, namespace, kind, name string, contextName ...string) (ResourceDescription, error) {

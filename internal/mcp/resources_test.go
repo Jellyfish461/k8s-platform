@@ -20,6 +20,7 @@ type fakeResourceProvider struct {
 	getCalled      bool
 	describeCalled bool
 	kubeconfig     string
+	listResult     kube.ResourceList
 }
 
 func (f *fakeResourceProvider) GetResource(_ context.Context, kubeconfigPath, _, _, _ string, _ ...string) (kube.ResourceResult, error) {
@@ -36,6 +37,10 @@ func (f *fakeResourceProvider) DescribeResource(_ context.Context, kubeconfigPat
 		RelatedPods: []kube.ResourceResult{{Kind: "Pod", Metadata: map[string]any{"name": "checkout-api-1"}}},
 		Events:      []kube.ResourceResult{{Kind: "Event", Metadata: map[string]any{"name": "backoff"}}},
 	}, nil
+}
+
+func (f *fakeResourceProvider) ListResources(_ context.Context, _, _, _, _ string, _ ...string) (kube.ResourceList, error) {
+	return f.listResult, nil
 }
 
 func newResourceMCP(t *testing.T) (http.Handler, *mcpFixture, *fakeResourceProvider, *auth.SessionSigner) {

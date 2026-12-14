@@ -32,11 +32,19 @@ type RunRequest struct {
 }
 
 type RunContext struct {
-	Targets     []TargetPrompt     `json:"targets,omitempty"`
-	Namespaces  []string           `json:"namespaces,omitempty"`
-	Incident    *IncidentPrompt    `json:"incident,omitempty"`
-	PageContext *store.PageContext `json:"page_context,omitempty"`
-	Scope       *store.Scope       `json:"scope,omitempty"`
+	Targets       []TargetPrompt     `json:"targets,omitempty"`
+	Namespaces    []string           `json:"namespaces,omitempty"`
+	MetricCatalog []MetricTemplate   `json:"metric_catalog,omitempty"`
+	Incident      *IncidentPrompt    `json:"incident,omitempty"`
+	PageContext   *store.PageContext `json:"page_context,omitempty"`
+	Scope         *store.Scope       `json:"scope,omitempty"`
+}
+
+type MetricTemplate struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Unit        string `json:"unit"`
+	Description string `json:"description"`
 }
 
 type TargetPrompt struct {

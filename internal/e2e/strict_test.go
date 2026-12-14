@@ -1219,6 +1219,9 @@ func (e *strictEnvironment) verifyClusterAwareness(t *testing.T) {
 	if e.llm.requestsCount("态势：未关闭 critical=") == 0 {
 		t.Fatal("LLM prompt did not include the situational card")
 	}
+	if e.llm.requestsCount("可用指标模板") == 0 || e.llm.requestsCount("redis_memory") == 0 {
+		t.Fatal("LLM prompt did not include the metric template catalog")
+	}
 	var cards struct {
 		Items []situational.Card `json:"items"`
 	}

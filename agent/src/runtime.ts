@@ -262,6 +262,9 @@ function systemPrompt(request: RunRequest): string {
     `目标清单: ${targetLines.length ? "" : "暂无"}`,
     ...targetLines,
     `近期命名空间: ${context.namespaces?.length ? context.namespaces.join("、") : "暂无"}`,
+    `可用指标模板: ${(context.metric_catalog ?? []).length
+      ? (context.metric_catalog ?? []).map((metric) => `${metric.key}（${metric.label}，${metric.unit}）`).join("、")
+      : "暂无"}`,
     ...scopeLines,
     `页面: ${page?.page_title ?? "全局工作台"}${page?.route ? ` (${page.route})` : ""}`,
     ...(page?.summary ? [`页面摘要: ${String(page.summary)}`] : []),

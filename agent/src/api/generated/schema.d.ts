@@ -1946,6 +1946,7 @@ export interface components {
         AgentRunContext: {
             targets?: components["schemas"]["AgentTargetPrompt"][];
             namespaces?: string[];
+            metric_catalog?: components["schemas"]["MetricTemplate"][];
             incident?: components["schemas"]["AgentIncidentPrompt"];
             page_context?: unknown;
             scope?: components["schemas"]["Scope"];
@@ -1958,6 +1959,12 @@ export interface components {
             status: string;
             profile?: components["schemas"]["ClusterProfile"];
             situational_card?: components["schemas"]["SituationalCard"];
+        };
+        MetricTemplate: {
+            key: string;
+            label: string;
+            unit: string;
+            description?: string;
         };
         AgentIncidentPrompt: {
             id: string;
