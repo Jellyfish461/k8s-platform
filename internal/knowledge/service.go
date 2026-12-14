@@ -50,6 +50,7 @@ func NewService(repo Store, embedder Embedder, embeddingAwait time.Duration) *Se
 }
 
 func (s *Service) List(ctx context.Context, filter store.KnowledgeFilter) (store.KnowledgePage, error) {
+	normalizeFilter(&filter)
 	result, err := s.repo.ListKnowledgeEntries(ctx, filter)
 	if err != nil {
 		return store.KnowledgePage{}, err
@@ -62,7 +63,7 @@ func (s *Service) Get(ctx context.Context, id string) (store.KnowledgeEntry, err
 }
 
 func (s *Service) Create(ctx context.Context, input store.KnowledgeInput) (store.KnowledgeEntry, error) {
-	if err := validateInput(input); err != nil {
+	if err := validateInput(&input); err != nil {
 		return store.KnowledgeEntry{}, err
 	}
 	entry, err := s.repo.CreateKnowledgeEntry(ctx, input)
@@ -73,7 +74,7 @@ func (s *Service) Create(ctx context.Context, input store.KnowledgeInput) (store
 }
 
 func (s *Service) Update(ctx context.Context, id string, input store.KnowledgeInput) (store.KnowledgeEntry, error) {
-	if err := validateInput(input); err != nil {
+	if err := validateInput(&input); err != nil {
 		return store.KnowledgeEntry{}, err
 	}
 	entry, err := s.repo.UpdateKnowledgeEntry(ctx, id, input)
@@ -88,6 +89,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 }
 
 func (s *Service) Search(ctx context.Context, filter store.KnowledgeFilter) (store.KnowledgePage, error) {
+	normalizeFilter(&filter)
 	warning := ""
 	if strings.TrimSpace(filter.Query) != "" && s.embedder != nil {
 		embedCtx, cancel := context.WithTimeout(ctx, s.embeddingAwait)
@@ -138,6 +140,9 @@ func (s *Service) CreateCaseDraft(
 	request.Type = TypeCase
 	request.Status = StatusDraft
 	request.IncidentRef = detail.Incident.ID
+	if request.Scope.TargetID == "" {
+		request.Scope.TargetID = detail.Incident.TargetID
+	}
 	return s.Create(ctx, request)
 }
 
@@ -165,7 +170,9 @@ func searchInput(text string) string {
 	return strings.TrimSpace(text)
 }
 
-func validateInput(input store.KnowledgeInput) error {
+func validateInput(input *store.KnowledgeInput) error {
+	input.Scope.TargetID = strings.TrimSpace(input.Scope.TargetID)
+	input.Scope.Environment = strings.TrimSpace(input.Scope.Environment)
 	if input.Type != TypeSOP && input.Type != TypeCase {
 		return errors.New("type must be sop or case")
 	}
@@ -180,7 +187,21 @@ func validateInput(input store.KnowledgeInput) error {
 	default:
 		return errors.New("middleware_type is invalid")
 	}
+	if len(input.Scope.TargetID) > 200 {
+		return errors.New("scope target_id must be at most 200 characters")
+	}
+	if len(input.Scope.Environment) > 100 {
+		return errors.New("scope environment must be at most 100 characters")
+	}
 	return nil
+}
+
+func normalizeFilter(filter *store.KnowledgeFilter) {
+	filter.TargetID = strings.TrimSpace(filter.TargetID)
+	filter.Environment = strings.TrimSpace(filter.Environment)
+	if filter.TargetID != "" || filter.Environment != "" {
+		filter.EnforceScope = true
+	}
 }
 
 func incidentCaseBody(detail store.IncidentDetail, extra string) string {
