@@ -570,20 +570,24 @@ type options struct {
 }
 
 func resetIncidents(ctx context.Context, client *apiClient) error {
-	query := url.Values{}
-	query.Add("status", "open")
-	query.Add("status", "diagnosed")
-	query.Set("page_size", "100")
-	var page store.IncidentPage
-	if err := client.do(ctx, http.MethodGet, "/api/v1/incidents", query, nil, &page); err != nil {
-		return err
-	}
-	for _, incident := range page.Items {
-		if err := client.closeIncident(ctx, incident.ID); err != nil {
-			return fmt.Errorf("close %s: %w", incident.ID, err)
+	for {
+		query := url.Values{}
+		query.Add("status", "open")
+		query.Add("status", "diagnosed")
+		query.Set("page_size", "100")
+		var page store.IncidentPage
+		if err := client.do(ctx, http.MethodGet, "/api/v1/incidents", query, nil, &page); err != nil {
+			return err
+		}
+		if len(page.Items) == 0 {
+			return nil
+		}
+		for _, incident := range page.Items {
+			if err := client.closeIncident(ctx, incident.ID); err != nil {
+				return fmt.Errorf("close %s: %w", incident.ID, err)
+			}
 		}
 	}
-	return nil
 }
 
 func printTable(rows []evaluation.Row, summary evaluation.Summary) {
