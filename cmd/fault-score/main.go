@@ -393,8 +393,7 @@ func scoreFault(
 	}()
 	if options.triggerInspections && strings.TrimSpace(options.internalToken) != "" {
 		if err := client.triggerInspections(ctx); err != nil {
-			row.Error = "trigger inspections: " + err.Error()
-			return row
+			row.Error = appendError(row.Error, "trigger inspections: "+err.Error())
 		}
 	}
 
@@ -403,7 +402,7 @@ func scoreFault(
 		options.incidentTimeout, options.pollInterval,
 	)
 	if err != nil {
-		row.Error = err.Error()
+		row.Error = appendError(row.Error, err.Error())
 		return row
 	}
 	row.IncidentID = detail.Incident.ID
@@ -421,17 +420,17 @@ func scoreFault(
 
 	run, err := client.startAgentRun(ctx, detail)
 	if err != nil {
-		row.Error = "agent start: " + err.Error()
+		row.Error = appendError(row.Error, "agent start: "+err.Error())
 		return row
 	}
 	run, err = waitRun(ctx, client, run, options.agentTimeout, options.pollInterval)
 	if err != nil {
-		row.Error = "agent run: " + err.Error()
+		row.Error = appendError(row.Error, "agent run: "+err.Error())
 		return row
 	}
 	detail, err = client.getIncident(ctx, detail.Incident.ID)
 	if err != nil {
-		row.Error = "reload incident: " + err.Error()
+		row.Error = appendError(row.Error, "reload incident: "+err.Error())
 		return row
 	}
 	if diagnosis := diagnosisForRun(detail.Diagnoses, run); diagnosis != nil {
@@ -456,9 +455,20 @@ func scoreFault(
 		if message == "" {
 			message = "status " + run.Status
 		}
-		row.Error = "agent: " + message
+		row.Error = appendError(row.Error, "agent: "+message)
 	}
 	return row
+}
+
+func appendError(current, next string) string {
+	next = strings.TrimSpace(next)
+	if next == "" {
+		return current
+	}
+	if current == "" {
+		return next
+	}
+	return current + "; " + next
 }
 
 func waitRun(
