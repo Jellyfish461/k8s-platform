@@ -129,6 +129,9 @@ func (s *Service) submitAlert(ctx context.Context, alert store.AlertInput) (stor
 	if err != nil {
 		return result, err
 	}
+	if result.Resolved || result.Incident == nil {
+		return result, nil
+	}
 	if err := s.applySuppression(ctx, incidentIDForResult(result)); err != nil {
 		return result, err
 	}
@@ -206,6 +209,9 @@ func (s *Service) submitEvent(ctx context.Context, event store.AlertInput) (stor
 	result, err := s.ingestEvent(ctx, event)
 	if err != nil {
 		return result, err
+	}
+	if result.Incident == nil {
+		return result, nil
 	}
 	if err := s.applySuppression(ctx, incidentIDForResult(result)); err != nil {
 		return result, err

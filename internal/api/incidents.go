@@ -106,6 +106,12 @@ func (s *server) ingestAlertmanagerWebhook(c *gin.Context, targetID string) {
 		input := alertInput(alert, cfg, targetID)
 		result, err := s.ingestAlert(c.Request.Context(), input)
 		if err != nil {
+			slog.Error("ingest alertmanager alert",
+				"target", targetID,
+				"alert", input.Name,
+				"fingerprint", input.Fingerprint,
+				"error", err,
+			)
 			writeError(c, http.StatusInternalServerError, "ingest_failed", "告警写入失败")
 			return
 		}

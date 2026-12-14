@@ -9,6 +9,15 @@ import (
 	"k8s-platform/internal/testsupport"
 )
 
+type countingDiagnoser struct {
+	calls int
+}
+
+func (d *countingDiagnoser) Diagnose(ctx context.Context, incidentID string) (store.Diagnosis, error) {
+	d.calls++
+	return store.Diagnosis{IncidentID: incidentID, Source: "rules"}, nil
+}
+
 func TestConvergenceWindowsAndRecurrenceAgainstRealPostgres(t *testing.T) {
 	dsn := testsupport.Postgres(t)
 	repository, err := store.Open(context.Background(), dsn)
@@ -73,5 +82,62 @@ func TestConvergenceWindowsAndRecurrenceAgainstRealPostgres(t *testing.T) {
 	}
 	if len(previous.Incident.LinksToPrevious) != 1 || previous.Incident.LinksToPrevious[0] != incidentID {
 		t.Fatalf("previous links = %+v", previous.Incident.LinksToPrevious)
+	}
+}
+
+func TestResolvedAlertOnClosedIncidentSkipsDiagnosisAgainstRealPostgres(t *testing.T) {
+	dsn := testsupport.Postgres(t)
+	repository, err := store.Open(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("open isolated postgres: %v", err)
+	}
+	t.Cleanup(func() { _ = repository.Close() })
+
+	current := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	diagnoser := &countingDiagnoser{}
+	service := NewService(
+		repository,
+		nil,
+		DefaultConfig(),
+		WithClock(func() time.Time { return current }),
+		WithDiagnoser(diagnoser),
+	)
+	alert := store.AlertInput{
+		Fingerprint: "resolved-on-closed",
+		Name:        "FaultHPAReplicasLow",
+		Summary:     "replicas low",
+		Severity:    "warning",
+		Status:      "firing",
+		Labels:      map[string]string{"namespace": "business", "workload": "fault-hpa"},
+		Namespace:   "business",
+		Workload:    "fault-hpa",
+	}
+	firing, err := service.SubmitSignal(context.Background(), NewAlertSignal(alert))
+	if err != nil {
+		t.Fatalf("ingest firing alert: %v", err)
+	}
+	if firing.Incident == nil {
+		t.Fatalf("firing ingest did not open an incident: %+v", firing)
+	}
+	if diagnoser.calls != 1 {
+		t.Fatalf("diagnoser calls after firing = %d, want 1", diagnoser.calls)
+	}
+	if _, err := repository.CloseIncident(context.Background(), firing.Incident.ID, "test cleanup"); err != nil {
+		t.Fatalf("close incident: %v", err)
+	}
+
+	current = current.Add(time.Minute)
+	resolved := alert
+	resolved.Status = "resolved"
+	resolved.EndsAt = current
+	result, err := service.SubmitSignal(context.Background(), NewAlertSignal(resolved))
+	if err != nil {
+		t.Fatalf("ingest resolved alert on closed incident: %v", err)
+	}
+	if !result.Resolved {
+		t.Fatalf("resolved ingest result = %+v", result)
+	}
+	if diagnoser.calls != 1 {
+		t.Fatalf("diagnoser calls after resolved alert = %d, want 1", diagnoser.calls)
 	}
 }
