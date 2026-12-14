@@ -62,7 +62,7 @@ type executorContext struct {
 func executorFor(runtime any, kubeconfig string, contextName string, raw json.RawMessage) (*KubernetesOperationExecutor, executorContext, error) {
 	executor, ok := runtime.(*KubernetesOperationExecutor)
 	if !ok {
-		return nil, executorContext{}, fmt.Errorf("Kubernetes 执行器类型不正确")
+		return nil, executorContext{}, fmt.Errorf("kubernetes 执行器类型不正确")
 	}
 	client, err := executor.clientForKubeconfig(kubeconfig, contextName)
 	if err != nil {

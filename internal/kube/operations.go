@@ -244,7 +244,7 @@ func (e *KubernetesOperationExecutor) exec(
 	container := params.Container
 	if container == "" {
 		if len(pod.Spec.Containers) == 0 {
-			return ExecutionResult{}, fmt.Errorf("Pod %s/%s 没有容器", params.Namespace, params.Pod)
+			return ExecutionResult{}, fmt.Errorf("pod %s/%s 没有容器", params.Namespace, params.Pod)
 		}
 		container = pod.Spec.Containers[0].Name
 	}

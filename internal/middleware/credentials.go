@@ -96,7 +96,7 @@ func (p *SecretCredentialProvider) Credentials(ctx context.Context, target store
 			encoded, exists := secret.Data[key]
 			if !exists {
 				p.mu.Unlock()
-				return nil, fmt.Errorf("Secret %s/%s 缺少 key %s", namespace, name, key)
+				return nil, fmt.Errorf("secret %s/%s 缺少 key %s", namespace, name, key)
 			}
 			value := string(encoded)
 			credentials[key] = value

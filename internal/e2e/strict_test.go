@@ -1438,7 +1438,7 @@ func (e *strictEnvironment) mcpRPC(t *testing.T, token, method string, params ma
 	if err != nil {
 		t.Fatalf("perform strict MCP request: %v", err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	payload, err := io.ReadAll(response.Body)
 	if err != nil {
 		t.Fatalf("read strict MCP response: %v", err)
