@@ -3,7 +3,6 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -173,21 +172,4 @@ func compactRoot(node any, truncated, listLimit int) any {
 		}
 	}
 	return root
-}
-
-func readShapeParameters() []struct {
-	name        string
-	description string
-} {
-	return []struct {
-		name        string
-		description string
-	}{
-		{name: "limit", description: "列表默认返回条数；不传时使用工具默认值"},
-		{name: "full", description: "true 时绕过默认条数与字节裁剪；仅在明确需要全量时使用"},
-	}
-}
-
-func isReadShapeParameter(name string) bool {
-	return strings.TrimSpace(name) == "limit" || strings.TrimSpace(name) == "full"
 }

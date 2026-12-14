@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/store"
 )
 
@@ -25,15 +26,19 @@ type knowledgeWriteRequest struct {
 }
 
 type knowledgeSearchRequest struct {
-	Query          string `json:"q"`
-	Type           string `json:"type"`
-	Tag            string `json:"tag"`
-	MiddlewareType string `json:"middleware_type"`
-	IncidentRef    string `json:"incident_ref"`
-	TargetID       string `json:"target_id"`
-	Environment    string `json:"environment"`
-	Page           int    `json:"page"`
-	PageSize       int    `json:"page_size"`
+	Query          string   `json:"q"`
+	Type           string   `json:"type"`
+	Tag            string   `json:"tag"`
+	MiddlewareType string   `json:"middleware_type"`
+	IncidentRef    string   `json:"incident_ref"`
+	IncidentID     string   `json:"incident_id"`
+	TargetID       string   `json:"target_id"`
+	Environment    string   `json:"environment"`
+	AlertNames     []string `json:"alert_names"`
+	Keywords       []string `json:"keywords"`
+	RootCauseTags  []string `json:"root_cause_tags"`
+	Page           int      `json:"page"`
+	PageSize       int      `json:"page_size"`
 }
 
 type incidentCaseDraftRequest struct {
@@ -129,6 +134,31 @@ func (s *server) searchKnowledge(c *gin.Context) {
 	filter.Query = strings.TrimSpace(request.Query)
 	filter.TargetID = strings.TrimSpace(request.TargetID)
 	filter.Environment = strings.TrimSpace(request.Environment)
+	filter.AlertNames = request.AlertNames
+	filter.Keywords = request.Keywords
+	filter.RootCauseTags = request.RootCauseTags
+	if incidentID := strings.TrimSpace(request.IncidentID); incidentID != "" {
+		detail, err := s.repo.GetIncident(c.Request.Context(), incidentID)
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(c, http.StatusNotFound, "not_found", "故障不存在")
+			return
+		}
+		if err != nil {
+			writeError(c, http.StatusInternalServerError, "read_failed", "读取故障信号失败")
+			return
+		}
+		alerts, keywords, tags, middlewareHint := knowledge.QueryFromSignals(detail.Signals)
+		filter.AlertNames = append(filter.AlertNames, alerts...)
+		filter.Keywords = append(filter.Keywords, keywords...)
+		filter.RootCauseTags = append(filter.RootCauseTags, tags...)
+		filter.QueryMiddlewareType = middlewareHint
+		if filter.Query == "" {
+			filter.Query = strings.TrimSpace(detail.Incident.Title + " " + detail.Incident.Summary)
+		}
+		if filter.TargetID == "" {
+			filter.TargetID = detail.Incident.TargetID
+		}
+	}
 	filter.EnforceScope = filter.TargetID != "" || filter.Environment != ""
 	result, err := s.knowledge.Search(c.Request.Context(), filter)
 	if err != nil {

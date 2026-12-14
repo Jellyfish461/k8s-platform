@@ -924,23 +924,41 @@ function MetricsSection({
 
 function CloseIncidentModal({
   incidentId,
+  knowledgeRefs,
   open,
   onClose,
 }: {
   incidentId: string;
+  knowledgeRefs: NonNullable<IncidentDetail["knowledge_refs"]>;
   open: boolean;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
   const [conclusion, setConclusion] = useState("");
+  const [diagnosisConfirmed, setDiagnosisConfirmed] = useState<"unset" | "yes" | "no">("unset");
+  const [diagnosisNote, setDiagnosisNote] = useState("");
+  const [knowledgeUseful, setKnowledgeUseful] = useState<Record<string, boolean>>({});
+  const [generateCaseDraft, setGenerateCaseDraft] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const mutation = useMutation({
-    mutationFn: () => api.closeIncident(incidentId, { conclusion }),
+    mutationFn: () =>
+      api.closeIncident(incidentId, {
+        conclusion,
+        diagnosis_confirmed:
+          diagnosisConfirmed === "unset" ? undefined : diagnosisConfirmed === "yes",
+        diagnosis_note: diagnosisNote.trim() || undefined,
+        knowledge_useful: Object.keys(knowledgeUseful).length ? knowledgeUseful : undefined,
+        generate_case_draft: generateCaseDraft,
+      }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["incident", incidentId] });
       void queryClient.invalidateQueries({ queryKey: ["incidents"] });
       antdMessage.success("故障已关闭");
       setConclusion("");
+      setDiagnosisConfirmed("unset");
+      setDiagnosisNote("");
+      setKnowledgeUseful({});
+      setGenerateCaseDraft(false);
       setError(null);
       onClose();
     },
@@ -952,6 +970,10 @@ function CloseIncidentModal({
   useEffect(() => {
     if (open) {
       setConclusion("");
+      setDiagnosisConfirmed("unset");
+      setDiagnosisNote("");
+      setKnowledgeUseful({});
+      setGenerateCaseDraft(false);
       setError(null);
     }
   }, [open]);
@@ -978,6 +1000,68 @@ function CloseIncidentModal({
         maxLength={500}
         showCount
       />
+      <div className="modal-block">
+        <div className="modal-copy">诊断结论是否确认？</div>
+        <Segmented
+          value={diagnosisConfirmed}
+          onChange={(value) => setDiagnosisConfirmed(value as "unset" | "yes" | "no")}
+          options={[
+            { label: "未标记", value: "unset" },
+            { label: "已确认", value: "yes" },
+            { label: "未确认", value: "no" },
+          ]}
+        />
+        <Input
+          style={{ marginTop: 8 }}
+          value={diagnosisNote}
+          onChange={(event) => setDiagnosisNote(event.target.value)}
+          placeholder="诊断反馈备注（可选）"
+          maxLength={300}
+        />
+      </div>
+      {knowledgeRefs.length ? (
+        <div className="modal-block">
+          <div className="modal-copy">本次排障引用的知识是否有用？</div>
+          {knowledgeRefs.map((ref) => (
+            <div className="kb-feedback-row" key={`${ref.source}-${ref.entry_id}`}>
+              <span>
+                <span className="mono">{ref.entry_id}</span>
+                {ref.title ? ` · ${ref.title}` : ""}
+                <span className="quiet">（{ref.source === "rule" ? "规则引用" : "Agent 检索"}）</span>
+              </span>
+              <Segmented
+                size="small"
+                value={
+                  knowledgeUseful[ref.entry_id] === undefined
+                    ? "unset"
+                    : knowledgeUseful[ref.entry_id]
+                      ? "useful"
+                      : "useless"
+                }
+                onChange={(value) =>
+                  setKnowledgeUseful((current) => {
+                    const next = { ...current };
+                    if (value === "unset") delete next[ref.entry_id];
+                    else next[ref.entry_id] = value === "useful";
+                    return next;
+                  })
+                }
+                options={[
+                  { label: "未标记", value: "unset" },
+                  { label: "有用", value: "useful" },
+                  { label: "没用", value: "useless" },
+                ]}
+              />
+            </div>
+          ))}
+        </div>
+      ) : null}
+      <Checkbox
+        checked={generateCaseDraft}
+        onChange={(event) => setGenerateCaseDraft(event.target.checked)}
+      >
+        关闭后生成结构化案例草稿（不自动发布）
+      </Checkbox>
       {error ? <Alert type="error" showIcon message={error} /> : null}
     </Modal>
   );
@@ -1699,6 +1783,7 @@ export function IncidentDetailPage() {
 
       <CloseIncidentModal
         incidentId={incident.id}
+        knowledgeRefs={detail.knowledge_refs ?? []}
         open={closeOpen}
         onClose={() => setCloseOpen(false)}
       />

@@ -41,6 +41,7 @@ type Repository interface {
 	ListInspectionReports(ctx context.Context, filter store.InspectionReportFilter) (store.InspectionReportPage, error)
 	GetInspectionReport(ctx context.Context, id string) (store.InspectionReportDetail, error)
 	SearchKnowledge(ctx context.Context, filter store.KnowledgeFilter) (store.KnowledgePage, error)
+	RecordIncidentKnowledgeRefs(ctx context.Context, incidentID string, entryIDs []string, source string) error
 	CreateOperation(ctx context.Context, input store.OperationInput) (store.Operation, error)
 	CompleteOperation(ctx context.Context, id, status, result string) (store.Operation, error)
 	GetOperation(ctx context.Context, id string) (store.Operation, error)
@@ -87,6 +88,7 @@ type ResourceProvider interface {
 
 type KnowledgeSearcher interface {
 	Search(ctx context.Context, filter store.KnowledgeFilter) (store.KnowledgePage, error)
+	Get(ctx context.Context, id string) (store.KnowledgeEntry, error)
 }
 
 type Server struct {
@@ -438,7 +440,7 @@ func registerToolHandler[T any](name string, handler func(*Server, context.Conte
 		if err != nil {
 			return operations.ToolResult{}, "", err
 		}
-		if !operations.IsWriteTool(name) {
+		if !operations.IsWriteTool(name) && name != "get_knowledge_entry" {
 			if audited, ok := value.(auditedResourceResult); ok {
 				audited.Data = shapeReadResult(audited.Data, arguments)
 				value = audited
@@ -457,6 +459,7 @@ func init() {
 	registerToolHandler("get_events", (*Server).getEventsToolCall)
 	registerToolHandler("list_resources", (*Server).listResourcesToolCall)
 	registerToolHandler("search_knowledge", (*Server).searchKnowledge)
+	registerToolHandler("get_knowledge_entry", (*Server).getKnowledgeEntry)
 	registerToolHandler("list_inspection_reports", (*Server).listInspectionReportsToolCall)
 	registerToolHandler("query_metrics", (*Server).queryMetricsToolCall)
 	registerToolHandler("query_logs", (*Server).queryLogsToolCall)

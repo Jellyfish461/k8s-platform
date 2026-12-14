@@ -439,18 +439,24 @@ var toolCatalog = []ToolDefinition{
 	},
 	{
 		Name:        "search_knowledge",
-		Description: "用途：按关键词与语义混合检索已发布的 SOP 和案例。不用于：读取未发布草稿或修改知识条目。示例：{\"q\":\"CrashLoopBackOff envFrom\",\"type\":\"sop\",\"page_size\":5}。",
+		Description: "用途：按结构化键、关键词与语义三路召回已发布 SOP 和案例，返回块级片段、高亮与父条目。可用 incident_id 自动从故障信号构造查询。不用于：读取未发布草稿或修改知识条目。示例：{\"incident_id\":\"inc-123\",\"q\":\"CrashLoopBackOff envFrom\",\"type\":\"sop\",\"page_size\":5}。",
 		Parameters: []Parameter{
-			{Name: "q", Type: "string", Required: true, MinLength: intPointer(1)},
+			{Name: "q", Type: "string", MinLength: intPointer(1)},
 			{Name: "type", Type: "string", Enum: []string{"", "sop", "case"}},
 			{Name: "tag", Type: "string"},
 			{Name: "middleware_type", Type: "string", Enum: []string{"", "redis", "kafka", "mysql", "nginx"}},
 			{Name: "incident_ref", Type: "string"},
+			{Name: "incident_id", Type: "string", Description: "从故障信号构造结构化查询；可选"},
 			{Name: "target_id", Type: "string", Description: "按集群目标收窄；缺省使用会话作用域"},
 			{Name: "environment", Type: "string", Description: "按环境标签收窄；缺省从目标档案读取"},
 			{Name: "page", Type: "integer", Minimum: intPointer(1), Default: 1},
 			{Name: "page_size", Type: "integer", Minimum: intPointer(1), Maximum: intPointer(100), Default: 20},
 		},
+	},
+	{
+		Name:        "get_knowledge_entry",
+		Description: "用途：按条目 ID 读取知识全文（含分块与嵌入状态）。不用于：检索、修改或删除知识条目。示例：{\"entry_id\":\"SOP-RedisMemory\"}。",
+		Parameters:  []Parameter{{Name: "entry_id", Type: "string", Required: true, MinLength: intPointer(1)}},
 	},
 	{
 		Name:        "list_resources",

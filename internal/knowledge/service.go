@@ -34,12 +34,16 @@ type Store interface {
 	SearchKnowledge(ctx context.Context, filter store.KnowledgeFilter) (store.KnowledgePage, error)
 	ListKnowledgeEntriesByIDs(ctx context.Context, ids []string) ([]store.KnowledgeEntry, error)
 	SetKnowledgeEmbedding(ctx context.Context, id string, expectedUpdatedAt time.Time, embedding []float32, errorMessage string) (store.KnowledgeEntry, error)
+	ReplaceKnowledgeChunks(ctx context.Context, entryID string, inputs []store.KnowledgeChunkInput) ([]store.KnowledgeChunk, error)
+	ListKnowledgeChunks(ctx context.Context, entryID string) ([]store.KnowledgeChunk, error)
+	SetKnowledgeChunkEmbedding(ctx context.Context, chunkID string, embedding []float32, errorMessage string) (store.KnowledgeEntry, error)
 }
 
 type Service struct {
 	repo           Store
 	embedder       Embedder
 	embeddingAwait time.Duration
+	drafter        DraftGenerator
 }
 
 func NewService(repo Store, embedder Embedder, embeddingAwait time.Duration) *Service {
@@ -47,6 +51,11 @@ func NewService(repo Store, embedder Embedder, embeddingAwait time.Duration) *Se
 		embeddingAwait = 5 * time.Second
 	}
 	return &Service{repo: repo, embedder: embedder, embeddingAwait: embeddingAwait}
+}
+
+func (s *Service) WithDrafter(drafter DraftGenerator) *Service {
+	s.drafter = drafter
+	return s
 }
 
 func (s *Service) List(ctx context.Context, filter store.KnowledgeFilter) (store.KnowledgePage, error) {
@@ -59,29 +68,39 @@ func (s *Service) List(ctx context.Context, filter store.KnowledgeFilter) (store
 }
 
 func (s *Service) Get(ctx context.Context, id string) (store.KnowledgeEntry, error) {
-	return s.repo.GetKnowledgeEntry(ctx, id)
+	entry, err := s.repo.GetKnowledgeEntry(ctx, id)
+	if err != nil {
+		return store.KnowledgeEntry{}, err
+	}
+	chunks, err := s.repo.ListKnowledgeChunks(ctx, id)
+	if err == nil {
+		entry.Chunks = chunks
+	}
+	return entry, nil
 }
 
 func (s *Service) Create(ctx context.Context, input store.KnowledgeInput) (store.KnowledgeEntry, error) {
 	if err := validateInput(&input); err != nil {
 		return store.KnowledgeEntry{}, err
 	}
+	DeriveStructuredKeys(&input)
 	entry, err := s.repo.CreateKnowledgeEntry(ctx, input)
 	if err != nil {
 		return store.KnowledgeEntry{}, err
 	}
-	return s.generateEmbeddingAsync(entry), nil
+	return s.indexEntry(ctx, entry), nil
 }
 
 func (s *Service) Update(ctx context.Context, id string, input store.KnowledgeInput) (store.KnowledgeEntry, error) {
 	if err := validateInput(&input); err != nil {
 		return store.KnowledgeEntry{}, err
 	}
+	DeriveStructuredKeys(&input)
 	entry, err := s.repo.UpdateKnowledgeEntry(ctx, id, input)
 	if err != nil {
 		return store.KnowledgeEntry{}, err
 	}
-	return s.generateEmbeddingAsync(entry), nil
+	return s.indexEntry(ctx, entry), nil
 }
 
 func (s *Service) Delete(ctx context.Context, id string) error {
@@ -136,7 +155,16 @@ func (s *Service) CreateCaseDraft(
 		)
 	}
 	request.Body = incidentCaseBody(detail, request.Body)
+	if s.drafter != nil {
+		draftCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		draft, err := s.drafter.Draft(draftCtx, detail)
+		cancel()
+		if err == nil && strings.TrimSpace(draft) != "" {
+			request.Body = draft
+		}
+	}
 	request.EffectiveRemediation = effectiveRemediations(detail)
+	request.AlertNames, _, request.RootCauseTags, _ = QueryFromSignals(detail.Signals)
 	request.Type = TypeCase
 	request.Status = StatusDraft
 	request.IncidentRef = detail.Incident.ID
@@ -146,24 +174,59 @@ func (s *Service) CreateCaseDraft(
 	return s.Create(ctx, request)
 }
 
-func (s *Service) generateEmbeddingAsync(entry store.KnowledgeEntry) store.KnowledgeEntry {
-	if s.embedder == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), s.embeddingAwait)
-		defer cancel()
-		_, _ = s.repo.SetKnowledgeEmbedding(ctx, entry.ID, entry.UpdatedAt, nil, "embedding endpoint is not configured")
+func (s *Service) indexEntry(ctx context.Context, entry store.KnowledgeEntry) store.KnowledgeEntry {
+	chunks, err := s.repo.ReplaceKnowledgeChunks(ctx, entry.ID, ChunkKnowledge(entry.Title, entry.Body))
+	if err != nil {
+		s.markChunksFailed(entry, "knowledge chunk rebuild failed")
 		return entry
 	}
+	entry.Chunks = chunks
+	entry.EmbeddingStatus = "pending"
+	entry.EmbeddingError = ""
+	if s.embedder == nil {
+		s.markChunksFailed(entry, "embedding endpoint is not configured")
+		return s.refreshEntry(entry)
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), s.embeddingAwait)
-		defer cancel()
-		embedding, err := s.embedder.Embed(ctx, searchInput(entry.Title+"\n"+entry.Summary+"\n"+entry.Body+"\n"+strings.Join(entry.Tags, " ")))
-		if err != nil {
-			_, _ = s.repo.SetKnowledgeEmbedding(ctx, entry.ID, entry.UpdatedAt, nil, "embedding endpoint unavailable")
-			return
+		for _, chunk := range chunks {
+			embedCtx, cancel := context.WithTimeout(context.Background(), s.embeddingAwait)
+			embedding, embedErr := s.embedder.Embed(embedCtx, searchInput(entry.Title+"\n"+chunk.Heading+"\n"+chunk.Content))
+			cancel()
+			message := ""
+			if embedErr != nil {
+				message = "embedding endpoint unavailable: " + truncateEmbeddingError(embedErr)
+				embedding = nil
+			}
+			_, _ = s.repo.SetKnowledgeChunkEmbedding(context.Background(), chunk.ID, embedding, message)
 		}
-		_, _ = s.repo.SetKnowledgeEmbedding(ctx, entry.ID, entry.UpdatedAt, embedding, "")
 	}()
 	return entry
+}
+
+func (s *Service) markChunksFailed(entry store.KnowledgeEntry, message string) {
+	for _, chunk := range entry.Chunks {
+		_, _ = s.repo.SetKnowledgeChunkEmbedding(context.Background(), chunk.ID, nil, message)
+	}
+}
+
+func (s *Service) refreshEntry(entry store.KnowledgeEntry) store.KnowledgeEntry {
+	refreshed, err := s.repo.GetKnowledgeEntry(context.Background(), entry.ID)
+	if err != nil {
+		return entry
+	}
+	if chunks, chunkErr := s.repo.ListKnowledgeChunks(context.Background(), entry.ID); chunkErr == nil {
+		refreshed.Chunks = chunks
+	}
+	return refreshed
+}
+
+func truncateEmbeddingError(err error) string {
+	message := strings.TrimSpace(err.Error())
+	runes := []rune(message)
+	if len(runes) > 240 {
+		return string(runes[:240])
+	}
+	return message
 }
 
 func searchInput(text string) string {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/store"
@@ -92,6 +93,7 @@ type searchKnowledgeArguments struct {
 	Tag            string `json:"tag"`
 	MiddlewareType string `json:"middleware_type"`
 	IncidentRef    string `json:"incident_ref"`
+	IncidentID     string `json:"incident_id"`
 	TargetID       string `json:"target_id"`
 	Environment    string `json:"environment"`
 	Page           int    `json:"page"`
@@ -191,6 +193,29 @@ func (s *Server) searchKnowledge(ctx context.Context, args searchKnowledgeArgume
 	if s.opts.Knowledge == nil {
 		return nil, "", fmt.Errorf("知识检索服务未配置")
 	}
+	alerts := []string{}
+	keywords := []string{}
+	rootCauseTags := []string{}
+	middlewareHint := ""
+	if incidentID := strings.TrimSpace(args.IncidentID); incidentID != "" {
+		detail, err := s.repo.GetIncident(ctx, incidentID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, "", fmt.Errorf("故障不存在")
+		}
+		if err != nil {
+			return nil, "", fmt.Errorf("读取故障信号失败")
+		}
+		alerts, keywords, rootCauseTags, middlewareHint = knowledge.QueryFromSignals(detail.Signals)
+		if args.Query == "" {
+			args.Query = strings.TrimSpace(detail.Incident.Title + " " + detail.Incident.Summary)
+		}
+		if strings.TrimSpace(args.TargetID) == "" {
+			args.TargetID = detail.Incident.TargetID
+		}
+	}
+	if args.Query == "" && len(keywords) == 0 && len(alerts) == 0 {
+		return nil, "", fmt.Errorf("q 或 incident_id 至少提供一个")
+	}
 	scope := scopeFromContext(ctx)
 	targetID := strings.TrimSpace(args.TargetID)
 	if targetID == "" {
@@ -203,23 +228,62 @@ func (s *Server) searchKnowledge(ctx context.Context, args searchKnowledgeArgume
 		}
 	}
 	page, err := s.opts.Knowledge.Search(ctx, store.KnowledgeFilter{
-		Query:          args.Query,
-		Type:           args.Type,
-		Tag:            args.Tag,
-		MiddlewareType: args.MiddlewareType,
-		IncidentRef:    args.IncidentRef,
-		TargetID:       targetID,
-		Environment:    environment,
-		EnforceScope:   true,
-		Status:         "published",
-		Role:           string(auth.RoleSystem),
-		Page:           args.Page,
-		PageSize:       args.PageSize,
+		Query:               args.Query,
+		Type:                args.Type,
+		Tag:                 args.Tag,
+		MiddlewareType:      args.MiddlewareType,
+		QueryMiddlewareType: middlewareHint,
+		AlertNames:          alerts,
+		Keywords:            keywords,
+		RootCauseTags:       rootCauseTags,
+		IncidentRef:         args.IncidentRef,
+		TargetID:            targetID,
+		Environment:         environment,
+		EnforceScope:        true,
+		Status:              "published",
+		Role:                string(auth.RoleSystem),
+		Page:                args.Page,
+		PageSize:            args.PageSize,
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("知识检索失败")
 	}
-	return page, fmt.Sprintf("返回 %d 个知识条目", len(page.Items)), nil
+	incidentID := strings.TrimSpace(args.IncidentID)
+	if incidentID == "" {
+		incidentID = strings.TrimSpace(scope.IncidentID)
+	}
+	if incidentID != "" && len(page.Items) > 0 {
+		entryIDs := make([]string, 0, len(page.Items))
+		for _, item := range page.Items {
+			entryIDs = append(entryIDs, item.ID)
+		}
+		if err := s.repo.RecordIncidentKnowledgeRefs(ctx, incidentID, entryIDs, "agent_search"); err != nil {
+			s.log.Error("record incident knowledge search refs", "incident", incidentID, "error", err)
+		}
+	}
+	return page, fmt.Sprintf("返回 %d 个知识片段（来自 %d 个条目）", len(page.Items), page.Total), nil
+}
+
+type getKnowledgeEntryArguments struct {
+	EntryID string `json:"entry_id"`
+}
+
+func (s *Server) getKnowledgeEntry(ctx context.Context, args getKnowledgeEntryArguments, _ string) (any, string, error) {
+	entryID := strings.TrimSpace(args.EntryID)
+	if entryID == "" {
+		return nil, "", fmt.Errorf("entry_id 必填")
+	}
+	if s.opts.Knowledge == nil {
+		return nil, "", fmt.Errorf("知识检索服务未配置")
+	}
+	entry, err := s.opts.Knowledge.Get(ctx, entryID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, "", fmt.Errorf("知识条目不存在")
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("读取知识条目失败")
+	}
+	return entry, fmt.Sprintf("返回知识条目 %s：%s（%d 个分块）", entry.ID, entry.Title, len(entry.Chunks)), nil
 }
 
 func (s *Server) listInspectionReportsToolCall(ctx context.Context, args listInspectionReportsArguments, _ string) (any, string, error) {

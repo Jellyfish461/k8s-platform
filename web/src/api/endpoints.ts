@@ -444,6 +444,12 @@ export const api = {
     tag?: string;
     middleware_type?: KnowledgeEntry["middleware_type"];
     incident_ref?: string;
+    incident_id?: string;
+    target_id?: string;
+    environment?: string;
+    alert_names?: string[];
+    keywords?: string[];
+    root_cause_tags?: string[];
     page?: number;
     page_size?: number;
   }) {

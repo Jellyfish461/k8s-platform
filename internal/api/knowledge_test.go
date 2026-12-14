@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -212,6 +213,57 @@ func TestKnowledgeCaseDraftFromClosedIncident(t *testing.T) {
 	if entry.Type != "case" || entry.Status != "draft" || entry.IncidentRef != incident.ID ||
 		!strings.Contains(entry.Body, "## 信号") || !strings.Contains(entry.Body, incident.ID) {
 		t.Fatalf("unexpected case draft: %+v", entry)
+	}
+}
+
+func TestIncidentCloseRecordsFeedbackAndIndexesCorpus(t *testing.T) {
+	embedder := &fakeEmbedder{}
+	router, repo, _, seededID := newKnowledgeServer(t, embedder)
+	incident := seedIncident(t, repo, "Redis 连接被拒绝", "open", "critical")
+	if err := repo.RecordIncidentKnowledgeRefs(context.Background(), incident.ID, []string{seededID}, "rule"); err != nil {
+		t.Fatalf("record incident knowledge ref: %v", err)
+	}
+	token := loginToken(t, router, "approver@example.invalid", "approver-password")
+	body := `{"conclusion":"恢复 Redis 实例并验证连接","diagnosis_confirmed":true,"diagnosis_note":"根因证据充分","knowledge_useful":{"` + seededID + `":true},"generate_case_draft":true}`
+	response := performRequest(router, http.MethodPost, "/api/v1/incidents/"+incident.ID+"/close", token, body)
+	if response.Code != http.StatusOK {
+		t.Fatalf("close status = %d, body = %s", response.Code, response.Body.String())
+	}
+
+	detail, err := repo.GetIncident(context.Background(), incident.ID)
+	if err != nil {
+		t.Fatalf("get closed incident: %v", err)
+	}
+	if detail.Incident.DiagnosisConfirmed == nil || !*detail.Incident.DiagnosisConfirmed {
+		t.Fatalf("diagnosis confirmation not recorded: %+v", detail.Incident)
+	}
+	if detail.Incident.DiagnosisFeedbackNote != "根因证据充分" {
+		t.Fatalf("diagnosis note = %q", detail.Incident.DiagnosisFeedbackNote)
+	}
+	if len(detail.KnowledgeRefs) != 1 || detail.KnowledgeRefs[0].Useful == nil || !*detail.KnowledgeRefs[0].Useful {
+		t.Fatalf("knowledge feedback not recorded: %+v", detail.KnowledgeRefs)
+	}
+
+	corpus, err := repo.GetKnowledgeEntry(context.Background(), "kb-corpus-"+incident.ID)
+	if err != nil {
+		t.Fatalf("get incident corpus: %v", err)
+	}
+	if corpus.Status != "published" || corpus.IncidentRef != incident.ID ||
+		!strings.Contains(corpus.Body, "## 症状") || !slices.Contains(corpus.Tags, "故障语料") {
+		t.Fatalf("unexpected incident corpus: %+v", corpus)
+	}
+	drafts, err := repo.ListKnowledgeEntries(context.Background(), store.KnowledgeFilter{
+		IncidentRef: incident.ID,
+		Status:      "draft",
+		Role:        "admin",
+		Page:        1,
+		PageSize:    20,
+	})
+	if err != nil {
+		t.Fatalf("list case drafts: %v", err)
+	}
+	if len(drafts.Items) != 1 || drafts.Items[0].Type != "case" {
+		t.Fatalf("expected one structured case draft, got %+v", drafts.Items)
 	}
 }
 

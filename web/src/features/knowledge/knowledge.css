@@ -385,6 +385,24 @@
   border-radius: 3px;
 }
 
+.modal-block {
+  margin: 14px 0;
+}
+
+.kb-feedback-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 12px;
+}
+
+.kb-feedback-row:last-child {
+  border-bottom: 0;
+}
+
 @media (max-width: 1080px) {
   .knowledge-layout {
     grid-template-columns: 1fr;

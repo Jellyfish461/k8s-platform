@@ -201,6 +201,13 @@ func run() error {
 		embedder = knowledge.NewOpenAIEmbedder(embeddingBaseURL, env("EMBEDDING_API_KEY", ""), env("EMBEDDING_MODEL", ""))
 	}
 	knowledgeService := knowledge.NewService(repository, embedder, 5*time.Second)
+	if draftBaseURL := env("CASE_DRAFT_BASE_URL", ""); draftBaseURL != "" && env("CASE_DRAFT_MODEL", "") != "" {
+		knowledgeService.WithDrafter(knowledge.NewOpenAIDraftGenerator(
+			draftBaseURL,
+			env("CASE_DRAFT_API_KEY", ""),
+			env("CASE_DRAFT_MODEL", ""),
+		))
+	}
 
 	if adminEmail != "" && adminPassword != "" {
 		passwordHash, err := auth.HashPassword(adminPassword)

@@ -199,7 +199,7 @@ const document = {
         "enum": [
           "pending",
           "ready",
-          "degraded"
+          "failed"
         ]
       },
       "MessageRole": {
@@ -2149,6 +2149,12 @@ const document = {
               "回滚后 Pod 恢复，连续 10 分钟无新告警"
             ]
           },
+          "diagnosis_confirmed": {
+            "type": "boolean"
+          },
+          "diagnosis_feedback_note": {
+            "type": "string"
+          },
           "links_to_previous": {
             "type": "array",
             "items": {
@@ -2197,8 +2203,45 @@ const document = {
               "$ref": "#/components/schemas/Operation"
             }
           },
+          "knowledge_refs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IncidentKnowledgeRef"
+            }
+          },
           "active_run": {
             "$ref": "#/components/schemas/AgentRun"
+          }
+        }
+      },
+      "IncidentKnowledgeRef": {
+        "type": "object",
+        "required": [
+          "entry_id",
+          "title",
+          "source",
+          "created_at"
+        ],
+        "properties": {
+          "entry_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "rule",
+              "agent_search"
+            ]
+          },
+          "useful": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -2270,6 +2313,25 @@ const document = {
             "examples": [
               "回滚后连续 10 分钟无新告警"
             ]
+          },
+          "diagnosis_confirmed": {
+            "type": "boolean",
+            "description": "人工确认诊断结论；不传表示未标记。"
+          },
+          "diagnosis_note": {
+            "type": "string"
+          },
+          "knowledge_useful": {
+            "type": "object",
+            "description": "按知识条目 ID 标记引用是否有用。",
+            "additionalProperties": {
+              "type": "boolean"
+            }
+          },
+          "generate_case_draft": {
+            "type": "boolean",
+            "default": false,
+            "description": "关闭后生成结构化案例草稿；不自动发布。"
           }
         }
       },
@@ -2651,6 +2713,54 @@ const document = {
           }
         }
       },
+      "KnowledgeChunk": {
+        "type": "object",
+        "required": [
+          "id",
+          "entry_id",
+          "ordinal",
+          "heading",
+          "content",
+          "embedding_status",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "entry_id": {
+            "type": "string"
+          },
+          "ordinal": {
+            "type": "integer"
+          },
+          "heading": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "embedding_status": {
+            "$ref": "#/components/schemas/EmbeddingStatus"
+          },
+          "embedding_error": {
+            "type": "string"
+          },
+          "embedding_updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "KnowledgeEntry": {
         "type": "object",
         "required": [
@@ -2693,6 +2803,20 @@ const document = {
               "type": "string"
             }
           },
+          "alert_names": {
+            "type": "array",
+            "description": "结构化告警名与信号短语。",
+            "items": {
+              "type": "string"
+            }
+          },
+          "root_cause_tags": {
+            "type": "array",
+            "description": "结构化根因标签。",
+            "items": {
+              "type": "string"
+            }
+          },
           "middleware_type": {
             "$ref": "#/components/schemas/MiddlewareType"
           },
@@ -2707,6 +2831,58 @@ const document = {
           },
           "embedding_status": {
             "$ref": "#/components/schemas/EmbeddingStatus"
+          },
+          "embedding_error": {
+            "type": "string",
+            "description": "最近一次分块嵌入失败原因；状态为 failed 时可见。"
+          },
+          "effective_remediation": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "chunks": {
+            "type": "array",
+            "description": "仅详情接口返回；包含分块内容与各自嵌入状态。",
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeChunk"
+            }
+          },
+          "chunk_id": {
+            "type": "string",
+            "description": "检索命中块；列表接口不返回。"
+          },
+          "heading": {
+            "type": "string",
+            "description": "检索命中块的 Markdown 标题。"
+          },
+          "snippet": {
+            "type": "string",
+            "description": "检索命中块的片段与高亮上下文。"
+          },
+          "highlights": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "match_channels": {
+            "type": "array",
+            "description": "三路召回命中来源。",
+            "items": {
+              "type": "string",
+              "enum": [
+                "structured",
+                "keyword",
+                "vector"
+              ]
+            }
+          },
+          "score": {
+            "type": "number",
+            "format": "double"
           },
           "referenced_by_rule_ids": {
             "type": "array",
@@ -2820,6 +2996,28 @@ const document = {
           },
           "incident_ref": {
             "type": "string"
+          },
+          "incident_id": {
+            "type": "string",
+            "description": "从故障信号自动构造结构化查询；与 q 至少提供一项。"
+          },
+          "alert_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "keywords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "root_cause_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "target_id": {
             "type": "string"

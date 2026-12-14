@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/store"
 )
 
@@ -40,7 +42,7 @@ func TestMCPSearchKnowledgeAuditsReadOnlyCall(t *testing.T) {
 	if operation.Tool != "search_knowledge" || operation.Status != "succeeded" {
 		t.Fatalf("unexpected operation: %+v", operation)
 	}
-	if operation.ResultSummary == nil || !strings.Contains(*operation.ResultSummary, "返回 1 个知识条目") {
+	if operation.ResultSummary == nil || !strings.Contains(*operation.ResultSummary, "个知识片段") {
 		t.Fatalf("unexpected operation summary: %s", *operation.ResultSummary)
 	}
 
@@ -134,5 +136,119 @@ func TestMCPSearchKnowledgeDefaultsToSessionScope(t *testing.T) {
 	}
 	if text := search(targetB.ID); strings.Contains(text, "Redis 集群 A 专属 SOP") {
 		t.Fatalf("cluster B leaked cluster A knowledge: %s", text)
+	}
+}
+
+func TestMCPSearchKnowledgeReturnsChunkAndFullText(t *testing.T) {
+	handler, repo, _, _ := newTestMCP(t)
+	service := knowledge.NewService(repo, nil, time.Second)
+	entry, err := service.Create(context.Background(), store.KnowledgeInput{
+		Type:    "sop",
+		Title:   "Redis 连接被拒绝分块 SOP",
+		Summary: "按步骤定位连接失败。",
+		Body: `# Redis 连接被拒绝分块 SOP
+
+## 适用信号
+
+适用信号：connection refused、连接被拒绝。
+
+## 排查步骤
+
+1. 检查 Redis 监听地址。
+2. 检查 maxclients 与客户端连接池。
+
+## 处置建议
+
+恢复实例后验证写入与读取。`,
+		Tags:   []string{"redis", "连接"},
+		Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create knowledge entry: %v", err)
+	}
+
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_knowledge","arguments":{"q":"监听地址","page_size":10}}}`)
+	if call.Code != http.StatusOK {
+		t.Fatalf("search_knowledge status = %d, body = %s", call.Code, call.Body.String())
+	}
+	response := decodeRPC(t, call)
+	var result toolResult
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		t.Fatalf("decode search result: %v", err)
+	}
+	if result.IsError || len(result.Content) == 0 {
+		t.Fatalf("unexpected search result: %+v", result)
+	}
+	var page store.KnowledgePage
+	if err := json.Unmarshal([]byte(result.Content[0]["text"].(string)), &page); err != nil {
+		t.Fatalf("decode knowledge page: %v", err)
+	}
+	if len(page.Items) == 0 {
+		t.Fatal("search returned no chunk")
+	}
+	hit := page.Items[0]
+	if hit.ID != entry.ID || hit.ChunkID == "" || hit.Heading != "排查步骤" {
+		t.Fatalf("unexpected chunk hit: %+v", hit)
+	}
+	if !strings.Contains(hit.Snippet, "监听地址") || len(hit.MatchChannels) == 0 {
+		t.Fatalf("unexpected snippet/channels: %+v", hit)
+	}
+
+	full := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_knowledge_entry","arguments":{"entry_id":"`+entry.ID+`"}}}`)
+	if full.Code != http.StatusOK {
+		t.Fatalf("get_knowledge_entry status = %d, body = %s", full.Code, full.Body.String())
+	}
+	fullResponse := decodeRPC(t, full)
+	var fullResult toolResult
+	if err := json.Unmarshal(fullResponse.Result, &fullResult); err != nil {
+		t.Fatalf("decode full result: %v", err)
+	}
+	if fullResult.IsError || len(fullResult.Content) == 0 {
+		t.Fatalf("unexpected full result: %+v", fullResult)
+	}
+	text := fullResult.Content[0]["text"].(string)
+	if !strings.Contains(text, "恢复实例后验证写入与读取") || !strings.Contains(text, `"chunks"`) {
+		t.Fatalf("full text missing body or chunks: %s", text)
+	}
+}
+
+func TestMCPSearchKnowledgeRecordsIncidentReferences(t *testing.T) {
+	handler, repo, signer, _ := newTestMCP(t)
+	incident, _, err := repo.CreateIncidentWithSignal(context.Background(), store.AlertInput{
+		Fingerprint: "mcp-search-ref",
+		Name:        "RedisLatencyHigh",
+		Message:     "Redis command timed out",
+		Severity:    "warning",
+		Status:      "firing",
+		Labels:      map[string]string{"middleware_type": "redis"},
+	}, "mcp-search-ref", nil, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("create incident: %v", err)
+	}
+	token, _, err := signer.Sign(auth.SessionIdentity{
+		ConversationID: "conv-search-ref",
+		UserID:         "user-1",
+		Mode:           auth.SessionModeChat,
+		Scope:          auth.SessionScope{IncidentID: incident.ID},
+	})
+	if err != nil {
+		t.Fatalf("sign session: %v", err)
+	}
+	call := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_knowledge","arguments":{"q":"Redis 超时","page_size":10}}}`)
+	if call.Code != http.StatusOK {
+		t.Fatalf("search_knowledge status = %d, body = %s", call.Code, call.Body.String())
+	}
+	refs, err := repo.ListIncidentKnowledgeRefs(context.Background(), incident.ID)
+	if err != nil {
+		t.Fatalf("list incident refs: %v", err)
+	}
+	found := false
+	for _, ref := range refs {
+		if ref.Source == "agent_search" && ref.EntryID != "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("agent search refs not recorded: %+v", refs)
 	}
 }

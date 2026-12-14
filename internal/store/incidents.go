@@ -23,6 +23,7 @@ const incidentSelect = `
 		i.summary, i.root_cause_tags, i.links_to_previous,
 		i.opened_at, i.diagnosed_at, i.sealed_at, i.last_signal_at, i.closed_at, i.resolution,
 		i.close_method, COALESCE(i.resolved_by_operation_id, ''),
+		i.diagnosis_confirmed, COALESCE(i.diagnosis_feedback_note, ''),
 		(SELECT count(*) FROM signals s WHERE s.incident_id = i.id),
 		(SELECT count(*) FROM signals s WHERE s.incident_id = i.id AND s.suppressed),
 		(SELECT count(*) FROM operations o WHERE o.incident_id = i.id),
@@ -553,6 +554,12 @@ func (p *Postgres) CloseResolvedAlertIncidents(ctx context.Context, resolvedBefo
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate closed incidents: %w", err)
 	}
+	_ = rows.Close()
+	for _, id := range ids {
+		if err := p.IndexClosedIncidentCorpus(ctx, id); err != nil {
+			return nil, fmt.Errorf("index closed incident corpus: %w", err)
+		}
+	}
 	return ids, nil
 }
 
@@ -568,6 +575,10 @@ func formatCloseWindow(value time.Duration) string {
 }
 
 func (p *Postgres) CloseIncident(ctx context.Context, id, resolution string) (Incident, error) {
+	return p.CloseIncidentWithFeedback(ctx, id, resolution, CloseIncidentFeedback{})
+}
+
+func (p *Postgres) CloseIncidentWithFeedback(ctx context.Context, id, resolution string, feedback CloseIncidentFeedback) (Incident, error) {
 	resolution = strings.TrimSpace(resolution)
 	if resolution == "" {
 		return Incident{}, errors.New("incident resolution is required")
@@ -585,6 +596,8 @@ func (p *Postgres) CloseIncident(ctx context.Context, id, resolution string) (In
 		    closed_at = now(),
 		    close_method = 'manual',
 		    resolution = $2,
+		    diagnosis_confirmed = $3,
+		    diagnosis_feedback_note = nullif($4, ''),
 		    resolved_by_operation_id = (
 		        SELECT o.id FROM operations o
 		        WHERE o.incident_id = incidents.id AND o.effectiveness = 'effective'
@@ -593,8 +606,16 @@ func (p *Postgres) CloseIncident(ctx context.Context, id, resolution string) (In
 		    ),
 		    updated_at = now()
 		WHERE id = $1 AND closed_at IS NULL
-	`, id, resolution); err != nil {
+	`, id, resolution, feedback.DiagnosisConfirmed, strings.TrimSpace(feedback.DiagnosisNote)); err != nil {
 		return Incident{}, fmt.Errorf("close incident: %w", err)
+	}
+	for entryID, useful := range feedback.KnowledgeUseful {
+		if _, err := p.db.ExecContext(ctx, `
+			UPDATE incident_knowledge_refs SET useful = $3
+			WHERE incident_id = $1 AND entry_id = $2
+		`, id, entryID, useful); err != nil {
+			return Incident{}, fmt.Errorf("record incident knowledge feedback: %w", err)
+		}
 	}
 
 	incident, err := scanIncident(p.db.QueryRowContext(ctx, incidentSelect+` WHERE i.id = $1`, id))
@@ -886,12 +907,14 @@ func scanIncident(row rowScanner) (Incident, error) {
 	var incident Incident
 	var roots, links []byte
 	var diagnosedAt, sealedAt, closedAt sql.NullTime
+	var diagnosisConfirmed sql.NullBool
 	err := row.Scan(
 		&incident.ID, &incident.Title, &incident.Status, &incident.Severity, &incident.GroupKey,
 		&incident.Namespace, &incident.Workload, &incident.Node, &incident.TargetID, &incident.TargetName,
 		&incident.Summary, &roots, &links,
 		&incident.OpenedAt, &diagnosedAt, &sealedAt, &incident.LastSignalAt, &closedAt, &incident.Resolution,
 		&incident.CloseMethod, &incident.ResolvedByOperationID,
+		&diagnosisConfirmed, &incident.DiagnosisFeedbackNote,
 		&incident.SignalCount, &incident.SuppressedSignalCount, &incident.OperationCount,
 		&incident.DiagnosisCount,
 	)
@@ -903,6 +926,10 @@ func scanIncident(row rowScanner) (Incident, error) {
 	incident.DiagnosedAt = timePointer(diagnosedAt)
 	incident.SealedAt = timePointer(sealedAt)
 	incident.ClosedAt = timePointer(closedAt)
+	if diagnosisConfirmed.Valid {
+		value := diagnosisConfirmed.Bool
+		incident.DiagnosisConfirmed = &value
+	}
 	incident.RootCauseTags = decodeStringArray(roots)
 	incident.LinksToPrevious = decodeStringArray(links)
 	return incident, nil
@@ -927,6 +954,10 @@ func (p *Postgres) GetIncident(ctx context.Context, id string) (IncidentDetail, 
 		return IncidentDetail{}, err
 	}
 	diagnoses, err := p.listIncidentDiagnoses(ctx, id)
+	if err != nil {
+		return IncidentDetail{}, err
+	}
+	knowledgeRefs, err := p.ListIncidentKnowledgeRefs(ctx, id)
 	if err != nil {
 		return IncidentDetail{}, err
 	}
@@ -990,12 +1021,64 @@ func (p *Postgres) GetIncident(ctx context.Context, id string) (IncidentDetail, 
 	})
 
 	return IncidentDetail{
-		Incident:   incident,
-		Signals:    signals,
-		Diagnoses:  diagnoses,
-		Timeline:   timeline,
-		Operations: operations,
+		Incident:      incident,
+		Signals:       signals,
+		Diagnoses:     diagnoses,
+		Timeline:      timeline,
+		Operations:    operations,
+		KnowledgeRefs: knowledgeRefs,
 	}, nil
+}
+
+func (p *Postgres) RecordIncidentKnowledgeRefs(ctx context.Context, incidentID string, entryIDs []string, source string) error {
+	if strings.TrimSpace(incidentID) == "" {
+		return nil
+	}
+	for _, entryID := range entryIDs {
+		entryID = strings.TrimSpace(entryID)
+		if entryID == "" {
+			continue
+		}
+		if _, err := p.db.ExecContext(ctx, `
+			INSERT INTO incident_knowledge_refs (incident_id, entry_id, source)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (incident_id, entry_id, source) DO NOTHING
+		`, incidentID, entryID, source); err != nil {
+			return fmt.Errorf("record incident knowledge ref: %w", err)
+		}
+	}
+	return nil
+}
+
+func (p *Postgres) ListIncidentKnowledgeRefs(ctx context.Context, incidentID string) ([]IncidentKnowledgeRef, error) {
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT r.entry_id, COALESCE(e.title, ''), r.source, r.useful, r.created_at
+		FROM incident_knowledge_refs r
+		LEFT JOIN knowledge_entries e ON e.id = r.entry_id
+		WHERE r.incident_id = $1
+		ORDER BY r.created_at, r.entry_id, r.source
+	`, incidentID)
+	if err != nil {
+		return nil, fmt.Errorf("list incident knowledge refs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	result := make([]IncidentKnowledgeRef, 0)
+	for rows.Next() {
+		var ref IncidentKnowledgeRef
+		var useful sql.NullBool
+		if err := rows.Scan(&ref.EntryID, &ref.Title, &ref.Source, &useful, &ref.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan incident knowledge ref: %w", err)
+		}
+		if useful.Valid {
+			value := useful.Bool
+			ref.Useful = &value
+		}
+		result = append(result, ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list incident knowledge refs: %w", err)
+	}
+	return result, nil
 }
 
 func (p *Postgres) listIncidentSignals(ctx context.Context, incidentID string) ([]Signal, error) {

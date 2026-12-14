@@ -32,6 +32,8 @@ type Incident struct {
 	Resolution            string     `json:"resolution,omitempty"`
 	CloseMethod           string     `json:"close_method,omitempty"`
 	ResolvedByOperationID string     `json:"resolved_by_operation_id,omitempty"`
+	DiagnosisConfirmed    *bool      `json:"diagnosis_confirmed,omitempty"`
+	DiagnosisFeedbackNote string     `json:"diagnosis_feedback_note,omitempty"`
 	LinksToPrevious       []string   `json:"links_to_previous"`
 }
 
@@ -84,11 +86,26 @@ type IncidentTimelineEntry struct {
 }
 
 type IncidentDetail struct {
-	Incident   Incident                `json:"incident"`
-	Signals    []Signal                `json:"signals"`
-	Diagnoses  []Diagnosis             `json:"diagnoses"`
-	Timeline   []IncidentTimelineEntry `json:"timeline"`
-	Operations []Operation             `json:"operations"`
+	Incident      Incident                `json:"incident"`
+	Signals       []Signal                `json:"signals"`
+	Diagnoses     []Diagnosis             `json:"diagnoses"`
+	Timeline      []IncidentTimelineEntry `json:"timeline"`
+	Operations    []Operation             `json:"operations"`
+	KnowledgeRefs []IncidentKnowledgeRef  `json:"knowledge_refs"`
+}
+
+type IncidentKnowledgeRef struct {
+	EntryID   string    `json:"entry_id"`
+	Title     string    `json:"title"`
+	Source    string    `json:"source"`
+	Useful    *bool     `json:"useful,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type CloseIncidentFeedback struct {
+	DiagnosisConfirmed *bool
+	DiagnosisNote      string
+	KnowledgeUseful    map[string]bool
 }
 
 type Diagnosis struct {

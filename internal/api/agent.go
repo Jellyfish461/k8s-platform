@@ -191,6 +191,7 @@ func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequ
 							})
 						}
 					}
+					_ = s.repo.RecordIncidentKnowledgeRefs(ctx, incidentID, incidentPrompt.RuleDiagnosis.KBRefs, "rule")
 				}
 			}
 			runContext.Incident = incidentPrompt

@@ -939,7 +939,7 @@ export interface components {
         /** @enum {string} */
         KnowledgeStatus: "draft" | "published";
         /** @enum {string} */
-        EmbeddingStatus: "pending" | "ready" | "degraded";
+        EmbeddingStatus: "pending" | "ready" | "failed";
         /** @enum {string} */
         MessageRole: "user" | "assistant" | "tool" | "system";
         /** @enum {string} */
@@ -1553,6 +1553,8 @@ export interface components {
             closed_by?: components["schemas"]["UserSummary"];
             /** @example 回滚后 Pod 恢复，连续 10 分钟无新告警 */
             resolution?: string;
+            diagnosis_confirmed?: boolean;
+            diagnosis_feedback_note?: string;
             /**
              * @example [
              *       "inc-20261207-0039"
@@ -1566,7 +1568,17 @@ export interface components {
             diagnoses: components["schemas"]["Diagnosis"][];
             timeline: components["schemas"]["IncidentTimelineEntry"][];
             operations: components["schemas"]["Operation"][];
+            knowledge_refs?: components["schemas"]["IncidentKnowledgeRef"][];
             active_run?: components["schemas"]["AgentRun"];
+        };
+        IncidentKnowledgeRef: {
+            entry_id: string;
+            title: string;
+            /** @enum {string} */
+            source: "rule" | "agent_search";
+            useful?: boolean;
+            /** Format: date-time */
+            created_at: string;
         };
         IncidentPage: {
             items: components["schemas"]["Incident"][];
@@ -1587,6 +1599,18 @@ export interface components {
         CloseIncidentRequest: {
             /** @example 回滚后连续 10 分钟无新告警 */
             conclusion: string;
+            /** @description 人工确认诊断结论；不传表示未标记。 */
+            diagnosis_confirmed?: boolean;
+            diagnosis_note?: string;
+            /** @description 按知识条目 ID 标记引用是否有用。 */
+            knowledge_useful?: {
+                [key: string]: boolean;
+            };
+            /**
+             * @description 关闭后生成结构化案例草稿；不自动发布。
+             * @default false
+             */
+            generate_case_draft: boolean;
         };
         IncidentLogEntry: {
             /** Format: date-time */
@@ -1696,6 +1720,21 @@ export interface components {
             target_id?: string;
             environment?: string;
         };
+        KnowledgeChunk: {
+            id: string;
+            entry_id: string;
+            ordinal: number;
+            heading: string;
+            content: string;
+            embedding_status: components["schemas"]["EmbeddingStatus"];
+            embedding_error?: string;
+            /** Format: date-time */
+            embedding_updated_at?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
         KnowledgeEntry: {
             /** @example kb-sop-crashloop */
             id: string;
@@ -1705,11 +1744,33 @@ export interface components {
             summary: string;
             body: string;
             tags: string[];
+            /** @description 结构化告警名与信号短语。 */
+            alert_names?: string[];
+            /** @description 结构化根因标签。 */
+            root_cause_tags?: string[];
             middleware_type?: components["schemas"]["MiddlewareType"];
             incident_ref?: string;
             scope?: components["schemas"]["KnowledgeScope"];
             status: components["schemas"]["KnowledgeStatus"];
             embedding_status: components["schemas"]["EmbeddingStatus"];
+            /** @description 最近一次分块嵌入失败原因；状态为 failed 时可见。 */
+            embedding_error?: string;
+            effective_remediation?: {
+                [key: string]: unknown;
+            }[];
+            /** @description 仅详情接口返回；包含分块内容与各自嵌入状态。 */
+            chunks?: components["schemas"]["KnowledgeChunk"][];
+            /** @description 检索命中块；列表接口不返回。 */
+            chunk_id?: string;
+            /** @description 检索命中块的 Markdown 标题。 */
+            heading?: string;
+            /** @description 检索命中块的片段与高亮上下文。 */
+            snippet?: string;
+            highlights?: string[];
+            /** @description 三路召回命中来源。 */
+            match_channels?: ("structured" | "keyword" | "vector")[];
+            /** Format: double */
+            score?: number;
             referenced_by_rule_ids?: string[];
             created_by?: components["schemas"]["UserSummary"];
             /** Format: date-time */
@@ -1741,6 +1802,11 @@ export interface components {
             tag?: string;
             middleware_type?: components["schemas"]["MiddlewareType"];
             incident_ref?: string;
+            /** @description 从故障信号自动构造结构化查询；与 q 至少提供一项。 */
+            incident_id?: string;
+            alert_names?: string[];
+            keywords?: string[];
+            root_cause_tags?: string[];
             target_id?: string;
             environment?: string;
             /** @default 1 */

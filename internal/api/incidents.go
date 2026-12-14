@@ -349,7 +349,11 @@ func writeObservabilityResult[T any](c *gin.Context, result T, err error) {
 
 func (s *server) closeIncident(c *gin.Context) {
 	var request struct {
-		Conclusion string `json:"conclusion" binding:"required"`
+		Conclusion         string          `json:"conclusion" binding:"required"`
+		DiagnosisConfirmed *bool           `json:"diagnosis_confirmed"`
+		DiagnosisNote      string          `json:"diagnosis_note"`
+		KnowledgeUseful    map[string]bool `json:"knowledge_useful"`
+		GenerateCaseDraft  bool            `json:"generate_case_draft"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		writeError(c, http.StatusBadRequest, "invalid_request", "请填写关闭结论")
@@ -359,7 +363,11 @@ func (s *server) closeIncident(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_request", "关闭结论不能为空白")
 		return
 	}
-	incident, err := s.repo.CloseIncident(c.Request.Context(), c.Param("id"), request.Conclusion)
+	incident, err := s.repo.CloseIncidentWithFeedback(c.Request.Context(), c.Param("id"), request.Conclusion, store.CloseIncidentFeedback{
+		DiagnosisConfirmed: request.DiagnosisConfirmed,
+		DiagnosisNote:      request.DiagnosisNote,
+		KnowledgeUseful:    request.KnowledgeUseful,
+	})
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(c, http.StatusNotFound, "not_found", "故障不存在")
@@ -370,6 +378,22 @@ func (s *server) closeIncident(c *gin.Context) {
 	case err != nil:
 		writeError(c, http.StatusInternalServerError, "close_failed", "关闭故障失败")
 		return
+	}
+	if err := s.repo.IndexClosedIncidentCorpus(c.Request.Context(), incident.ID); err != nil {
+		slog.Error("index closed incident corpus", "incident", incident.ID, "error", err)
+	}
+	if request.GenerateCaseDraft {
+		detail, detailErr := s.repo.GetIncident(c.Request.Context(), incident.ID)
+		if detailErr == nil {
+			if _, draftErr := s.knowledge.CreateCaseDraft(c.Request.Context(), detail, store.KnowledgeInput{
+				CreatedBy: "",
+				Scope:     store.ScopeRef{TargetID: incident.TargetID},
+			}); draftErr != nil {
+				slog.Error("generate incident case draft", "incident", incident.ID, "error", draftErr)
+			}
+		} else {
+			slog.Error("read closed incident for case draft", "incident", incident.ID, "error", detailErr)
+		}
 	}
 	c.JSON(http.StatusOK, incident)
 }

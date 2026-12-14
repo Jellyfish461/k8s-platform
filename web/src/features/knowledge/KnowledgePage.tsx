@@ -430,9 +430,12 @@ export function KnowledgePage() {
                   </div>
                   <div className="knowledge-item-title">{entry.title}</div>
                   <div className="knowledge-item-summary">
-                    {entry.summary || "暂无摘要"}
+                    {entry.snippet || entry.summary || "暂无摘要"}
                   </div>
                   <div className="knowledge-item-tags">
+                    {entry.heading ? (
+                      <span className="tag-chip">命中分块 {entry.heading}</span>
+                    ) : null}
                     {entry.scope?.target_id ? (
                       <span className="tag-chip">
                         {targetLabel(clusterTargets, entry.scope.target_id)}
@@ -472,6 +475,9 @@ export function KnowledgePage() {
                   {selected.embedding_status === "pending" ? (
                     <span className="tag-chip">索引待更新</span>
                   ) : null}
+                  {selected.embedding_status === "failed" ? (
+                    <span className="tag-chip">索引失败</span>
+                  ) : null}
                 </div>
                 <h2>{selected.title}</h2>
                 <p>{selected.summary}</p>
@@ -510,6 +516,19 @@ export function KnowledgePage() {
                   ) : null}
                 </div>
               </div>
+
+              {selected.embedding_status === "failed" ? (
+                <Alert
+                  type="error"
+                  showIcon
+                  style={{ marginBottom: 16 }}
+                  message="知识分块索引未就绪"
+                  description={
+                    selected.embedding_error ||
+                    "嵌入服务不可用；关键词与结构化召回仍可使用。"
+                  }
+                />
+              ) : null}
 
               <div className="knowledge-meta-grid">
                 <div>
@@ -556,6 +575,14 @@ export function KnowledgePage() {
                   <span className="micro-label">规则引用</span>
                   <span className="mono">
                     {selected.referenced_by_rule_ids?.join(", ") || "—"}
+                  </span>
+                </div>
+                <div>
+                  <span className="micro-label">知识分块</span>
+                  <span>
+                    {selected.chunks?.length
+                      ? `${selected.chunks.length} 块 · ${selected.embedding_status}`
+                      : "未分块"}
                   </span>
                 </div>
               </div>

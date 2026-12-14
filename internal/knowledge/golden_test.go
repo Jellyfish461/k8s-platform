@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/teststore"
@@ -48,9 +49,10 @@ func TestKnowledgeGoldenBaseline(t *testing.T) {
 	}
 	repository := teststore.Repository(t)
 	ctx := context.Background()
+	service := NewService(repository, nil, time.Second)
 	ids := make(map[string]string, len(fixture.Entries))
 	for _, entry := range fixture.Entries {
-		created, err := repository.CreateKnowledgeEntry(ctx, store.KnowledgeInput{
+		created, err := service.Create(ctx, store.KnowledgeInput{
 			Type:           entry.Type,
 			Title:          entry.Title,
 			Summary:        entry.Summary,
@@ -81,11 +83,25 @@ func TestKnowledgeGoldenBaseline(t *testing.T) {
 		if !ok {
 			t.Fatalf("case %s references unknown entry %s", goldenCase.ID, goldenCase.Expected)
 		}
-		page, err := repository.SearchKnowledge(ctx, store.KnowledgeFilter{
-			Query:    goldenQuery(goldenCase),
-			Status:   StatusPublished,
-			Page:     1,
-			PageSize: 200,
+		signals := make([]store.Signal, 0, len(goldenCase.Signals))
+		for _, signal := range goldenCase.Signals {
+			signals = append(signals, store.Signal{
+				Kind:    signal.Kind,
+				Name:    signal.Name,
+				Message: signal.Message,
+				Labels:  signal.Labels,
+			})
+		}
+		alerts, keywords, rootCauseTags, middlewareType := QueryFromSignals(signals)
+		page, err := service.Search(ctx, store.KnowledgeFilter{
+			Query:               goldenQuery(goldenCase),
+			AlertNames:          alerts,
+			Keywords:            keywords,
+			RootCauseTags:       rootCauseTags,
+			QueryMiddlewareType: middlewareType,
+			Status:              StatusPublished,
+			Page:                1,
+			PageSize:            200,
 		})
 		if err != nil {
 			t.Fatalf("search golden case %s: %v", goldenCase.ID, err)
