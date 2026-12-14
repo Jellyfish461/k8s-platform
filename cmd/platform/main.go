@@ -127,6 +127,10 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("parse PLATFORM_ALLOW_REGISTRATION: %w", err)
 	}
+	researchEnabled, err := strconv.ParseBool(env("PLATFORM_RESEARCH_ENABLED", "false"))
+	if err != nil {
+		return fmt.Errorf("parse PLATFORM_RESEARCH_ENABLED: %w", err)
+	}
 	registrationRole := auth.Role(env("PLATFORM_REGISTRATION_DEFAULT_ROLE", string(auth.RoleViewer)))
 	if !registrationRole.Valid() || registrationRole == auth.RoleAdmin {
 		return fmt.Errorf("PLATFORM_REGISTRATION_DEFAULT_ROLE must be approver or viewer")
@@ -374,6 +378,7 @@ func run() error {
 		NotificationTokens:      notificationSigner,
 		Notifier:                notifierService,
 		WorkerContext:           ctx,
+		DisableResearch:         !researchEnabled,
 	})
 	server := &http.Server{
 		Addr:              env("PLATFORM_HTTP_ADDR", ":8080"),

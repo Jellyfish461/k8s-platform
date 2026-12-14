@@ -72,10 +72,6 @@ func (s *server) startDiagnosisAgentRun(
 		writeError(c, http.StatusInternalServerError, "run_failed", "保存消息失败")
 		return
 	}
-	s.persistAndPublish(ctx, mainRun.ID, "run.status", mustJSON(runStatusData{
-		Status:  "queued",
-		Message: "研究子运行正在检索知识库与故障史",
-	}))
 
 	plan := diagnosisPlan{
 		mainRun:        mainRun,
@@ -87,6 +83,20 @@ func (s *server) startDiagnosisAgentRun(
 		pageContext:    request.PageContext,
 		scope:          scope,
 	}
+	if s.opts.DisableResearch {
+		updated, startErr := s.startMainDiagnosisRun(ctx, plan, nil, "开始诊断")
+		if startErr != nil {
+			writeDiagnosisStartError(c, startErr)
+			return
+		}
+		c.JSON(http.StatusAccepted, updated)
+		return
+	}
+
+	s.persistAndPublish(ctx, mainRun.ID, "run.status", mustJSON(runStatusData{
+		Status:  "queued",
+		Message: "研究子运行正在检索知识库与故障史",
+	}))
 	researchPrompt := fmt.Sprintf(
 		"请针对当前故障 %s 执行只读研究，检索相关知识条目与历史故障，输出带引用的研究笔记 JSON。",
 		request.IncidentID,
@@ -555,17 +565,18 @@ func mergeUniqueStrings(groups ...[]string) []string {
 }
 
 func researchNoteKnowledgeRefs(notes []store.ResearchNote, runID string) []string {
-	if len(notes) == 0 {
+	if runID == "" || len(notes) == 0 {
 		return []string{}
 	}
-	selected := notes[0]
-	if runID != "" {
-		for _, note := range notes {
-			if note.RunID == runID {
-				selected = note
-				break
-			}
+	var selected *store.ResearchNote
+	for index := range notes {
+		if notes[index].RunID == runID {
+			selected = &notes[index]
+			break
 		}
+	}
+	if selected == nil {
+		return []string{}
 	}
 	groups := make([][]string, 0, len(selected.Findings))
 	for _, finding := range selected.Findings {

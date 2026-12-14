@@ -385,6 +385,9 @@ try {
   assert.equal(research.terminal.data.research_output.findings.length, 1);
   assert.match(systemPrompt, /<mode>research<\/mode>/);
   assert.match(systemPrompt, /研究子运行/);
+  assert.match(systemPrompt, /每次只调用一个只读工具/);
+  assert.match(systemPrompt, /总工具调用.*6 次以内/);
+  assert.match(systemPrompt, /知识库与故障史/);
 
   console.log("runtime fake-LLM boundary tests passed");
 } finally {

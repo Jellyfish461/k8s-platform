@@ -377,7 +377,7 @@ function systemPrompt(request: RunRequest): string {
     ? "<role>你是 k8s-platform 的只读故障诊断 Agent，只收集证据并给出可复核的诊断结论。</role>"
     : "<role>你是 k8s-platform 运维助手，服务于可观测、故障诊断和受审批保护的运维操作。</role>";
   const rules = mode === "research"
-    ? "<rules>只能调用只读工具；优先反复使用 search_knowledge、list_incidents、get_incident 检索知识与故障史；不得执行写入或本地命令；证据不足时明确说明，不得虚构引用。</rules>"
+    ? "<rules>只能调用只读工具；研究只聚焦知识库与故障史，优先使用 search_knowledge、list_incidents、get_incident，不要调用指标或目标状态等无关工具；每次只调用一个只读工具（不要并行发起多个工具调用），总工具调用控制在 6 次以内；取得足以支撑结论的引用后立即停止并输出研究 JSON，不要重复查询或穷举；不得执行写入或本地命令；证据不足时明确说明，不得虚构引用。</rules>"
     : mode === "diagnose"
     ? "<rules>只能调用只读工具；不得执行写入或本地命令；证据不足时继续查询或明确说明不确定；所有写入处置只是提议。</rules>"
     : "<rules>所有写操作必须通过 MCP 工具并遵循平台审批护栏；证据不足时继续查询或说明不确定；不得读取本地文件或执行本地命令。</rules>";

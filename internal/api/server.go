@@ -58,6 +58,7 @@ type Options struct {
 	NotificationTokens      *notify.TokenSigner
 	Notifier                notify.Notifier
 	WorkerContext           context.Context
+	DisableResearch         bool
 }
 
 type server struct {

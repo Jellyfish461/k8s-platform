@@ -991,7 +991,12 @@ type testUsers struct {
 	viewer   store.User
 }
 
-func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time) *testHarness {
+func newTestHarness(
+	t *testing.T,
+	tokenTTL time.Duration,
+	initialTime time.Time,
+	configure ...func(*Options),
+) *testHarness {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -1083,7 +1088,7 @@ func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time)
 	targetService := targets.NewService(repository, fixedTargetProvider{client: kubeClient}, nil)
 	agentClient := &fakeAgentClient{}
 	observability := &fakeIncidentObservability{}
-	router := NewServer(repo, signer, Options{
+	options := Options{
 		Version:         "test-version",
 		Commit:          "test-commit",
 		CORSOrigins:     []string{"http://localhost:5173"},
@@ -1098,7 +1103,11 @@ func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time)
 		OperationToolCards: func(ctx context.Context, operationID string) ([]store.Message, error) {
 			return repository.ListOperationToolCards(ctx, operationID)
 		},
-	})
+	}
+	for _, apply := range configure {
+		apply(&options)
+	}
+	router := NewServer(repo, signer, options)
 	harness := &testHarness{
 		router:        router,
 		repo:          repo,

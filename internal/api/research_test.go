@@ -309,6 +309,50 @@ func TestFailedResearchRunStillStartsMainDiagnosis(t *testing.T) {
 	}
 }
 
+func TestDiagnosisSkipsResearchWhenDisabled(t *testing.T) {
+	harness := newTestHarness(t, time.Hour, time.Now().UTC(), func(options *Options) {
+		options.DisableResearch = true
+	})
+	ctx := context.Background()
+	incident := seedIncident(t, harness.repo, "research disabled incident", "open", "warning")
+	harness.agentClient.stream = diagnosisCompletedStream(t)
+	token := loginToken(t, harness.router, "approver@example.invalid", "approver-password")
+	response := performRequest(
+		harness.router,
+		http.MethodPost,
+		"/api/v1/runs",
+		token,
+		fmt.Sprintf(`{"mode":"diagnose","prompt":"分析该故障","incident_id":"%s"}`, incident.ID),
+	)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("start diagnosis status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var mainRun store.AgentRun
+	if err := json.Unmarshal(response.Body.Bytes(), &mainRun); err != nil {
+		t.Fatalf("decode main run: %v", err)
+	}
+	if mainRun.ResearchRunID != "" || mainRun.Status != "running" {
+		t.Fatalf("main run with research disabled = %+v", mainRun)
+	}
+	waitForRunEvent(t, harness.repo, mainRun.ID, "run.completed", func(event store.StoredRunEvent) bool {
+		finished, _ := harness.repo.GetAgentRunInternal(ctx, mainRun.ID)
+		return finished.Status == "completed"
+	})
+	harness.agentClient.mu.Lock()
+	starts := append([]agentclient.RunRequest{}, harness.agentClient.starts...)
+	harness.agentClient.mu.Unlock()
+	if len(starts) != 1 || starts[0].Mode != "diagnose" {
+		t.Fatalf("agent starts = %+v, want only diagnose", starts)
+	}
+	detail, err := harness.repo.GetIncident(ctx, incident.ID)
+	if err != nil {
+		t.Fatalf("load incident: %v", err)
+	}
+	if len(detail.ResearchNotes) != 0 {
+		t.Fatalf("research disabled still created notes: %+v", detail.ResearchNotes)
+	}
+}
+
 func researchCompletedStream(t *testing.T, incidentID, entryID string) string {
 	t.Helper()
 	payload, err := json.Marshal(runCompletedData{
