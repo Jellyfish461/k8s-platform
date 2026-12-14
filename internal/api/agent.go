@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -532,6 +533,7 @@ func (s *server) startAgentRun(c *gin.Context) {
 	request.Scope = &scope
 	agentRequest.Context = s.buildAgentRunContext(context.Background(), request)
 	if err := s.opts.AgentClient.StartRun(c.Request.Context(), agentRequest); err != nil {
+		slog.Warn("start agent run failed", "run", run.ID, "error", err)
 		_, _ = s.repo.FinishAgentRun(c.Request.Context(), run.ID, "failed", err.Error(), "")
 		s.persistAndPublish(c.Request.Context(), run.ID, "run.failed", mustJSON(runFailedData{Error: err.Error()}))
 		writeError(c, http.StatusBadGateway, "agent_unavailable", "Agent 服务暂不可用")

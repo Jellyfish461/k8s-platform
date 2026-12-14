@@ -47,6 +47,9 @@ vi.mock("@/auth/AuthProvider", async (importOriginal) => {
 
 vi.mock("@/api/endpoints", () => ({
   api: {
+    listTargets: vi.fn(() =>
+      Promise.resolve({ items: [], total: 0, page: 1, page_size: 100 }),
+    ),
     listKnowledgeEntries: vi.fn(() => Promise.resolve({ ...page, warning: undefined })),
     searchKnowledge: vi.fn(() => Promise.resolve(page)),
     createKnowledgeEntry: vi.fn(),

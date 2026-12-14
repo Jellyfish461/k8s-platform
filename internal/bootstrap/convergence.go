@@ -51,7 +51,12 @@ func NewConvergence(options ConvergenceOptions) (*Convergence, error) {
 
 	podResolver := kube.NewPodResolver(options.KubeClients)
 	assembled := &Convergence{
-		Rules: rules.NewService(options.Repository, options.Repository, options.Repository),
+		Rules: rules.NewService(
+			options.Repository,
+			options.Repository,
+			options.Repository,
+			rules.WithTargets(options.Repository),
+		),
 		Suppression: suppression.NewService(
 			options.Repository,
 			options.Repository,

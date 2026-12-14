@@ -15,6 +15,7 @@ import (
 const knowledgeColumns = `
 	e.id, e.type, e.title, e.summary, e.body, e.tags,
 	coalesce(e.middleware_type, ''), coalesce(e.incident_ref, ''),
+	e.scope,
 	e.status, e.embedding_status, coalesce(e.embedding_error, ''),
 	e.effective_remediation,
 	e.created_at, e.updated_at,
@@ -52,6 +53,30 @@ func knowledgeFrom(filter KnowledgeFilter, args *[]any, includeQuery bool) (stri
 	if filter.Status != "" {
 		*args = append(*args, filter.Status)
 		conditions = append(conditions, fmt.Sprintf(`e.status = $%d`, len(*args)))
+	}
+	if filter.EnforceScope {
+		targetID := strings.TrimSpace(filter.TargetID)
+		environment := strings.TrimSpace(filter.Environment)
+		switch {
+		case targetID == "" && environment == "":
+			conditions = append(conditions, `e.scope = '{}'::jsonb`)
+		case targetID != "" && environment != "":
+			*args = append(*args, targetID, environment)
+			conditions = append(conditions, fmt.Sprintf(
+				`(e.scope = '{}'::jsonb OR e.scope->>'target_id' = $%d OR e.scope->>'environment' = $%d)`,
+				len(*args)-1, len(*args),
+			))
+		case targetID != "":
+			*args = append(*args, targetID)
+			conditions = append(conditions, fmt.Sprintf(
+				`(e.scope = '{}'::jsonb OR e.scope->>'target_id' = $%d)`, len(*args),
+			))
+		default:
+			*args = append(*args, environment)
+			conditions = append(conditions, fmt.Sprintf(
+				`(e.scope = '{}'::jsonb OR e.scope->>'environment' = $%d)`, len(*args),
+			))
+		}
 	}
 	if filter.Role != "" && !auth.Role(filter.Role).CanViewDrafts() {
 		*args = append(*args, filter.UserID)
@@ -238,9 +263,9 @@ func (p *Postgres) CreateKnowledgeEntry(ctx context.Context, input KnowledgeInpu
 	result, err := p.db.ExecContext(ctx, `
 		INSERT INTO knowledge_entries (
 			id, type, title, summary, body, tags, middleware_type, incident_ref,
-			status, embedding_status, created_by, effective_remediation
+			scope, status, embedding_status, created_by, effective_remediation
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, nullif($7, ''), nullif($8, ''), $9, 'pending', $10, $11)
+		VALUES ($1, $2, $3, $4, $5, $6, nullif($7, ''), nullif($8, ''), $9, $10, 'pending', $11, $12)
 	`,
 		id,
 		input.Type,
@@ -250,6 +275,7 @@ func (p *Postgres) CreateKnowledgeEntry(ctx context.Context, input KnowledgeInpu
 		tags,
 		input.MiddlewareType,
 		input.IncidentRef,
+		encodeJSON(input.Scope),
 		input.Status,
 		createdBy,
 		effectiveRemediation,
@@ -272,11 +298,11 @@ func (p *Postgres) UpdateKnowledgeEntry(ctx context.Context, id string, input Kn
 		UPDATE knowledge_entries
 		SET type = $2, title = $3, summary = $4, body = $5, tags = $6,
 			middleware_type = nullif($7, ''), incident_ref = nullif($8, ''),
-			status = $9, embedding = NULL, embedding_status = 'pending',
+			scope = $9, status = $10, embedding = NULL, embedding_status = 'pending',
 			embedding_error = NULL, embedding_updated_at = NULL, updated_at = now()
 			WHERE id = $1
 	`, id, input.Type, input.Title, input.Summary, input.Body, tags,
-		input.MiddlewareType, input.IncidentRef, input.Status)
+		input.MiddlewareType, input.IncidentRef, encodeJSON(input.Scope), input.Status)
 	if err != nil {
 		return KnowledgeEntry{}, fmt.Errorf("update knowledge entry: %w", err)
 	}
@@ -383,14 +409,14 @@ func scanKnowledgePage(rows *sql.Rows, page, pageSize int) (KnowledgePage, error
 	result := KnowledgePage{Items: make([]KnowledgeEntry, 0), Page: page, PageSize: pageSize}
 	for rows.Next() {
 		var entry KnowledgeEntry
-		var tags, referencedBy, effectiveRemediation []byte
+		var tags, referencedBy, effectiveRemediation, scope []byte
 		var createdUserID, createdEmail, createdName, createdRole sql.NullString
 		var createdAt sql.NullTime
 		var score float64
 		var total int64
 		if err := rows.Scan(
 			&entry.ID, &entry.Type, &entry.Title, &entry.Summary, &entry.Body, &tags,
-			&entry.MiddlewareType, &entry.IncidentRef, &entry.Status,
+			&entry.MiddlewareType, &entry.IncidentRef, &scope, &entry.Status,
 			&entry.EmbeddingStatus, &entry.EmbeddingError, &effectiveRemediation,
 			&entry.CreatedAt, &entry.UpdatedAt,
 			&createdUserID, &createdEmail, &createdName, &createdRole, &createdAt,
@@ -398,7 +424,7 @@ func scanKnowledgePage(rows *sql.Rows, page, pageSize int) (KnowledgePage, error
 		); err != nil {
 			return KnowledgePage{}, fmt.Errorf("scan knowledge page entry: %w", err)
 		}
-		if err := decodeKnowledge(&entry, tags, referencedBy, effectiveRemediation, createdUserID, createdEmail, createdName, createdRole, createdAt); err != nil {
+		if err := decodeKnowledge(&entry, tags, scope, referencedBy, effectiveRemediation, createdUserID, createdEmail, createdName, createdRole, createdAt); err != nil {
 			return KnowledgePage{}, err
 		}
 		result.Items = append(result.Items, entry)
@@ -412,12 +438,12 @@ func scanKnowledgePage(rows *sql.Rows, page, pageSize int) (KnowledgePage, error
 
 func scanKnowledge(row rowScanner) (KnowledgeEntry, error) {
 	var entry KnowledgeEntry
-	var tags, referencedBy, effectiveRemediation []byte
+	var tags, referencedBy, effectiveRemediation, scope []byte
 	var createdUserID, createdEmail, createdName, createdRole sql.NullString
 	var createdAt sql.NullTime
 	if err := row.Scan(
 		&entry.ID, &entry.Type, &entry.Title, &entry.Summary, &entry.Body, &tags,
-		&entry.MiddlewareType, &entry.IncidentRef, &entry.Status,
+		&entry.MiddlewareType, &entry.IncidentRef, &scope, &entry.Status,
 		&entry.EmbeddingStatus, &entry.EmbeddingError, &effectiveRemediation,
 		&entry.CreatedAt, &entry.UpdatedAt,
 		&createdUserID, &createdEmail, &createdName, &createdRole, &createdAt,
@@ -428,7 +454,7 @@ func scanKnowledge(row rowScanner) (KnowledgeEntry, error) {
 		}
 		return KnowledgeEntry{}, fmt.Errorf("scan knowledge entry: %w", err)
 	}
-	if err := decodeKnowledge(&entry, tags, referencedBy, effectiveRemediation, createdUserID, createdEmail, createdName, createdRole, createdAt); err != nil {
+	if err := decodeKnowledge(&entry, tags, scope, referencedBy, effectiveRemediation, createdUserID, createdEmail, createdName, createdRole, createdAt); err != nil {
 		return KnowledgeEntry{}, err
 	}
 	return entry, nil
@@ -436,7 +462,7 @@ func scanKnowledge(row rowScanner) (KnowledgeEntry, error) {
 
 func decodeKnowledge(
 	entry *KnowledgeEntry,
-	tags, referencedBy []byte,
+	tags, scope, referencedBy []byte,
 	effectiveRemediation []byte,
 	createdUserID, createdEmail, createdName, createdRole sql.NullString,
 	createdAt sql.NullTime,
@@ -446,6 +472,9 @@ func decodeKnowledge(
 	}
 	if err := json.Unmarshal(referencedBy, &entry.ReferencedByRules); err != nil {
 		return fmt.Errorf("decode knowledge references: %w", err)
+	}
+	if err := decodeScope(scope, &entry.Scope); err != nil {
+		return fmt.Errorf("decode knowledge scope: %w", err)
 	}
 	if len(effectiveRemediation) > 0 {
 		if err := json.Unmarshal(effectiveRemediation, &entry.EffectiveRemediation); err != nil {

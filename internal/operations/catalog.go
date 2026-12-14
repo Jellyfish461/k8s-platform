@@ -399,6 +399,8 @@ var toolCatalog = []ToolDefinition{
 			{Name: "tag", Type: "string"},
 			{Name: "middleware_type", Type: "string", Enum: []string{"", "redis", "kafka", "mysql", "nginx"}},
 			{Name: "incident_ref", Type: "string"},
+			{Name: "target_id", Type: "string", Description: "按集群目标收窄；缺省使用会话作用域"},
+			{Name: "environment", Type: "string", Description: "按环境标签收窄；缺省从目标档案读取"},
 			{Name: "page", Type: "integer", Minimum: intPointer(1), Default: 1},
 			{Name: "page_size", Type: "integer", Minimum: intPointer(1), Maximum: intPointer(100), Default: 20},
 		},

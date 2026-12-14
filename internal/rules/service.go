@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"strings"
 	"time"
 
 	"k8s-platform/internal/ruleset"
@@ -14,6 +15,10 @@ import (
 
 type IncidentReader interface {
 	GetIncident(ctx context.Context, id string) (store.IncidentDetail, error)
+}
+
+type TargetReader interface {
+	GetTarget(ctx context.Context, id string) (store.Target, error)
 }
 
 type RuleStore interface {
@@ -33,6 +38,7 @@ type Service struct {
 	incidents IncidentReader
 	rules     RuleStore
 	diagnoses DiagnosisStore
+	targets   TargetReader
 	now       func() time.Time
 	logger    *slog.Logger
 }
@@ -51,6 +57,14 @@ func WithLogger(logger *slog.Logger) Option {
 	return func(service *Service) {
 		if logger != nil {
 			service.logger = logger
+		}
+	}
+}
+
+func WithTargets(targets TargetReader) Option {
+	return func(service *Service) {
+		if targets != nil {
+			service.targets = targets
 		}
 	}
 }
@@ -114,7 +128,13 @@ func (s *Service) Diagnose(ctx context.Context, incidentID string) (store.Diagno
 		}
 		definitions = append(definitions, rule)
 	}
-	diagnosis := Evaluate(detail, definitions, s.now())
+	environment := ""
+	if targetID := strings.TrimSpace(detail.Incident.TargetID); targetID != "" && s.targets != nil {
+		if target, err := s.targets.GetTarget(ctx, targetID); err == nil && target.Profile != nil {
+			environment = target.Profile.Environment
+		}
+	}
+	diagnosis := EvaluateForScope(detail, definitions, s.now(), environment)
 	return s.diagnoses.UpsertDiagnosis(ctx, diagnosis)
 }
 

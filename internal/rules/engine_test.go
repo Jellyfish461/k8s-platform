@@ -606,6 +606,41 @@ type memoryRuleStore struct {
 	records []store.RuleRecord
 }
 
+func TestEvaluateForScopeFiltersRulesByTargetAndEnvironment(t *testing.T) {
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	detail := store.IncidentDetail{
+		Incident: store.Incident{ID: "inc-a", TargetID: "tgt-a", Title: "redis"},
+		Signals: []store.Signal{{
+			ID: "sig-a", Kind: "alert", Name: "RedisMemoryHigh",
+			TargetID: "tgt-a", LastSeen: now,
+		}},
+	}
+	match := MatchDefinition{AlertNames: StringList{"RedisMemoryHigh"}}
+	definitions := []Rule{
+		{ID: "global", Name: "global", Match: match, Cause: "global", Confidence: 0.5},
+		{ID: "target-a", Name: "target-a", Match: match, Cause: "target-a", Confidence: 0.6, Scope: store.ScopeRef{TargetID: "tgt-a"}},
+		{ID: "target-b", Name: "target-b", Match: match, Cause: "target-b", Confidence: 0.7, Scope: store.ScopeRef{TargetID: "tgt-b"}},
+		{ID: "prod", Name: "prod", Match: match, Cause: "prod", Confidence: 0.8, Scope: store.ScopeRef{Environment: "prod"}},
+		{ID: "staging", Name: "staging", Match: match, Cause: "staging", Confidence: 0.9, Scope: store.ScopeRef{Environment: "staging"}},
+	}
+	diagnosis := EvaluateForScope(detail, definitions, now, "prod")
+	causes := make([]string, 0, len(diagnosis.RootCauses))
+	for _, cause := range diagnosis.RootCauses {
+		causes = append(causes, cause.Cause)
+	}
+	joined := strings.Join(causes, ",")
+	for _, expected := range []string{"global", "target-a", "prod"} {
+		if !strings.Contains(joined, expected) {
+			t.Fatalf("missing scoped cause %s in %v", expected, causes)
+		}
+	}
+	for _, rejected := range []string{"target-b", "staging"} {
+		if strings.Contains(joined, rejected) {
+			t.Fatalf("unexpected scoped cause %s in %v", rejected, causes)
+		}
+	}
+}
+
 func (rulesStore *memoryRuleStore) ListRules(context.Context) ([]store.RuleRecord, error) {
 	return append([]store.RuleRecord{}, rulesStore.records...), nil
 }

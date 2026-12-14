@@ -25,6 +25,7 @@ type Rule struct {
 	Steps       []StepDefinition        `yaml:"steps" json:"steps,omitempty"`
 	Remediation []RemediationDefinition `yaml:"remediation" json:"remediation,omitempty"`
 	KBRefs      []string                `yaml:"kb_refs" json:"kb_refs,omitempty"`
+	Scope       store.ScopeRef          `yaml:"scope" json:"scope,omitempty"`
 }
 
 type MatchDefinition struct {
@@ -86,6 +87,8 @@ func (rule *Rule) Validate() error {
 	rule.Description = strings.TrimSpace(rule.Description)
 	rule.Cause = strings.TrimSpace(rule.Cause)
 	rule.Summary = strings.TrimSpace(rule.Summary)
+	rule.Scope.TargetID = strings.TrimSpace(rule.Scope.TargetID)
+	rule.Scope.Environment = strings.TrimSpace(rule.Scope.Environment)
 	if rule.ID == "" {
 		return errors.New("id is required")
 	}
@@ -97,6 +100,12 @@ func (rule *Rule) Validate() error {
 	}
 	if rule.Confidence < 0 || rule.Confidence > 1 {
 		return fmt.Errorf("rule %s: confidence must be between 0 and 1", rule.ID)
+	}
+	if len(rule.Scope.TargetID) > 200 {
+		return fmt.Errorf("rule %s: scope.target_id must be at most 200 characters", rule.ID)
+	}
+	if len(rule.Scope.Environment) > 100 {
+		return fmt.Errorf("rule %s: scope.environment must be at most 100 characters", rule.ID)
 	}
 	if err := rule.Match.Validate("match"); err != nil {
 		return fmt.Errorf("rule %s: %w", rule.ID, err)
@@ -268,6 +277,7 @@ func (rule Rule) Record(sourceFile string) (store.RuleRecord, error) {
 		Steps:       steps,
 		Remediation: remediation,
 		KBRefs:      kbRefs,
+		Scope:       rule.Scope,
 		SourceFile:  sourceFile,
 	}, nil
 }
@@ -283,6 +293,7 @@ func RuleFromRecord(record store.RuleRecord) (Rule, error) {
 		Cause:       record.Cause,
 		Confidence:  record.Confidence,
 		Summary:     record.Summary,
+		Scope:       record.Scope,
 	}
 	if err := ruleset.DecodeField(record.Match, &rule.Match, "match"); err != nil {
 		return Rule{}, fmt.Errorf("rule %s: %w", record.ID, err)

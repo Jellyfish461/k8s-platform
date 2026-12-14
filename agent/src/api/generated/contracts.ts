@@ -2639,6 +2639,18 @@ const document = {
           }
         }
       },
+      "KnowledgeScope": {
+        "type": "object",
+        "description": "知识条目的集群范围；空对象表示全局。",
+        "properties": {
+          "target_id": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string"
+          }
+        }
+      },
       "KnowledgeEntry": {
         "type": "object",
         "required": [
@@ -2686,6 +2698,9 @@ const document = {
           },
           "incident_ref": {
             "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/KnowledgeScope"
           },
           "status": {
             "$ref": "#/components/schemas/KnowledgeStatus"
@@ -2748,6 +2763,9 @@ const document = {
           "incident_ref": {
             "type": "string"
           },
+          "scope": {
+            "$ref": "#/components/schemas/KnowledgeScope"
+          },
           "status": {
             "$ref": "#/components/schemas/KnowledgeStatus"
           }
@@ -2801,6 +2819,12 @@ const document = {
             "$ref": "#/components/schemas/MiddlewareType"
           },
           "incident_ref": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "environment": {
             "type": "string"
           },
           "page": {

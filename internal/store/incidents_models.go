@@ -155,6 +155,7 @@ type RuleRecord struct {
 	Steps       json.RawMessage `json:"steps"`
 	Remediation json.RawMessage `json:"remediation"`
 	KBRefs      json.RawMessage `json:"kb_refs"`
+	Scope       ScopeRef        `json:"scope"`
 	SourceFile  string          `json:"source_file"`
 	YAML        string          `json:"yaml"`
 	CreatedAt   time.Time       `json:"created_at"`

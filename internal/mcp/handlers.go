@@ -90,6 +90,8 @@ type searchKnowledgeArguments struct {
 	Tag            string `json:"tag"`
 	MiddlewareType string `json:"middleware_type"`
 	IncidentRef    string `json:"incident_ref"`
+	TargetID       string `json:"target_id"`
+	Environment    string `json:"environment"`
 	Page           int    `json:"page"`
 	PageSize       int    `json:"page_size"`
 }
@@ -177,12 +179,26 @@ func (s *Server) searchKnowledge(ctx context.Context, args searchKnowledgeArgume
 	if s.opts.Knowledge == nil {
 		return nil, "", fmt.Errorf("知识检索服务未配置")
 	}
+	scope := scopeFromContext(ctx)
+	targetID := strings.TrimSpace(args.TargetID)
+	if targetID == "" {
+		targetID = strings.TrimSpace(scope.TargetID)
+	}
+	environment := strings.TrimSpace(args.Environment)
+	if environment == "" && targetID != "" && s.opts.Targets != nil {
+		if target, err := s.opts.Targets.GetTarget(ctx, targetID); err == nil && target.Profile != nil {
+			environment = strings.TrimSpace(target.Profile.Environment)
+		}
+	}
 	page, err := s.opts.Knowledge.Search(ctx, store.KnowledgeFilter{
 		Query:          args.Query,
 		Type:           args.Type,
 		Tag:            args.Tag,
 		MiddlewareType: args.MiddlewareType,
 		IncidentRef:    args.IncidentRef,
+		TargetID:       targetID,
+		Environment:    environment,
+		EnforceScope:   true,
 		Status:         "published",
 		Role:           string(auth.RoleSystem),
 		Page:           args.Page,

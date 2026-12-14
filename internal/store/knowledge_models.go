@@ -11,6 +11,7 @@ type KnowledgeEntry struct {
 	Tags                 []string               `json:"tags"`
 	MiddlewareType       string                 `json:"middleware_type,omitempty"`
 	IncidentRef          string                 `json:"incident_ref,omitempty"`
+	Scope                ScopeRef               `json:"scope"`
 	Status               string                 `json:"status"`
 	EmbeddingStatus      string                 `json:"embedding_status"`
 	EmbeddingError       string                 `json:"embedding_error,omitempty"`
@@ -29,6 +30,7 @@ type KnowledgeInput struct {
 	Tags                 []string
 	MiddlewareType       string
 	IncidentRef          string
+	Scope                ScopeRef
 	Status               string
 	CreatedBy            string
 	EffectiveRemediation []EffectiveRemediation
@@ -52,6 +54,9 @@ type KnowledgeFilter struct {
 	Role           string
 	Status         string
 	Embedding      []float32
+	TargetID       string
+	Environment    string
+	EnforceScope   bool
 	Page           int
 	PageSize       int
 }

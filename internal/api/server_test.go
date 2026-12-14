@@ -21,6 +21,7 @@ import (
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/bootstrap"
 	"k8s-platform/internal/convergence"
+	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/rules"
 	"k8s-platform/internal/store"
@@ -1091,6 +1092,7 @@ func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time)
 		AgentClient:     agentClient,
 		Converger:       converger,
 		Targets:         targetService,
+		Knowledge:       knowledge.NewService(repository, nil, time.Second),
 		Observability:   observability,
 		OperationEvents: repository.OperationEvents,
 		OperationToolCards: func(ctx context.Context, operationID string) ([]store.Message, error) {

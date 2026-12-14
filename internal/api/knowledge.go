@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -12,14 +13,15 @@ import (
 )
 
 type knowledgeWriteRequest struct {
-	Type           string   `json:"type" binding:"required"`
-	Title          string   `json:"title" binding:"required"`
-	Summary        string   `json:"summary"`
-	Body           string   `json:"body" binding:"required"`
-	Tags           []string `json:"tags"`
-	MiddlewareType string   `json:"middleware_type"`
-	IncidentRef    string   `json:"incident_ref"`
-	Status         string   `json:"status" binding:"required"`
+	Type           string         `json:"type" binding:"required"`
+	Title          string         `json:"title" binding:"required"`
+	Summary        string         `json:"summary"`
+	Body           string         `json:"body" binding:"required"`
+	Tags           []string       `json:"tags"`
+	MiddlewareType string         `json:"middleware_type"`
+	IncidentRef    string         `json:"incident_ref"`
+	Status         string         `json:"status" binding:"required"`
+	Scope          store.ScopeRef `json:"scope"`
 }
 
 type knowledgeSearchRequest struct {
@@ -28,6 +30,8 @@ type knowledgeSearchRequest struct {
 	Tag            string `json:"tag"`
 	MiddlewareType string `json:"middleware_type"`
 	IncidentRef    string `json:"incident_ref"`
+	TargetID       string `json:"target_id"`
+	Environment    string `json:"environment"`
 	Page           int    `json:"page"`
 	PageSize       int    `json:"page_size"`
 }
@@ -83,6 +87,9 @@ func (s *server) listKnowledge(c *gin.Context) {
 		return
 	}
 	filter.Query = strings.TrimSpace(c.Query("q"))
+	filter.TargetID = strings.TrimSpace(c.Query("target_id"))
+	filter.Environment = strings.TrimSpace(c.Query("environment"))
+	filter.EnforceScope = filter.TargetID != "" || filter.Environment != ""
 	result, err := s.knowledge.List(c.Request.Context(), filter)
 	if err != nil {
 		writeError(c, http.StatusInternalServerError, "list_failed", "读取知识条目失败")
@@ -120,6 +127,9 @@ func (s *server) searchKnowledge(c *gin.Context) {
 		return
 	}
 	filter.Query = strings.TrimSpace(request.Query)
+	filter.TargetID = strings.TrimSpace(request.TargetID)
+	filter.Environment = strings.TrimSpace(request.Environment)
+	filter.EnforceScope = filter.TargetID != "" || filter.Environment != ""
 	result, err := s.knowledge.Search(c.Request.Context(), filter)
 	if err != nil {
 		writeError(c, http.StatusInternalServerError, "search_failed", "知识检索失败")
@@ -154,6 +164,10 @@ func (s *server) createKnowledge(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_request", "知识条目格式不正确")
 		return
 	}
+	if err := s.validateKnowledgeScope(c.Request.Context(), request.Scope); err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
 	entry, err := s.knowledge.Create(c.Request.Context(), store.KnowledgeInput{
 		Type:           request.Type,
 		Title:          strings.TrimSpace(request.Title),
@@ -164,6 +178,7 @@ func (s *server) createKnowledge(c *gin.Context) {
 		IncidentRef:    strings.TrimSpace(request.IncidentRef),
 		Status:         request.Status,
 		CreatedBy:      identity.UserID,
+		Scope:          request.Scope,
 	})
 	if isKnowledgeValidationError(err) {
 		writeError(c, http.StatusBadRequest, "invalid_request", err.Error())
@@ -182,6 +197,10 @@ func (s *server) updateKnowledge(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_request", "知识条目格式不正确")
 		return
 	}
+	if err := s.validateKnowledgeScope(c.Request.Context(), request.Scope); err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
 	entry, err := s.knowledge.Update(c.Request.Context(), c.Param("entryId"), store.KnowledgeInput{
 		Type:           request.Type,
 		Title:          strings.TrimSpace(request.Title),
@@ -191,6 +210,7 @@ func (s *server) updateKnowledge(c *gin.Context) {
 		MiddlewareType: request.MiddlewareType,
 		IncidentRef:    strings.TrimSpace(request.IncidentRef),
 		Status:         request.Status,
+		Scope:          request.Scope,
 	})
 	if isKnowledgeValidationError(err) {
 		writeError(c, http.StatusBadRequest, "invalid_request", err.Error())
@@ -255,6 +275,7 @@ func (s *server) createIncidentCaseDraft(c *gin.Context) {
 	entry, err := s.knowledge.CreateCaseDraft(c.Request.Context(), detail, store.KnowledgeInput{
 		Title:     request.Title,
 		CreatedBy: identity.UserID,
+		Scope:     store.ScopeRef{TargetID: detail.Incident.TargetID},
 	})
 	if errors.Is(err, store.ErrConflict) {
 		writeError(c, http.StatusConflict, "incident_not_closed", "故障尚未关闭，不能沉淀案例")
@@ -279,5 +300,24 @@ func isKnowledgeValidationError(err error) bool {
 	return strings.HasPrefix(message, "type ") ||
 		strings.HasPrefix(message, "status ") ||
 		strings.HasPrefix(message, "title ") ||
-		strings.HasPrefix(message, "middleware_type ")
+		strings.HasPrefix(message, "middleware_type ") ||
+		strings.HasPrefix(message, "scope ")
+}
+
+func (s *server) validateKnowledgeScope(ctx context.Context, scope store.ScopeRef) error {
+	targetID := strings.TrimSpace(scope.TargetID)
+	if targetID == "" {
+		return nil
+	}
+	target, err := s.repo.GetTarget(ctx, targetID)
+	if errors.Is(err, store.ErrNotFound) {
+		return errors.New("scope target_id 不存在")
+	}
+	if err != nil {
+		return errors.New("读取 scope 目标失败")
+	}
+	if target.Kind != "cluster" {
+		return errors.New("scope target_id 必须是 cluster 目标")
+	}
+	return nil
 }

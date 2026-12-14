@@ -14,7 +14,7 @@ import (
 func (p *Postgres) ListRules(ctx context.Context) ([]RuleRecord, error) {
 	rows, err := p.db.QueryContext(ctx, `
 		SELECT id, name, description, enabled, priority, "match", cause, confidence,
-			summary, steps, remediation, kb_refs, source_file, yaml, created_at, updated_at
+			summary, steps, remediation, kb_refs, scope, source_file, yaml, created_at, updated_at
 		FROM rules
 		ORDER BY priority DESC, id
 	`)
@@ -26,11 +26,11 @@ func (p *Postgres) ListRules(ctx context.Context) ([]RuleRecord, error) {
 	records := make([]RuleRecord, 0)
 	for rows.Next() {
 		var record RuleRecord
-		var match, steps, remediation, kbRefs []byte
+		var match, steps, remediation, kbRefs, scope []byte
 		if err := rows.Scan(
 			&record.ID, &record.Name, &record.Description, &record.Enabled, &record.Priority,
 			&match, &record.Cause, &record.Confidence, &record.Summary, &steps, &remediation,
-			&kbRefs, &record.SourceFile, &record.YAML, &record.CreatedAt, &record.UpdatedAt,
+			&kbRefs, &scope, &record.SourceFile, &record.YAML, &record.CreatedAt, &record.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan rule: %w", err)
 		}
@@ -38,6 +38,9 @@ func (p *Postgres) ListRules(ctx context.Context) ([]RuleRecord, error) {
 		record.Steps = cloneJSON(steps)
 		record.Remediation = cloneJSON(remediation)
 		record.KBRefs = cloneJSON(kbRefs)
+		if err := decodeScope(scope, &record.Scope); err != nil {
+			return nil, fmt.Errorf("decode rule %s scope: %w", record.ID, err)
+		}
 		record.CreatedAt = record.CreatedAt.UTC()
 		record.UpdatedAt = record.UpdatedAt.UTC()
 		records = append(records, record)
@@ -62,9 +65,9 @@ func (p *Postgres) UpsertRules(ctx context.Context, records []RuleRecord) (int, 
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO rules (
 				id, name, description, enabled, priority, "match", cause, confidence,
-				summary, steps, remediation, kb_refs, source_file, yaml
+				summary, steps, remediation, kb_refs, scope, source_file, yaml
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 			ON CONFLICT (id) DO UPDATE
 			SET name = EXCLUDED.name,
 			    description = EXCLUDED.description,
@@ -77,6 +80,7 @@ func (p *Postgres) UpsertRules(ctx context.Context, records []RuleRecord) (int, 
 			    steps = EXCLUDED.steps,
 			    remediation = EXCLUDED.remediation,
 			    kb_refs = EXCLUDED.kb_refs,
+			    scope = EXCLUDED.scope,
 			    source_file = EXCLUDED.source_file,
 			    yaml = EXCLUDED.yaml,
 			    updated_at = now()
@@ -93,6 +97,7 @@ func (p *Postgres) UpsertRules(ctx context.Context, records []RuleRecord) (int, 
 			jsonOrDefault(record.Steps, "[]"),
 			jsonOrDefault(record.Remediation, "[]"),
 			jsonOrDefault(record.KBRefs, "[]"),
+			encodeJSON(record.Scope),
 			record.SourceFile,
 			record.YAML,
 		); err != nil {

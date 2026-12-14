@@ -1366,6 +1366,14 @@ paths:
           in: query
           schema:
             type: string
+        - name: target_id
+          in: query
+          schema:
+            type: string
+        - name: environment
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: 知识条目分页
@@ -3323,6 +3331,15 @@ components:
           type: integer
           minimum: 1
 
+    KnowledgeScope:
+      type: object
+      description: 知识条目的集群范围；空对象表示全局。
+      properties:
+        target_id:
+          type: string
+        environment:
+          type: string
+
     KnowledgeEntry:
       type: object
       required:
@@ -3357,6 +3374,8 @@ components:
           $ref: "#/components/schemas/MiddlewareType"
         incident_ref:
           type: string
+        scope:
+          $ref: "#/components/schemas/KnowledgeScope"
         status:
           $ref: "#/components/schemas/KnowledgeStatus"
         embedding_status:
@@ -3396,6 +3415,8 @@ components:
           $ref: "#/components/schemas/MiddlewareType"
         incident_ref:
           type: string
+        scope:
+          $ref: "#/components/schemas/KnowledgeScope"
         status:
           $ref: "#/components/schemas/KnowledgeStatus"
 
@@ -3431,6 +3452,10 @@ components:
         middleware_type:
           $ref: "#/components/schemas/MiddlewareType"
         incident_ref:
+          type: string
+        target_id:
+          type: string
+        environment:
           type: string
         page:
           type: integer

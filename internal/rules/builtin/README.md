@@ -56,6 +56,12 @@ remediation:
 # 关联知识条目：可选；展示为 kb_refs，供后续 Agent 诊断引用 SOP。
 kb_refs:
   - SOP-Example
+# 集群范围：可选；不写表示全局规则。
+# target_id 只在该集群目标的故障上求值；environment 与目标档案的环境标签匹配才求值；
+# 两者同时写时都必须匹配。
+scope:
+  target_id: tgt-business
+  environment: prod
 ```
 
 ## 匹配语义
@@ -66,4 +72,5 @@ kb_refs:
 - `message_contains` 匹配信号 message 的子串，列表内任一子串命中即可；常用于区分同 reason 的不同事件。
 - `target_type` 与 `check_item` 从信号标签读取，供后续巡检发现使用（例如 `target_type=cluster`、`check_item=disk_usage`）。
 - 平台会自动把 `namespace` / `workload` / `node` / `pod` / `target_id` 补进匹配标签，因此规则可以直接写这些 label。
+- `scope` 在匹配之前过滤规则：未写表示全局；写 `target_id` 只对故障所属目标生效；写 `environment` 时按目标档案里的环境标签匹配。
 - 零命中时平台仍写一条 source=rules 的兜底诊断（原因未知 + 通用排查步骤），并把故障状态推进到 `diagnosed`。

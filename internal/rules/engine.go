@@ -15,11 +15,18 @@ type ruleHit struct {
 }
 
 func Evaluate(detail store.IncidentDetail, definitions []Rule, now time.Time) store.Diagnosis {
+	return EvaluateForScope(detail, definitions, now, "")
+}
+
+func EvaluateForScope(detail store.IncidentDetail, definitions []Rule, now time.Time, environment string) store.Diagnosis {
 	now = now.UTC()
 	views := signalViews(detail)
 	hits := make([]ruleHit, 0)
 	for _, rule := range definitions {
 		if !rule.EnabledValue() {
+			continue
+		}
+		if !rule.Scope.Matches(detail.Incident.TargetID, environment) {
 			continue
 		}
 		hit := matchRule(rule, views)

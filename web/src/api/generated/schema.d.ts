@@ -1691,6 +1691,11 @@ export interface components {
             page: number;
             page_size: number;
         };
+        /** @description 知识条目的集群范围；空对象表示全局。 */
+        KnowledgeScope: {
+            target_id?: string;
+            environment?: string;
+        };
         KnowledgeEntry: {
             /** @example kb-sop-crashloop */
             id: string;
@@ -1702,6 +1707,7 @@ export interface components {
             tags: string[];
             middleware_type?: components["schemas"]["MiddlewareType"];
             incident_ref?: string;
+            scope?: components["schemas"]["KnowledgeScope"];
             status: components["schemas"]["KnowledgeStatus"];
             embedding_status: components["schemas"]["EmbeddingStatus"];
             referenced_by_rule_ids?: string[];
@@ -1719,6 +1725,7 @@ export interface components {
             tags: string[];
             middleware_type?: components["schemas"]["MiddlewareType"];
             incident_ref?: string;
+            scope?: components["schemas"]["KnowledgeScope"];
             status: components["schemas"]["KnowledgeStatus"];
         };
         KnowledgeEntryPage: {
@@ -1734,6 +1741,8 @@ export interface components {
             tag?: string;
             middleware_type?: components["schemas"]["MiddlewareType"];
             incident_ref?: string;
+            target_id?: string;
+            environment?: string;
             /** @default 1 */
             page: number;
             /** @default 20 */
@@ -3559,6 +3568,8 @@ export interface operations {
                 tag?: string;
                 middleware_type?: components["schemas"]["MiddlewareType"];
                 incident_ref?: string;
+                target_id?: string;
+                environment?: string;
             };
             header?: never;
             path?: never;

@@ -28,7 +28,7 @@ import { Link } from "react-router-dom";
 import remarkGfm from "remark-gfm";
 
 import { api } from "@/api/endpoints";
-import type { KnowledgeEntry, KnowledgeEntryWrite } from "@/api/types";
+import type { KnowledgeEntry, KnowledgeEntryWrite, Target } from "@/api/types";
 import { hasRole, useAuth } from "@/auth/AuthProvider";
 import {
   EmptyState,
@@ -55,6 +55,8 @@ interface EditorValues {
   middleware_type?: MiddlewareType;
   incident_ref?: string;
   status: KnowledgeStatus;
+  scope_target_id?: string;
+  scope_environment?: string;
 }
 
 const middlewareOptions = [
@@ -94,6 +96,10 @@ function StatusBadge({ status }: { status: KnowledgeStatus }) {
       {status === "published" ? "已发布" : "草稿"}
     </StatusPill>
   );
+}
+
+function targetLabel(targets: Target[], id: string) {
+  return targets.find((target) => target.id === id)?.name ?? id;
 }
 
 export function KnowledgePage() {
@@ -145,8 +151,16 @@ export function KnowledgePage() {
       }),
   });
 
+  const targetsQuery = useQuery({
+    queryKey: ["targets", "knowledge-scope"],
+    queryFn: () => api.listTargets({ page: 1, page_size: 100 }),
+  });
+
   const entries = listQuery.data?.items ?? [];
   const overview = overviewQuery.data?.items ?? [];
+  const clusterTargets = (targetsQuery.data?.items ?? []).filter(
+    (target: Target) => target.kind === "cluster",
+  );
 
   useEffect(() => {
     if (!entries.length) {
@@ -214,6 +228,8 @@ export function KnowledgePage() {
       middleware_type: entry.middleware_type,
       incident_ref: entry.incident_ref,
       status: entry.status,
+      scope_target_id: entry.scope?.target_id,
+      scope_environment: entry.scope?.environment,
     });
     setEditorOpen(true);
   };
@@ -228,6 +244,10 @@ export function KnowledgePage() {
       middleware_type: values.middleware_type,
       incident_ref: values.incident_ref?.trim() || undefined,
       status: values.status,
+      scope: {
+        target_id: values.scope_target_id?.trim() || undefined,
+        environment: values.scope_environment?.trim() || undefined,
+      },
     };
     setSaving(true);
     try {
@@ -413,6 +433,15 @@ export function KnowledgePage() {
                     {entry.summary || "暂无摘要"}
                   </div>
                   <div className="knowledge-item-tags">
+                    {entry.scope?.target_id ? (
+                      <span className="tag-chip">
+                        {targetLabel(clusterTargets, entry.scope.target_id)}
+                      </span>
+                    ) : entry.scope?.environment ? (
+                      <span className="tag-chip">
+                        环境 {entry.scope.environment}
+                      </span>
+                    ) : null}
                     {entry.middleware_type ? (
                       <span className="tag-chip">{entry.middleware_type}</span>
                     ) : null}
@@ -498,6 +527,16 @@ export function KnowledgePage() {
                 <div>
                   <span className="micro-label">创建者</span>
                   <span>{selected.created_by?.display_name ?? "平台"}</span>
+                </div>
+                <div>
+                  <span className="micro-label">集群范围</span>
+                  <span>
+                    {selected.scope?.target_id
+                      ? targetLabel(clusterTargets, selected.scope.target_id)
+                      : selected.scope?.environment
+                        ? `环境 ${selected.scope.environment}`
+                        : "全局"}
+                  </span>
                 </div>
                 <div>
                   <span className="micro-label">关联故障</span>
@@ -637,6 +676,32 @@ export function KnowledgePage() {
             </Form.Item>
             <Form.Item name="incident_ref" label="关联故障 ID">
               <Input placeholder="inc-20261208-0042" />
+            </Form.Item>
+          </div>
+          <div className="knowledge-editor-meta">
+            <Form.Item
+              name="scope_target_id"
+              label="集群范围"
+              extra="留空表示全局；选择后仅该集群的会话会检索到本条。"
+            >
+              <Select
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder="全局"
+                loading={targetsQuery.isLoading}
+                options={clusterTargets.map((target) => ({
+                  value: target.id,
+                  label: `${target.name}（${target.id}）`,
+                }))}
+              />
+            </Form.Item>
+            <Form.Item
+              name="scope_environment"
+              label="环境标签"
+              extra="与集群范围同时填写时两者都需匹配。"
+            >
+              <Input placeholder="例如 prod / staging" />
             </Form.Item>
           </div>
           <Form.Item name="tags" label="标签">
