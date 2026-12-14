@@ -24,30 +24,36 @@ type OperationApproval struct {
 }
 
 type Operation struct {
-	ID               string             `json:"id"`
-	Tool             string             `json:"tool"`
-	Params           json.RawMessage    `json:"params"`
-	Target           json.RawMessage    `json:"target"`
-	Initiator        string             `json:"initiator"`
-	InitiatorKind    string             `json:"initiator_kind"`
-	IncidentID       *string            `json:"incident_id,omitempty"`
-	Status           string             `json:"status"`
-	Result           *OperationResult   `json:"result,omitempty"`
-	ResultSummary    *string            `json:"result_summary,omitempty"`
-	Risk             string             `json:"risk"`
-	HighRisk         bool               `json:"high_risk"`
-	TargetID         string             `json:"target_id,omitempty"`
-	TargetName       string             `json:"target_name,omitempty"`
-	GuardrailStatus  string             `json:"guardrail_status"`
-	GuardrailReason  string             `json:"guardrail_reason,omitempty"`
-	DiagnosisID      string             `json:"diagnosis_id,omitempty"`
-	RemediationIndex *int               `json:"remediation_index,omitempty"`
-	Approval         *OperationApproval `json:"approval,omitempty"`
-	Auto             bool               `json:"auto"`
-	CreatedAt        time.Time          `json:"created_at"`
-	UpdatedAt        time.Time          `json:"updated_at"`
-	StartedAt        *time.Time         `json:"started_at,omitempty"`
-	FinishedAt       *time.Time         `json:"finished_at,omitempty"`
+	ID                  string             `json:"id"`
+	Tool                string             `json:"tool"`
+	Params              json.RawMessage    `json:"params"`
+	Target              json.RawMessage    `json:"target"`
+	Initiator           string             `json:"initiator"`
+	InitiatorKind       string             `json:"initiator_kind"`
+	IncidentID          *string            `json:"incident_id,omitempty"`
+	Status              string             `json:"status"`
+	Result              *OperationResult   `json:"result,omitempty"`
+	ResultSummary       *string            `json:"result_summary,omitempty"`
+	Risk                string             `json:"risk"`
+	HighRisk            bool               `json:"high_risk"`
+	TargetID            string             `json:"target_id,omitempty"`
+	TargetName          string             `json:"target_name,omitempty"`
+	GuardrailStatus     string             `json:"guardrail_status"`
+	GuardrailReason     string             `json:"guardrail_reason,omitempty"`
+	DiagnosisID         string             `json:"diagnosis_id,omitempty"`
+	RemediationIndex    *int               `json:"remediation_index,omitempty"`
+	RemediationID       string             `json:"remediation_id,omitempty"`
+	Effectiveness       string             `json:"effectiveness,omitempty"`
+	EffectivenessDetail map[string]any     `json:"effectiveness_detail,omitempty"`
+	PolicyNote          string             `json:"policy_note,omitempty"`
+	ApprovalNotifiedAt  *time.Time         `json:"approval_notified_at,omitempty"`
+	EscalatedAt         *time.Time         `json:"escalated_at,omitempty"`
+	Approval            *OperationApproval `json:"approval,omitempty"`
+	Auto                bool               `json:"auto"`
+	CreatedAt           time.Time          `json:"created_at"`
+	UpdatedAt           time.Time          `json:"updated_at"`
+	StartedAt           *time.Time         `json:"started_at,omitempty"`
+	FinishedAt          *time.Time         `json:"finished_at,omitempty"`
 }
 
 type OperationInput struct {
@@ -64,6 +70,8 @@ type OperationInput struct {
 	GuardrailReason  string
 	DiagnosisID      string
 	RemediationIndex *int
+	RemediationID    string
+	PolicyNote       string
 	HighRisk         *bool
 	Risk             string
 	Result           *OperationResult

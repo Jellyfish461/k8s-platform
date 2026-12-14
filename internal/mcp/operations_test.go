@@ -12,6 +12,7 @@ import (
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/operations"
+	"k8s-platform/internal/policy"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/teststore"
 )
@@ -235,6 +236,75 @@ func TestMCPWhitelistMismatchStillRequiresApproval(t *testing.T) {
 	}
 	if len(executor.requests) != 0 {
 		t.Fatal("mismatched whitelist operation executed")
+	}
+}
+
+func TestMCPFreezeWindowForcesApprovalAndAnnotates(t *testing.T) {
+	handler, repo, executor, _ := newWriteMCP(t)
+	if _, err := repo.SaveAutoExecution(context.Background(), store.AutoExecution{
+		Enabled: true,
+		Whitelist: []store.WhitelistRule{{
+			ID: "wl-restart-api", Tool: "restart_workload",
+			ParamPattern: "namespace=business;workload=api", Enabled: true,
+		}},
+	}); err != nil {
+		t.Fatalf("save auto execution: %v", err)
+	}
+	now := time.Now().UTC()
+	if _, err := repo.SaveChangePolicy(context.Background(), policy.ChangePolicy{
+		NamespaceConcurrency: 2,
+		FreezeWindows: []policy.FreezeWindow{{
+			ID: "freeze-1", TargetID: "tgt-business", Namespace: "business",
+			StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour), Reason: "封板",
+		}},
+	}, ""); err != nil {
+		t.Fatalf("save change policy: %v", err)
+	}
+	body := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"restart_workload","arguments":{"target_id":"tgt-business","namespace":"business","workload":"api"}}}`
+	response := performMCP(t, handler, testInternalToken, body)
+	value := operationFromMCP(t, response)
+	if value["status"] != operations.StatusPendingApproval || value["auto"] != false {
+		t.Fatalf("freeze response = %+v", value)
+	}
+	operation := latestOperation(t, repo)
+	if operation.PolicyNote != "冻结期：封板" {
+		t.Fatalf("policy note = %q", operation.PolicyNote)
+	}
+	if len(executor.requests) != 0 {
+		t.Fatal("frozen auto operation executed")
+	}
+}
+
+func TestNamespaceSlotQueuesBeyondLimit(t *testing.T) {
+	server := &Server{namespaceSlots: map[string]chan struct{}{}}
+	release, queued, err := server.acquireNamespaceSlot(context.Background(), "business", 1)
+	if err != nil || queued {
+		t.Fatalf("first acquire = %v, %v", queued, err)
+	}
+	result := make(chan struct {
+		queued bool
+		err    error
+	}, 1)
+	go func() {
+		_, waited, acquireErr := server.acquireNamespaceSlot(context.Background(), "business", 1)
+		result <- struct {
+			queued bool
+			err    error
+		}{queued: waited, err: acquireErr}
+	}()
+	select {
+	case <-result:
+		t.Fatal("second acquire did not wait for the namespace slot")
+	case <-time.After(20 * time.Millisecond):
+	}
+	release()
+	select {
+	case value := <-result:
+		if value.err != nil || !value.queued {
+			t.Fatalf("second acquire = %+v", value)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("second acquire did not resume")
 	}
 }
 

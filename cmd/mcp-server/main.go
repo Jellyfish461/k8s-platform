@@ -21,6 +21,7 @@ import (
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/mcp"
 	"k8s-platform/internal/middleware"
+	"k8s-platform/internal/notify"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/targets"
@@ -118,6 +119,26 @@ func run() error {
 	if rateErr != nil || rateLimitRPM < 1 {
 		return errors.New("MCP_RATE_LIMIT_RPM must be a positive integer")
 	}
+	convergenceTimeout, err := time.ParseDuration(env("MCP_CONVERGENCE_TIMEOUT", "2m"))
+	if err != nil || convergenceTimeout <= 0 {
+		return errors.New("MCP_CONVERGENCE_TIMEOUT must be a positive duration")
+	}
+	convergencePoll, err := time.ParseDuration(env("MCP_CONVERGENCE_POLL", "2s"))
+	if err != nil || convergencePoll <= 0 {
+		return errors.New("MCP_CONVERGENCE_POLL must be a positive duration")
+	}
+	kubeExecutor := kube.NewKubernetesOperationExecutor(kubeClients).
+		WithConvergence(nil, convergenceTimeout, convergencePoll)
+	notificationSigner, err := notify.NewTokenSigner(env("MCP_NOTIFICATION_TOKEN_SECRET", internalToken))
+	if err != nil {
+		return fmt.Errorf("configure notification token signer: %w", err)
+	}
+	notifierService := notify.NewService(
+		repository,
+		notificationSigner,
+		env("PLATFORM_PUBLIC_BASE_URL", "http://127.0.0.1:8080"),
+		slog.Default(),
+	)
 
 	handler := mcp.NewServer(repository, mcp.Options{
 		Version:       version,
@@ -131,7 +152,8 @@ func run() error {
 		Knowledge:     knowledgeService,
 		RateLimiter:   mcp.NewRedisRateLimiter(redisClient),
 		RateLimitRPM:  rateLimitRPM,
-		Executor:      kube.NewKubernetesOperationExecutor(kubeClients),
+		Executor:      kubeExecutor,
+		Notifier:      notifierService,
 		Logger:        slog.Default(),
 	})
 

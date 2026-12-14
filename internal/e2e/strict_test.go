@@ -20,10 +20,13 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"k8s-platform/internal/agentclient"
 	"k8s-platform/internal/api"
@@ -148,14 +151,19 @@ func TestStrictPlatformMCPAgentSuite(t *testing.T) {
 	kubeClient := fake.NewSimpleClientset(
 		&appsv1.Deployment{
 			ObjectMeta: metav1.ObjectMeta{Name: "checkout-api", Namespace: "business", Labels: map[string]string{"app": "checkout-api"}},
-			Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "checkout-api"}},
-				Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "checkout-api"}}}},
+			Spec: appsv1.DeploymentSpec{
+				Replicas: int32Pointer(2),
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "checkout-api"}},
+				Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "checkout-api"}}},
+			},
+			Status: appsv1.DeploymentStatus{ObservedGeneration: 1, UpdatedReplicas: 2, AvailableReplicas: 2, Replicas: 2},
 		},
 		&corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Name: "checkout-api-strict", Namespace: "business", Labels: map[string]string{"app": "checkout-api"}},
 			Spec:       corev1.PodSpec{NodeName: "node-strict"},
 		},
 	)
+	addE2EDeploymentScaleReactor(kubeClient)
 	kubeClients := kube.NewClientFactoryWithClient(kubeClient)
 
 	convergenceConfig := convergence.DefaultConfig()
@@ -1526,4 +1534,47 @@ func strictTimelineHasOperation(detail map[string]any, operationID, status strin
 		}
 	}
 	return false
+}
+
+func int32Pointer(value int32) *int32 {
+	return &value
+}
+
+func addE2EDeploymentScaleReactor(client *fake.Clientset) {
+	client.PrependReactor("get", "deployments", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		get := action.(k8stesting.GetAction)
+		if get.GetSubresource() != "scale" {
+			return false, nil, nil
+		}
+		object, err := client.Tracker().Get(appsv1.SchemeGroupVersion.WithResource("deployments"), get.GetNamespace(), get.GetName())
+		if err != nil {
+			return true, nil, err
+		}
+		deployment := object.(*appsv1.Deployment)
+		replicas := int32(1)
+		if deployment.Spec.Replicas != nil {
+			replicas = *deployment.Spec.Replicas
+		}
+		return true, &autoscalingv1.Scale{
+			ObjectMeta: metav1.ObjectMeta{Name: deployment.Name, Namespace: deployment.Namespace},
+			Spec:       autoscalingv1.ScaleSpec{Replicas: replicas},
+		}, nil
+	})
+	client.PrependReactor("update", "deployments", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		update := action.(k8stesting.UpdateAction)
+		if update.GetSubresource() != "scale" {
+			return false, nil, nil
+		}
+		scale := update.GetObject().(*autoscalingv1.Scale)
+		object, err := client.Tracker().Get(appsv1.SchemeGroupVersion.WithResource("deployments"), update.GetNamespace(), scale.Name)
+		if err != nil {
+			return true, nil, err
+		}
+		deployment := object.(*appsv1.Deployment)
+		deployment.Spec.Replicas = int32Pointer(scale.Spec.Replicas)
+		if err := client.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("deployments"), deployment, update.GetNamespace()); err != nil {
+			return true, nil, err
+		}
+		return true, scale, nil
+	})
 }

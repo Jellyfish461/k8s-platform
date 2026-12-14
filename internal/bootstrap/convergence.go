@@ -8,6 +8,7 @@ import (
 
 	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/kube"
+	"k8s-platform/internal/notify"
 	"k8s-platform/internal/rules"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/suppression"
@@ -21,6 +22,7 @@ type ConvergenceOptions struct {
 	Clock          func() time.Time
 	Logger         *slog.Logger
 	SecretCacheTTL time.Duration
+	Notifier       notify.Notifier
 }
 
 type Convergence struct {
@@ -69,6 +71,7 @@ func NewConvergence(options ConvergenceOptions) (*Convergence, error) {
 			targets: options.Repository,
 			pods:    podResolver,
 		}),
+		convergence.WithNotifier(options.Notifier),
 	)
 	return assembled, nil
 }

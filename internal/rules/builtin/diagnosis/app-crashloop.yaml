@@ -43,6 +43,12 @@ steps:
 # 处置建议：description 必填；本批规则只给只读建议，不直接发起写入。
 remediation:
   # title：建议标题，省略时使用 description。
+  - id: restart-and-verify
+    title: 重启并验证
+    tool: restart_workload
+    params:
+      kind: Deployment
+    description: 若判断为临时性崩溃，滚动重启工作负载并等待副本收敛、告警恢复与重启率归零。
   - title: 回滚最近一次工作负载变更
     # description：建议正文，必填。
     description: 若崩溃由新版本或新配置引入，回滚到上一个稳定 revision 后再观察。

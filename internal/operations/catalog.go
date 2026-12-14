@@ -371,6 +371,11 @@ var toolCatalog = []ToolDefinition{
 		}, pageParameters()...),
 	},
 	{
+		Name:        "list_remediation_definitions",
+		Description: "用途：列出平台内置的处置定义（工具、参数与后置条件）。不用于：直接执行处置或代替审批。示例：{}。",
+		Parameters:  []Parameter{},
+	},
+	{
 		Name:        "list_inspection_reports",
 		Description: "用途：按目标、状态和时间范围分页查询巡检报告。不用于：触发巡检或读取单个检查项的原始日志。示例：{\"status\":[\"warn\",\"crit\"],\"page\":1}。",
 		Parameters: append([]Parameter{
@@ -443,7 +448,7 @@ var toolCatalog = []ToolDefinition{
 		{Name: "workload", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "revision", Type: "integer", Minimum: intPointer(0)},
 	}...)...),
-	newWriteToolDefinition("exec_in_pod", "用途：在指定 Pod 容器内执行诊断命令并创建待审批操作。不用于：交互式 Shell、写文件或修改系统状态；命令由审批人复核，执行器不承诺只读。示例：{\"target_id\":\"tgt-example\",\"namespace\":\"business\",\"pod\":\"checkout-api-1\",\"command\":[\"cat\",\"/proc/1/environ\"]}。", append(writeAuditParameters(), []Parameter{
+	newWriteToolDefinition("exec_in_pod", "用途：在指定 Pod 容器内执行诊断命令并创建待审批操作。不用于：交互式 Shell、写文件或修改系统状态；仅允许硬编码的只读诊断命令白名单，其余在创建操作前拒绝。示例：{\"target_id\":\"tgt-example\",\"namespace\":\"business\",\"pod\":\"checkout-api-1\",\"command\":[\"cat\",\"/proc/1/environ\"]}。", append(writeAuditParameters(), []Parameter{
 		{Name: "namespace", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "pod", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "container", Type: "string"},

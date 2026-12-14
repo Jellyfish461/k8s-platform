@@ -27,6 +27,7 @@ import (
 	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/middleware"
+	"k8s-platform/internal/notify"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/operationexecutor"
 	"k8s-platform/internal/rules"
@@ -247,11 +248,23 @@ func run() error {
 	}
 
 	observability := obs.NewService(repository, repository)
+	notificationSecret := env("PLATFORM_NOTIFICATION_TOKEN_SECRET", internalToken)
+	notificationSigner, err := notify.NewTokenSigner(notificationSecret)
+	if err != nil {
+		return fmt.Errorf("configure notification token signer: %w", err)
+	}
+	notifierService := notify.NewService(
+		repository,
+		notificationSigner,
+		env("PLATFORM_PUBLIC_BASE_URL", "http://127.0.0.1:8080"),
+		slog.Default(),
+	)
 	convergenceAssembly, err := bootstrap.NewConvergence(bootstrap.ConvergenceOptions{
 		Repository:  repository,
 		Redis:       redisClient,
 		KubeClients: clientFactory,
 		Config:      convergenceConfig,
+		Notifier:    notifierService,
 	})
 	if err != nil {
 		return fmt.Errorf("assemble convergence: %w", err)
@@ -332,6 +345,9 @@ func run() error {
 		OperationToolCards:      repository.ListOperationToolCards,
 		AllowRegistration:       allowRegistration,
 		RegistrationDefaultRole: registrationRole,
+		NotificationTokens:      notificationSigner,
+		Notifier:                notifierService,
+		WorkerContext:           ctx,
 	})
 	server := &http.Server{
 		Addr:              env("PLATFORM_HTTP_ADDR", ":8080"),

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -33,8 +34,11 @@ type OperationExecutor interface {
 }
 
 type KubernetesOperationExecutor struct {
-	clients *ClientFactory
-	client  kubernetes.Interface
+	clients            *ClientFactory
+	client             kubernetes.Interface
+	clock              Clock
+	convergenceTimeout time.Duration
+	convergencePoll    time.Duration
 }
 
 func NewKubernetesOperationExecutor(clients *ClientFactory) *KubernetesOperationExecutor {
@@ -43,6 +47,15 @@ func NewKubernetesOperationExecutor(clients *ClientFactory) *KubernetesOperation
 
 func NewKubernetesOperationExecutorWithClient(clients *ClientFactory, client kubernetes.Interface) *KubernetesOperationExecutor {
 	return &KubernetesOperationExecutor{clients: clients, client: client}
+}
+
+// WithConvergence overrides the clock and timing used while waiting for a
+// rollout to converge. Tests pass a manual clock instead of sleeping.
+func (e *KubernetesOperationExecutor) WithConvergence(clock Clock, timeout, pollInterval time.Duration) *KubernetesOperationExecutor {
+	e.clock = clock
+	e.convergenceTimeout = timeout
+	e.convergencePoll = pollInterval
+	return e
 }
 
 type executionParams struct {
@@ -76,42 +89,49 @@ func (e *KubernetesOperationExecutor) scale(
 	client kubernetes.Interface,
 	params executionParams,
 ) (ExecutionResult, error) {
+	if err := ensureNotManagedByHPA(ctx, client, params.Namespace, params.Kind, params.Workload); err != nil {
+		return ExecutionResult{}, err
+	}
 	switch params.Kind {
 	case "Deployment":
-		deployment, err := client.AppsV1().Deployments(params.Namespace).Get(ctx, params.Workload, metav1.GetOptions{})
+		scale, err := client.AppsV1().Deployments(params.Namespace).GetScale(ctx, params.Workload, metav1.GetOptions{})
 		if err != nil {
 			return ExecutionResult{}, err
 		}
-		deployment.Spec.Replicas = &params.Replicas
-		updated, err := client.AppsV1().Deployments(params.Namespace).Update(ctx, deployment, metav1.UpdateOptions{})
+		scale.Spec.Replicas = params.Replicas
+		updated, err := client.AppsV1().Deployments(params.Namespace).UpdateScale(ctx, params.Workload, scale, metav1.UpdateOptions{})
 		if err != nil {
 			return ExecutionResult{}, err
 		}
-		replicas := int32(0)
-		if updated.Spec.Replicas != nil {
-			replicas = *updated.Spec.Replicas
+		if err := e.waitForRollout(ctx, client, params.Kind, params.Namespace, params.Workload); err != nil {
+			return convergenceFailure(err)
 		}
 		return ExecutionResult{
-			Summary: fmt.Sprintf("%s %s/%s 副本数已设置为 %d", params.Kind, params.Namespace, params.Workload, replicas),
-			Detail:  map[string]any{"namespace": params.Namespace, "kind": params.Kind, "workload": params.Workload, "replicas": replicas},
+			Summary: fmt.Sprintf("%s %s/%s 已缩放到 %d 个副本并收敛", params.Kind, params.Namespace, params.Workload, updated.Spec.Replicas),
+			Detail: map[string]any{
+				"namespace": params.Namespace, "kind": params.Kind, "workload": params.Workload,
+				"replicas": updated.Spec.Replicas, "convergence_status": "converged",
+			},
 		}, nil
 	case "StatefulSet":
-		statefulSet, err := client.AppsV1().StatefulSets(params.Namespace).Get(ctx, params.Workload, metav1.GetOptions{})
+		scale, err := client.AppsV1().StatefulSets(params.Namespace).GetScale(ctx, params.Workload, metav1.GetOptions{})
 		if err != nil {
 			return ExecutionResult{}, err
 		}
-		statefulSet.Spec.Replicas = &params.Replicas
-		updated, err := client.AppsV1().StatefulSets(params.Namespace).Update(ctx, statefulSet, metav1.UpdateOptions{})
+		scale.Spec.Replicas = params.Replicas
+		updated, err := client.AppsV1().StatefulSets(params.Namespace).UpdateScale(ctx, params.Workload, scale, metav1.UpdateOptions{})
 		if err != nil {
 			return ExecutionResult{}, err
 		}
-		replicas := int32(0)
-		if updated.Spec.Replicas != nil {
-			replicas = *updated.Spec.Replicas
+		if err := e.waitForRollout(ctx, client, params.Kind, params.Namespace, params.Workload); err != nil {
+			return convergenceFailure(err)
 		}
 		return ExecutionResult{
-			Summary: fmt.Sprintf("%s %s/%s 副本数已设置为 %d", params.Kind, params.Namespace, params.Workload, replicas),
-			Detail:  map[string]any{"namespace": params.Namespace, "kind": params.Kind, "workload": params.Workload, "replicas": replicas},
+			Summary: fmt.Sprintf("%s %s/%s 已缩放到 %d 个副本并收敛", params.Kind, params.Namespace, params.Workload, updated.Spec.Replicas),
+			Detail: map[string]any{
+				"namespace": params.Namespace, "kind": params.Kind, "workload": params.Workload,
+				"replicas": updated.Spec.Replicas, "convergence_status": "converged",
+			},
 		}, nil
 	default:
 		return ExecutionResult{}, fmt.Errorf("scale 不支持 kind %s", params.Kind)
@@ -139,9 +159,15 @@ func (e *KubernetesOperationExecutor) restart(
 	if err != nil {
 		return ExecutionResult{}, err
 	}
+	if err := e.waitForRollout(ctx, client, params.Kind, params.Namespace, params.Workload); err != nil {
+		return convergenceFailure(err)
+	}
 	return ExecutionResult{
-		Summary: fmt.Sprintf("%s %s/%s 已触发滚动重启", params.Kind, params.Namespace, params.Workload),
-		Detail:  map[string]any{"namespace": params.Namespace, "kind": params.Kind, "workload": params.Workload},
+		Summary: fmt.Sprintf("%s %s/%s 已滚动重启并收敛", params.Kind, params.Namespace, params.Workload),
+		Detail: map[string]any{
+			"namespace": params.Namespace, "kind": params.Kind, "workload": params.Workload,
+			"convergence_status": "converged",
+		},
 	}, nil
 }
 
@@ -150,12 +176,20 @@ func (e *KubernetesOperationExecutor) deletePod(
 	client kubernetes.Interface,
 	params executionParams,
 ) (ExecutionResult, error) {
-	if err := client.CoreV1().Pods(params.Namespace).Delete(ctx, params.Pod, metav1.DeleteOptions{}); err != nil {
-		return ExecutionResult{}, err
+	eviction := &policyv1.Eviction{
+		ObjectMeta: metav1.ObjectMeta{Name: params.Pod, Namespace: params.Namespace},
+	}
+	if err := client.PolicyV1().Evictions(params.Namespace).Evict(ctx, eviction); err != nil {
+		if kerrors.IsTooManyRequests(err) {
+			return ExecutionResult{}, fmt.Errorf(
+				"PodDisruptionBudget 拒绝驱逐 Pod %s/%s：%s", params.Namespace, params.Pod, kerrors.ReasonForError(err),
+			)
+		}
+		return ExecutionResult{}, fmt.Errorf("驱逐 Pod %s/%s 失败：%w", params.Namespace, params.Pod, err)
 	}
 	return ExecutionResult{
-		Summary: fmt.Sprintf("Pod %s/%s 已删除", params.Namespace, params.Pod),
-		Detail:  map[string]any{"namespace": params.Namespace, "pod": params.Pod},
+		Summary: fmt.Sprintf("Pod %s/%s 已通过 eviction 驱逐", params.Namespace, params.Pod),
+		Detail:  map[string]any{"namespace": params.Namespace, "pod": params.Pod, "evicted": true},
 	}, nil
 }
 
@@ -220,10 +254,14 @@ func (e *KubernetesOperationExecutor) rollback(
 	if _, err := client.AppsV1().Deployments(params.Namespace).Update(ctx, deployment, metav1.UpdateOptions{}); err != nil {
 		return ExecutionResult{}, err
 	}
+	if err := e.waitForRollout(ctx, client, params.Kind, params.Namespace, params.Workload); err != nil {
+		return convergenceFailure(err)
+	}
 	return ExecutionResult{
-		Summary: fmt.Sprintf("Deployment %s/%s 已回滚到 revision %d", params.Namespace, params.Workload, targetRevision),
+		Summary: fmt.Sprintf("Deployment %s/%s 已回滚到 revision %d 并收敛", params.Namespace, params.Workload, targetRevision),
 		Detail: map[string]any{
 			"namespace": params.Namespace, "workload": params.Workload, "revision": targetRevision,
+			"convergence_status": "converged",
 		},
 	}, nil
 }
@@ -266,4 +304,24 @@ func revisionOf(replicaSet appsv1.ReplicaSet) int64 {
 	var revision int64
 	_, _ = fmt.Sscanf(value, "%d", &revision)
 	return revision
+}
+
+func ensureNotManagedByHPA(ctx context.Context, client kubernetes.Interface, namespace, kind, workload string) error {
+	hpas, err := client.AutoscalingV2().HorizontalPodAutoscalers(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("检查 HPA 失败：%w", err)
+	}
+	for _, hpa := range hpas.Items {
+		if hpa.Spec.ScaleTargetRef.Kind == kind && hpa.Spec.ScaleTargetRef.Name == workload {
+			return fmt.Errorf("工作负载 %s/%s 受 HPA %s 管理，拒绝直接扩缩容", namespace, workload, hpa.Name)
+		}
+	}
+	return nil
+}
+
+func convergenceFailure(err error) (ExecutionResult, error) {
+	if convergence, ok := err.(*ConvergenceError); ok {
+		return ExecutionResult{Summary: convergence.Summary(), Detail: convergence.Detail()}, err
+	}
+	return ExecutionResult{Summary: "等待工作负载收敛失败", Detail: map[string]any{"convergence_status": "stuck"}}, err
 }

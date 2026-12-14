@@ -13,6 +13,7 @@ import (
 
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/operations"
+	"k8s-platform/internal/policy"
 	"k8s-platform/internal/store"
 )
 
@@ -100,7 +101,8 @@ func (s *server) createRemediationOperation(c *gin.Context) {
 			Status: operations.StatusFailed, TargetID: target.ID, TargetName: target.Name,
 			GuardrailStatus: decision.Status, GuardrailReason: decision.Reason,
 			DiagnosisID: diagnosis.ID, RemediationIndex: request.RemediationIndex,
-			Risk: operations.RiskHigh, HighRisk: boolPointer(true),
+			RemediationID: remediation.ID,
+			Risk:          operations.RiskHigh, HighRisk: boolPointer(true),
 			Result: &store.OperationResult{Summary: "操作被拒绝", Error: decision.Reason},
 		})
 		if createErr != nil {
@@ -119,6 +121,15 @@ func (s *server) createRemediationOperation(c *gin.Context) {
 		writeError(c, http.StatusInternalServerError, "operation_failed", statusErr.Error())
 		return
 	}
+	policyNote := ""
+	if changePolicy, policyErr := s.repo.GetChangePolicy(c.Request.Context()); policyErr == nil {
+		if window, frozen := policy.ActiveFreeze(changePolicy, target.ID, plan.Namespace, time.Now().UTC()); frozen {
+			policyNote = "冻结期"
+			if window.Reason != "" {
+				policyNote += "：" + window.Reason
+			}
+		}
+	}
 	operation, err := s.repo.CreateOperation(c.Request.Context(), store.OperationInput{
 		Tool:             request.Tool,
 		Params:           plan.Params,
@@ -131,6 +142,8 @@ func (s *server) createRemediationOperation(c *gin.Context) {
 		GuardrailStatus:  operations.GuardrailPassed,
 		DiagnosisID:      diagnosis.ID,
 		RemediationIndex: request.RemediationIndex,
+		RemediationID:    remediation.ID,
+		PolicyNote:       policyNote,
 		Risk:             operations.RiskHigh,
 		HighRisk:         boolPointer(true),
 	})

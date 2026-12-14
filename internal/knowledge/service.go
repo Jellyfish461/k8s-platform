@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -133,6 +134,7 @@ func (s *Service) CreateCaseDraft(
 		)
 	}
 	request.Body = incidentCaseBody(detail, request.Body)
+	request.EffectiveRemediation = effectiveRemediations(detail)
 	request.Type = TypeCase
 	request.Status = StatusDraft
 	request.IncidentRef = detail.Incident.ID
@@ -225,12 +227,43 @@ func incidentCaseBody(detail store.IncidentDetail, extra string) string {
 		}
 		fmt.Fprintf(&body, "- %s：%s（%s，发起者 %s）\n", operation.Tool, summary, operation.Status, operation.Initiator)
 	}
+	body.WriteString("\n## 当时有效的处置\n\n")
+	effective := effectiveRemediations(detail)
+	if len(effective) == 0 {
+		body.WriteString("- 无\n")
+	}
+	for _, item := range effective {
+		fmt.Fprintf(&body, "- %s：%s（操作 %s）\n", item.Tool, item.Summary, item.OperationID)
+	}
 	if strings.TrimSpace(extra) != "" {
 		body.WriteString("\n## 补充说明\n\n")
 		body.WriteString(strings.TrimSpace(extra))
 		body.WriteString("\n")
 	}
 	return body.String()
+}
+
+func effectiveRemediations(detail store.IncidentDetail) []store.EffectiveRemediation {
+	result := make([]store.EffectiveRemediation, 0)
+	for _, operation := range detail.Operations {
+		if operation.Effectiveness != "effective" {
+			continue
+		}
+		var params map[string]any
+		_ = json.Unmarshal(operation.Params, &params)
+		summary := ""
+		if operation.ResultSummary != nil {
+			summary = *operation.ResultSummary
+		}
+		result = append(result, store.EffectiveRemediation{
+			OperationID:   operation.ID,
+			Tool:          operation.Tool,
+			Params:        params,
+			Summary:       summary,
+			Effectiveness: operation.Effectiveness,
+		})
+	}
+	return result
 }
 
 func closedAt(value *time.Time) string {

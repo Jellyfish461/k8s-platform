@@ -54,6 +54,7 @@ type StepDefinition struct {
 }
 
 type RemediationDefinition struct {
+	ID               string         `yaml:"id" json:"id,omitempty"`
 	Title            string         `yaml:"title" json:"title"`
 	Description      string         `yaml:"description" json:"description"`
 	Tool             string         `yaml:"tool" json:"tool,omitempty"`

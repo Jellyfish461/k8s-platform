@@ -1039,6 +1039,20 @@ func (s *server) publishOperationUpdate(ctx context.Context, operationID string)
 		if operation.Result != nil {
 			card.ResultSummary = operation.Result.Summary
 			card.Error = operation.Result.Error
+			if convergence, _ := operation.Result.Detail["convergence_status"].(string); convergence != "" {
+				label := "收敛中"
+				switch convergence {
+				case "converged":
+					label = "已收敛"
+				case "stuck":
+					label = "卡住"
+				}
+				if card.ResultSummary == "" {
+					card.ResultSummary = label
+				} else {
+					card.ResultSummary += "（" + label + "）"
+				}
+			}
 		}
 		if _, err := s.repo.UpsertToolCard(ctx, message.RunID, card); err != nil {
 			continue

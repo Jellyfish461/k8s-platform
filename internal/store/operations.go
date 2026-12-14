@@ -18,7 +18,10 @@ const operationSelect = `
 		o.id, o.tool, o.params, o.target, o.initiator, o.incident_id, o.status,
 		o.result, o.structured_result, o.risk, o.high_risk, o.target_id, o.target_name,
 		o.guardrail_status, COALESCE(o.guardrail_reason, ''), COALESCE(o.diagnosis_id, ''),
-		o.remediation_index, o.approval_decision, COALESCE(o.approval_reason, ''),
+		o.remediation_index, COALESCE(o.remediation_id, ''), COALESCE(o.effectiveness, ''),
+		o.effectiveness_detail, COALESCE(o.policy_note, ''),
+		o.approval_notified_at, o.escalated_at,
+		o.approval_decision, COALESCE(o.approval_reason, ''),
 		o.approval_approver_id, COALESCE(o.approval_approver_name, ''), o.approval_decided_at,
 		o.auto, o.created_at, o.updated_at, o.started_at, o.finished_at,
 		u.email, u.display_name, u.role, u.created_at
@@ -110,10 +113,11 @@ type rowScanner interface {
 func scanOperation(row rowScanner) (Operation, error) {
 	var operation Operation
 	var params, target, structuredResult []byte
+	var effectivenessDetail []byte
 	var incidentID, result, guardrailReason, diagnosisID sql.NullString
 	var remediationIndex sql.NullInt64
 	var approvalDecision, approvalReason, approverID, approverName sql.NullString
-	var approvalDecidedAt, startedAt, finishedAt sql.NullTime
+	var approvalDecidedAt, startedAt, finishedAt, approvalNotifiedAt, escalatedAt sql.NullTime
 	var approverEmail, approverDisplayName sql.NullString
 	var approverRole sql.NullString
 	var approverCreatedAt sql.NullTime
@@ -122,6 +126,8 @@ func scanOperation(row rowScanner) (Operation, error) {
 		&incidentID, &operation.Status, &result, &structuredResult, &operation.Risk,
 		&operation.HighRisk, &operation.TargetID, &operation.TargetName,
 		&operation.GuardrailStatus, &guardrailReason, &diagnosisID, &remediationIndex,
+		&operation.RemediationID, &operation.Effectiveness, &effectivenessDetail, &operation.PolicyNote,
+		&approvalNotifiedAt, &escalatedAt,
 		&approvalDecision, &approvalReason, &approverID, &approverName, &approvalDecidedAt,
 		&operation.Auto, &operation.CreatedAt, &operation.UpdatedAt, &startedAt, &finishedAt,
 		&approverEmail, &approverDisplayName, &approverRole, &approverCreatedAt,
@@ -156,6 +162,13 @@ func scanOperation(row rowScanner) (Operation, error) {
 	}
 	operation.GuardrailReason = guardrailReason.String
 	operation.DiagnosisID = diagnosisID.String
+	if len(effectivenessDetail) > 0 && string(effectivenessDetail) != "{}" {
+		if err := json.Unmarshal(effectivenessDetail, &operation.EffectivenessDetail); err != nil {
+			return Operation{}, fmt.Errorf("decode operation effectiveness: %w", err)
+		}
+	}
+	operation.ApprovalNotifiedAt = timePointer(approvalNotifiedAt)
+	operation.EscalatedAt = timePointer(escalatedAt)
 	if remediationIndex.Valid {
 		value := int(remediationIndex.Int64)
 		operation.RemediationIndex = &value
@@ -245,18 +258,20 @@ func (p *Postgres) CreateOperation(ctx context.Context, input OperationInput) (O
 		INSERT INTO operations (
 			id, tool, params, target, initiator, incident_id, status, result,
 			structured_result, risk, high_risk, target_id, target_name,
-			guardrail_status, guardrail_reason, diagnosis_id, remediation_index, auto,
+			guardrail_status, guardrail_reason, diagnosis_id, remediation_index, remediation_id,
+			policy_note, auto,
 			started_at, finished_at
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-			CASE WHEN $7 = $19 THEN now() END,
-			CASE WHEN $7 IN ($19, $20, $21) THEN now() END
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
+			CASE WHEN $7 = $21 THEN now() END,
+			CASE WHEN $7 IN ($21, $22, $23) THEN now() END
 		)
 		RETURNING id`,
 		newID("op"), input.Tool, []byte(input.Params), []byte(input.Target), input.Initiator,
 		input.IncidentID, input.Status, input.ResultString, structuredResult, input.Risk,
 		input.highRisk(), input.TargetID, input.TargetName, input.GuardrailStatus,
-		input.GuardrailReason, input.DiagnosisID, input.RemediationIndex, input.Auto,
+		input.GuardrailReason, input.DiagnosisID, input.RemediationIndex,
+		input.RemediationID, input.PolicyNote, input.Auto,
 		operations.StatusExecuting, operations.StatusSucceeded, operations.StatusFailed,
 	)
 	var operationID string
@@ -357,6 +372,58 @@ func (p *Postgres) SetOperationResult(ctx context.Context, id, status string, re
 		return Operation{}, err
 	}
 	return p.TransitionOperation(ctx, id, current.Status, status, nil, &result)
+}
+
+func (p *Postgres) SetOperationEffectiveness(
+	ctx context.Context,
+	id string,
+	effectiveness string,
+	detail map[string]any,
+) (Operation, error) {
+	switch effectiveness {
+	case "effective", "ineffective", "unknown":
+	default:
+		return Operation{}, fmt.Errorf("invalid operation effectiveness %q", effectiveness)
+	}
+	encoded, err := json.Marshal(detail)
+	if err != nil {
+		return Operation{}, fmt.Errorf("encode operation effectiveness: %w", err)
+	}
+	if _, err := p.db.ExecContext(ctx, `
+		UPDATE operations
+		SET effectiveness = $2, effectiveness_detail = $3, updated_at = now()
+		WHERE id = $1
+	`, id, effectiveness, encoded); err != nil {
+		return Operation{}, fmt.Errorf("set operation effectiveness: %w", err)
+	}
+	if err := p.notifyOperation(ctx, id); err != nil {
+		return Operation{}, err
+	}
+	return p.GetOperation(ctx, id)
+}
+
+func (p *Postgres) MarkApprovalNotified(ctx context.Context, id string) error {
+	_, err := p.db.ExecContext(ctx, `
+		UPDATE operations
+		SET approval_notified_at = COALESCE(approval_notified_at, now()), updated_at = now()
+		WHERE id = $1
+	`, id)
+	if err != nil {
+		return fmt.Errorf("mark approval notified: %w", err)
+	}
+	return nil
+}
+
+func (p *Postgres) MarkApprovalEscalated(ctx context.Context, id string) error {
+	_, err := p.db.ExecContext(ctx, `
+		UPDATE operations
+		SET escalated_at = now(), updated_at = now()
+		WHERE id = $1 AND escalated_at IS NULL
+	`, id)
+	if err != nil {
+		return fmt.Errorf("mark approval escalated: %w", err)
+	}
+	return nil
 }
 
 func (p *Postgres) DecideOperation(ctx context.Context, decision Decision) (Operation, error) {

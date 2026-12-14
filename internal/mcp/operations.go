@@ -6,10 +6,14 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/kube"
+	"k8s-platform/internal/notify"
 	"k8s-platform/internal/operations"
+	"k8s-platform/internal/policy"
+	"k8s-platform/internal/remediation"
 	"k8s-platform/internal/store"
 )
 
@@ -40,8 +44,10 @@ func (s *Server) handleWriteToolCall(
 	if targetErr != nil {
 		plan.Params = normalizeWriteParams(tool, plan.Params, targetErr.Error())
 	}
+	frozen, policyNote := s.writeFreezeState(r.Context(), target.ID, args.TargetID, plan.Namespace, time.Now().UTC())
 
 	incidentID := incidentIDFromWriteArguments(arguments)
+	remediationID := s.remediationIDForWrite(r.Context(), incidentID, args.DiagnosisID, args.RemediationIndex)
 	if current.Mode == auth.SessionModeDiagnose {
 		decision = operations.ModeRejection(tool, string(current.Mode))
 	}
@@ -57,6 +63,8 @@ func (s *Server) handleWriteToolCall(
 		GuardrailReason: decision.Reason,
 		TargetID:        target.ID,
 		TargetName:      target.Name,
+		RemediationID:   remediationID,
+		PolicyNote:      policyNote,
 	}
 	if incidentID != nil {
 		input.DiagnosisID = args.DiagnosisID
@@ -70,6 +78,9 @@ func (s *Server) handleWriteToolCall(
 		} else {
 			auto = operations.ShouldAutoExecute(settings.Enabled, settings.AutoRules(), tool, plan.Params)
 		}
+	}
+	if frozen {
+		auto = false
 	}
 	input.Auto = auto
 
@@ -116,6 +127,21 @@ func (s *Server) handleWriteToolCall(
 		writeRPCResult(w, id, operationResponse(operation, decision.Reason, false))
 		return
 	}
+	if s.opts.Notifier != nil && operation.Status == operations.StatusPendingApproval {
+		s.opts.Notifier.Notify(r.Context(), notify.Event{
+			Type:        notify.TypeApprovalPending,
+			OperationID: operation.ID,
+			IncidentID:  incidentIDValue(incidentID),
+			TargetID:    operation.TargetID,
+			TargetName:  operation.TargetName,
+			Title:       "待审批：" + operation.Tool,
+			Summary:     "操作 " + operation.ID + " 等待审批",
+			Risk:        operation.Risk,
+			Detail: map[string]any{
+				"tool": operation.Tool, "params": json.RawMessage(operation.Params),
+			},
+		})
+	}
 	if auto {
 		executed, execErr := s.executeApproved(r.Context(), operation)
 		if execErr != nil {
@@ -127,6 +153,58 @@ func (s *Server) handleWriteToolCall(
 		return
 	}
 	writeRPCResult(w, id, operationResponse(operation, "操作已创建并等待审批", true))
+}
+
+func (s *Server) writeFreezeState(ctx context.Context, targetID, requestedTargetID, namespace string, now time.Time) (bool, string) {
+	value, err := s.repo.GetChangePolicy(ctx)
+	if err != nil {
+		s.log.Warn("read change policy", "error", err)
+		return false, ""
+	}
+	if targetID == "" {
+		targetID = requestedTargetID
+	}
+	window, active := policy.ActiveFreeze(value, targetID, namespace, now)
+	if !active {
+		return false, ""
+	}
+	note := "冻结期"
+	if strings.TrimSpace(window.Reason) != "" {
+		note += "：" + strings.TrimSpace(window.Reason)
+	}
+	return true, note
+}
+
+func incidentIDValue(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
+func (s *Server) remediationIDForWrite(
+	ctx context.Context,
+	incidentID *string,
+	diagnosisID string,
+	remediationIndex *int,
+) string {
+	if incidentID == nil || strings.TrimSpace(diagnosisID) == "" || remediationIndex == nil {
+		return ""
+	}
+	detail, err := s.repo.GetIncident(ctx, *incidentID)
+	if err != nil {
+		return ""
+	}
+	for _, diagnosis := range detail.Diagnoses {
+		if diagnosis.ID != diagnosisID {
+			continue
+		}
+		if *remediationIndex < 0 || *remediationIndex >= len(diagnosis.Remediation) {
+			return ""
+		}
+		return strings.TrimSpace(diagnosis.Remediation[*remediationIndex].ID)
+	}
+	return ""
 }
 
 type writeCallArguments struct {
@@ -236,11 +314,27 @@ func (s *Server) handleInternalExecute(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) executeApproved(ctx context.Context, operation store.Operation) (store.Operation, error) {
+	namespace := operationNamespace(operation)
+	limit := 3
+	if value, err := s.repo.GetChangePolicy(ctx); err == nil {
+		limit = value.Concurrency()
+	}
+	release, queued, err := s.acquireNamespaceSlot(ctx, namespace, limit)
+	if err != nil {
+		return store.Operation{}, err
+	}
+	defer release()
 	executing, err := s.repo.TransitionOperation(ctx, operation.ID, operations.StatusApproved, operations.StatusExecuting, nil, nil)
 	if err != nil {
 		return store.Operation{}, err
 	}
 	result := s.executeApprovedOperation(ctx, executing)
+	if queued {
+		if result.Detail == nil {
+			result.Detail = map[string]any{}
+		}
+		result.Detail["namespace_concurrency"] = "queued"
+	}
 	status := operations.StatusSucceeded
 	if result.Error != "" {
 		status = operations.StatusFailed
@@ -250,7 +344,65 @@ func (s *Server) executeApproved(ctx context.Context, operation store.Operation)
 		s.log.Error("write operation result", "operation", executing.ID, "error", err)
 		return store.Operation{}, err
 	}
+	if saved.RemediationID != "" && saved.Status == operations.StatusSucceeded {
+		definition, found := remediation.Lookup(saved.RemediationID)
+		if found {
+			evaluation := remediation.Evaluate(ctx, remediation.Input{
+				Operation:  saved,
+				Definition: definition,
+				TargetID:   saved.TargetID,
+				Signals:    s.repo,
+				Metrics:    s.opts.Observability,
+				Clock:      s.opts.EffectivenessClock,
+				Poll:       s.opts.EffectivenessPoll,
+			})
+			updated, updateErr := s.repo.SetOperationEffectiveness(ctx, saved.ID, evaluation.State, map[string]any{
+				"checks": evaluation.Checks, "suggestion": evaluation.Suggestion,
+			})
+			if updateErr != nil {
+				s.log.Error("write operation effectiveness", "operation", saved.ID, "error", updateErr)
+			} else {
+				saved = updated
+			}
+		}
+	}
 	return saved, nil
+}
+
+func operationNamespace(operation store.Operation) string {
+	var params map[string]any
+	if err := json.Unmarshal(operation.Params, &params); err != nil {
+		return ""
+	}
+	namespace, _ := params["namespace"].(string)
+	return strings.TrimSpace(namespace)
+}
+
+func (s *Server) acquireNamespaceSlot(ctx context.Context, namespace string, limit int) (func(), bool, error) {
+	if limit <= 0 {
+		limit = 3
+	}
+	s.slotsMu.Lock()
+	slots := s.namespaceSlots[namespace]
+	if slots == nil || cap(slots) != limit {
+		if slots == nil || len(slots) == 0 {
+			slots = make(chan struct{}, limit)
+			s.namespaceSlots[namespace] = slots
+		}
+	}
+	select {
+	case slots <- struct{}{}:
+		s.slotsMu.Unlock()
+		return func() { <-slots }, false, nil
+	default:
+	}
+	s.slotsMu.Unlock()
+	select {
+	case slots <- struct{}{}:
+		return func() { <-slots }, true, nil
+	case <-ctx.Done():
+		return nil, false, ctx.Err()
+	}
 }
 
 func (s *Server) executeApprovedOperation(ctx context.Context, operation store.Operation) store.OperationResult {
@@ -265,6 +417,10 @@ func (s *Server) executeApprovedOperation(ctx context.Context, operation store.O
 		executionResult, execErr := s.opts.Executor.Execute(ctx, *execution)
 		if execErr != nil {
 			failure = execErr.Error()
+			if executionResult.Summary != "" {
+				result.Summary = executionResult.Summary
+			}
+			result.Detail = executionResult.Detail
 		} else {
 			result.Summary = executionResult.Summary
 			result.Detail = executionResult.Detail
@@ -273,7 +429,9 @@ func (s *Server) executeApprovedOperation(ctx context.Context, operation store.O
 			return result
 		}
 	}
-	result.Summary = "操作执行失败"
+	if result.Summary == "" {
+		result.Summary = "操作执行失败"
+	}
 	result.Error = failure
 	result.StartedAt = operation.StartedAt
 	result.FinishedAt = operation.FinishedAt

@@ -83,8 +83,12 @@ func Evaluate(detail store.IncidentDetail, definitions []Rule, now time.Time) st
 				continue
 			}
 			seenRemediation[key] = struct{}{}
+			remediationID := strings.TrimSpace(remediation.ID)
+			if remediationID == "" {
+				remediationID = fmt.Sprintf("rem-%s-%d", hit.rule.ID, index+1)
+			}
 			diagnosis.Remediation = append(diagnosis.Remediation, store.Remediation{
-				ID:               fmt.Sprintf("rem-%s-%d", hit.rule.ID, index+1),
+				ID:               remediationID,
 				Title:            remediation.Title,
 				Description:      remediation.Description,
 				Tool:             remediation.Tool,

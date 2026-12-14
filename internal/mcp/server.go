@@ -12,12 +12,16 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/kube"
+	"k8s-platform/internal/notify"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/operations"
+	"k8s-platform/internal/policy"
+	"k8s-platform/internal/remediation"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/targetresolve"
 )
@@ -43,22 +47,27 @@ type Repository interface {
 	GetAutoExecution(ctx context.Context) (store.AutoExecution, error)
 	TransitionOperation(ctx context.Context, id, from, to string, result *string, structuredResult *store.OperationResult) (store.Operation, error)
 	SetOperationResult(ctx context.Context, id, status string, result store.OperationResult) (store.Operation, error)
+	SetOperationEffectiveness(ctx context.Context, id, effectiveness string, detail map[string]any) (store.Operation, error)
+	GetChangePolicy(ctx context.Context) (policy.ChangePolicy, error)
 }
 
 type Options struct {
-	Version       string
-	Commit        string
-	InternalToken string
-	SessionSigner *auth.SessionSigner
-	Observability *obs.Service
-	Targets       TargetProvider
-	TargetStatus  TargetStatusProvider
-	Resources     ResourceProvider
-	Knowledge     KnowledgeSearcher
-	Executor      kube.OperationExecutor
-	Logger        *slog.Logger
-	RateLimitRPM  int
-	RateLimiter   RateLimiter
+	Version            string
+	Commit             string
+	InternalToken      string
+	SessionSigner      *auth.SessionSigner
+	Observability      *obs.Service
+	Targets            TargetProvider
+	TargetStatus       TargetStatusProvider
+	Resources          ResourceProvider
+	Knowledge          KnowledgeSearcher
+	Executor           kube.OperationExecutor
+	Logger             *slog.Logger
+	RateLimitRPM       int
+	RateLimiter        RateLimiter
+	EffectivenessClock remediation.Clock
+	EffectivenessPoll  time.Duration
+	Notifier           notify.Notifier
 }
 
 type TargetProvider interface {
@@ -80,9 +89,11 @@ type KnowledgeSearcher interface {
 }
 
 type Server struct {
-	repo Repository
-	opts Options
-	log  *slog.Logger
+	repo           Repository
+	opts           Options
+	log            *slog.Logger
+	slotsMu        sync.Mutex
+	namespaceSlots map[string]chan struct{}
 }
 
 func NewServer(repo Repository, opts Options) http.Handler {
@@ -101,7 +112,7 @@ func NewServer(repo Repository, opts Options) http.Handler {
 	if opts.RateLimiter == nil {
 		opts.RateLimiter = newLocalRateLimiter()
 	}
-	s := &Server{repo: repo, opts: opts, log: opts.Logger}
+	s := &Server{repo: repo, opts: opts, log: opts.Logger, namespaceSlots: map[string]chan struct{}{}}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.health)
@@ -441,12 +452,20 @@ func init() {
 	registerToolHandler("query_logs", (*Server).queryLogsToolCall)
 	registerToolHandler("get_target_status", (*Server).getTargetStatusToolCall)
 	registerToolHandler("list_targets", (*Server).listTargetsToolCall)
+	registerToolHandler("list_remediation_definitions", func(s *Server, ctx context.Context, _ struct{}, operationID string) (any, string, error) {
+		return s.listRemediationDefinitions(ctx, operationID)
+	})
 	registerToolHandler("get_resource", func(s *Server, ctx context.Context, args resourceToolArguments, operationID string) (any, string, error) {
 		return s.readResource(ctx, "get_resource", args, operationID)
 	})
 	registerToolHandler("describe_resource", func(s *Server, ctx context.Context, args resourceToolArguments, operationID string) (any, string, error) {
 		return s.readResource(ctx, "describe_resource", args, operationID)
 	})
+}
+
+func (s *Server) listRemediationDefinitions(_ context.Context, _ string) (any, string, error) {
+	definitions := remediation.Catalog()
+	return map[string]any{"items": definitions}, fmt.Sprintf("返回 %d 个处置定义", len(definitions)), nil
 }
 
 func (s *Server) executeTool(ctx context.Context, current principal, name string, arguments json.RawMessage, operationID string) (toolResult, string) {

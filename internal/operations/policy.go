@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"strings"
 )
@@ -175,6 +176,21 @@ func ParseWriteArgumentsDetailed(tool string, arguments json.RawMessage) (WriteP
 		return WritePlan{}, invalidDecision(cause.Error()), cause
 	}
 	params := mustJSON(raw)
+	if tool == "exec_in_pod" {
+		command, commandErr := execCommandFrom(raw)
+		if commandErr != nil {
+			cause := fmt.Errorf("%s: %w", tool, commandErr)
+			return WritePlan{Tool: tool, Params: params, Namespace: namespace}, GuardrailDecision{
+				Outcome: OutcomeGuardrailBlocked, Status: GuardrailBlocked, Reason: cause.Error(),
+			}, nil
+		}
+		if err := ValidateExecCommand(command); err != nil {
+			cause := fmt.Errorf("%s: %w", tool, err)
+			return WritePlan{Tool: tool, Params: params, Namespace: namespace}, GuardrailDecision{
+				Outcome: OutcomeGuardrailBlocked, Status: GuardrailBlocked, Reason: cause.Error(),
+			}, nil
+		}
+	}
 	if !IsProtectedNamespace(namespace) {
 		return WritePlan{Tool: tool, Params: params, Namespace: namespace}, GuardrailDecision{
 			Outcome: OutcomePassed, Status: GuardrailPassed,
@@ -184,6 +200,75 @@ func ParseWriteArgumentsDetailed(tool string, arguments json.RawMessage) (WriteP
 	return WritePlan{Tool: tool, Params: params, Namespace: namespace}, GuardrailDecision{
 		Outcome: OutcomeGuardrailBlocked, Status: GuardrailBlocked, Reason: reason,
 	}, nil
+}
+
+var readOnlyExecCommands = map[string]struct{}{
+	"cat": {}, "head": {}, "tail": {}, "grep": {}, "egrep": {}, "fgrep": {},
+	"ls": {}, "stat": {}, "file": {}, "readlink": {}, "wc": {}, "sort": {},
+	"uniq": {}, "cut": {}, "tr": {}, "ps": {}, "top": {}, "env": {},
+	"printenv": {}, "id": {}, "whoami": {}, "hostname": {}, "uname": {},
+	"uptime": {}, "date": {}, "df": {}, "du": {}, "free": {}, "vmstat": {},
+	"iostat": {}, "netstat": {}, "ss": {}, "dig": {}, "nslookup": {},
+	"getent": {}, "journalctl": {}, "dmesg": {}, "nproc": {}, "lscpu": {},
+	"lsblk": {}, "find": {}, "nginx": {},
+}
+
+func execCommandFrom(raw map[string]any) ([]string, error) {
+	values, ok := raw["command"].([]any)
+	if !ok || len(values) == 0 {
+		return nil, errors.New("command 必填")
+	}
+	command := make([]string, 0, len(values))
+	for _, value := range values {
+		text, ok := value.(string)
+		if !ok || strings.TrimSpace(text) == "" {
+			return nil, errors.New("command 必须是非空字符串数组")
+		}
+		command = append(command, text)
+	}
+	return command, nil
+}
+
+// ValidateExecCommand is intentionally hard-coded. ADR-0004 keeps command
+// boundaries in code, not in administrator-editable configuration.
+func ValidateExecCommand(command []string) error {
+	if len(command) == 0 {
+		return errors.New("command 必填")
+	}
+	binary := path.Base(command[0])
+	if _, ok := readOnlyExecCommands[binary]; !ok {
+		return fmt.Errorf("命令 %s 不在只读白名单内", binary)
+	}
+	switch binary {
+	case "find":
+		for _, argument := range command[1:] {
+			switch argument {
+			case "-exec", "-execdir", "-ok", "-okdir", "-delete":
+				return fmt.Errorf("find 参数 %s 会修改文件系统，已拒绝", argument)
+			}
+		}
+	case "date":
+		for _, argument := range command[1:] {
+			if argument == "-s" || strings.HasPrefix(argument, "--set") {
+				return errors.New("date 不允许修改系统时间")
+			}
+		}
+	case "hostname":
+		if len(command) > 1 {
+			return errors.New("hostname 只允许读取，不接受参数")
+		}
+	case "nginx":
+		allowed := false
+		for _, argument := range command[1:] {
+			if argument == "-t" || argument == "-T" {
+				allowed = true
+			}
+		}
+		if !allowed {
+			return errors.New("nginx 只允许 -t 或 -T 配置校验")
+		}
+	}
+	return nil
 }
 
 func ParseWriteArguments(tool string, arguments json.RawMessage) (WritePlan, error) {

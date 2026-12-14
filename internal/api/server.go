@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"k8s-platform/internal/convergence"
 	"k8s-platform/internal/inspection"
 	"k8s-platform/internal/knowledge"
+	"k8s-platform/internal/notify"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/operations"
 	"k8s-platform/internal/store"
@@ -51,6 +53,9 @@ type Options struct {
 	OperationToolCards      func(ctx context.Context, operationID string) ([]store.Message, error)
 	AllowRegistration       bool
 	RegistrationDefaultRole auth.Role
+	NotificationTokens      *notify.TokenSigner
+	Notifier                notify.Notifier
+	WorkerContext           context.Context
 }
 
 type server struct {
@@ -91,6 +96,9 @@ func NewServer(repo *store.Postgres, signer *auth.Signer, opts Options) *gin.Eng
 	if opts.OperationEvents != nil {
 		go s.followOperationUpdates(opts.OperationEvents())
 	}
+	if opts.WorkerContext != nil && opts.Notifier != nil {
+		go s.runApprovalEscalator(opts.WorkerContext)
+	}
 
 	router := gin.New()
 	router.Use(gin.Recovery())
@@ -105,6 +113,7 @@ func NewServer(repo *store.Postgres, signer *auth.Signer, opts Options) *gin.Eng
 	api.GET("/auth/bootstrap", s.authBootstrap)
 	api.POST("/webhooks/alertmanager", s.alertmanagerWebhook)
 	api.POST("/webhooks/alertmanager/:targetId", s.targetAlertmanagerWebhook)
+	api.POST("/notification-actions/:token", s.notificationAction)
 
 	internal := api.Group("/internal")
 	internal.Use(auth.RequireInternalToken(opts.InternalToken))
@@ -148,6 +157,10 @@ func NewServer(repo *store.Postgres, signer *auth.Signer, opts Options) *gin.Eng
 	authenticated.POST("/operations/remediation", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.createRemediationOperation)
 	authenticated.GET("/operations/:id", s.getOperation)
 	authenticated.GET("/approvals", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.listApprovals)
+	authenticated.GET("/settings/notifications", auth.RequireRoles(auth.RoleAdmin), s.getNotificationSettings)
+	authenticated.PUT("/settings/notifications", auth.RequireRoles(auth.RoleAdmin), s.putNotificationSettings)
+	authenticated.GET("/settings/change-policy", auth.RequireRoles(auth.RoleAdmin), s.getChangePolicy)
+	authenticated.PUT("/settings/change-policy", auth.RequireRoles(auth.RoleAdmin), s.putChangePolicy)
 	authenticated.POST("/operations/:id/approve", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.approveOperation)
 	authenticated.POST("/operations/:id/reject", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.rejectOperation)
 	authenticated.GET("/settings/auto-execution", auth.RequireRoles(auth.RoleAdmin), s.getAutoExecution)
@@ -273,47 +286,62 @@ func (s *server) decideOperation(c *gin.Context, approve bool) {
 		writeError(c, http.StatusBadRequest, "reason_required", "拒绝操作必须填写理由")
 		return
 	}
+	operation, err := s.applyDecision(c.Request.Context(), identity, c.Param("id"), approve, strings.TrimSpace(request.Reason))
+	if err != nil {
+		writeDecisionError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, operation)
+}
 
-	operation, err := s.repo.DecideOperation(c.Request.Context(), store.Decision{
-		OperationID:  c.Param("id"),
+func (s *server) applyDecision(
+	ctx context.Context,
+	identity auth.Identity,
+	operationID string,
+	approve bool,
+	reason string,
+) (store.Operation, error) {
+	operation, err := s.repo.DecideOperation(ctx, store.Decision{
+		OperationID:  operationID,
 		ApproverID:   identity.UserID,
 		ApproverName: identity.Name,
 		Approve:      approve,
-		Reason:       strings.TrimSpace(request.Reason),
+		Reason:       reason,
 	})
 	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			writeError(c, http.StatusNotFound, "not_found", "操作不存在")
-		case errors.Is(err, store.ErrSelfApproval):
-			writeError(c, http.StatusForbidden, "self_approval_forbidden", "不能审批自己发起的操作")
-		case errors.Is(err, store.ErrReasonNeeded):
-			writeError(c, http.StatusBadRequest, "reason_required", "拒绝操作必须填写理由")
-		case errors.Is(err, store.ErrConflict):
-			writeError(c, http.StatusConflict, "invalid_state", "操作已处理或当前状态不可审批")
-		default:
-			writeError(c, http.StatusInternalServerError, "decision_failed", "审批操作失败")
-		}
-		return
+		return store.Operation{}, err
 	}
 	if approve && s.opts.Executor != nil {
-		executed, execErr := s.opts.Executor.ExecuteOperation(c.Request.Context(), operation.ID)
+		executed, execErr := s.opts.Executor.ExecuteOperation(ctx, operation.ID)
 		if execErr != nil {
 			slog.Error("trigger approved operation", "operation", operation.ID, "error", execErr)
-			failed, failureErr := s.recordApprovalExecutionFailure(c.Request.Context(), operation.ID, execErr)
+			failed, failureErr := s.recordApprovalExecutionFailure(ctx, operation.ID, execErr)
 			if failureErr != nil {
 				slog.Error("record unexecuted approval failure", "operation", operation.ID, "error", failureErr)
-				writeError(c, http.StatusBadGateway, "execution_failed", "操作已批准，但失败终态写入失败")
-				return
+				return store.Operation{}, fmt.Errorf("record approved execution failure: %w", failureErr)
 			}
-			s.publishOperationUpdate(c.Request.Context(), failed.ID)
-			c.JSON(http.StatusOK, failed)
-			return
+			s.publishOperationUpdate(ctx, failed.ID)
+			return failed, nil
 		}
 		operation = executed
 	}
-	s.publishOperationUpdate(c.Request.Context(), operation.ID)
-	c.JSON(http.StatusOK, operation)
+	s.publishOperationUpdate(ctx, operation.ID)
+	return operation, nil
+}
+
+func writeDecisionError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(c, http.StatusNotFound, "not_found", "操作不存在")
+	case errors.Is(err, store.ErrSelfApproval):
+		writeError(c, http.StatusForbidden, "self_approval_forbidden", "不能审批自己发起的操作")
+	case errors.Is(err, store.ErrReasonNeeded):
+		writeError(c, http.StatusBadRequest, "reason_required", "拒绝操作必须填写理由")
+	case errors.Is(err, store.ErrConflict):
+		writeError(c, http.StatusConflict, "invalid_state", "操作已处理或当前状态不可审批")
+	default:
+		writeError(c, http.StatusInternalServerError, "decision_failed", "审批操作失败")
+	}
 }
 
 func (s *server) recordApprovalExecutionFailure(ctx context.Context, operationID string, cause error) (store.Operation, error) {

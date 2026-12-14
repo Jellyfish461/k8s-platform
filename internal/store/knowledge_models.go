@@ -3,33 +3,43 @@ package store
 import "time"
 
 type KnowledgeEntry struct {
-	ID                string       `json:"id"`
-	Type              string       `json:"type"`
-	Title             string       `json:"title"`
-	Summary           string       `json:"summary"`
-	Body              string       `json:"body"`
-	Tags              []string     `json:"tags"`
-	MiddlewareType    string       `json:"middleware_type,omitempty"`
-	IncidentRef       string       `json:"incident_ref,omitempty"`
-	Status            string       `json:"status"`
-	EmbeddingStatus   string       `json:"embedding_status"`
-	EmbeddingError    string       `json:"embedding_error,omitempty"`
-	ReferencedByRules []string     `json:"referenced_by_rule_ids"`
-	CreatedBy         *UserSummary `json:"created_by,omitempty"`
-	CreatedAt         time.Time    `json:"created_at"`
-	UpdatedAt         time.Time    `json:"updated_at"`
+	ID                   string                 `json:"id"`
+	Type                 string                 `json:"type"`
+	Title                string                 `json:"title"`
+	Summary              string                 `json:"summary"`
+	Body                 string                 `json:"body"`
+	Tags                 []string               `json:"tags"`
+	MiddlewareType       string                 `json:"middleware_type,omitempty"`
+	IncidentRef          string                 `json:"incident_ref,omitempty"`
+	Status               string                 `json:"status"`
+	EmbeddingStatus      string                 `json:"embedding_status"`
+	EmbeddingError       string                 `json:"embedding_error,omitempty"`
+	ReferencedByRules    []string               `json:"referenced_by_rule_ids"`
+	EffectiveRemediation []EffectiveRemediation `json:"effective_remediation"`
+	CreatedBy            *UserSummary           `json:"created_by,omitempty"`
+	CreatedAt            time.Time              `json:"created_at"`
+	UpdatedAt            time.Time              `json:"updated_at"`
 }
 
 type KnowledgeInput struct {
-	Type           string
-	Title          string
-	Summary        string
-	Body           string
-	Tags           []string
-	MiddlewareType string
-	IncidentRef    string
-	Status         string
-	CreatedBy      string
+	Type                 string
+	Title                string
+	Summary              string
+	Body                 string
+	Tags                 []string
+	MiddlewareType       string
+	IncidentRef          string
+	Status               string
+	CreatedBy            string
+	EffectiveRemediation []EffectiveRemediation
+}
+
+type EffectiveRemediation struct {
+	OperationID   string         `json:"operation_id"`
+	Tool          string         `json:"tool"`
+	Params        map[string]any `json:"params,omitempty"`
+	Summary       string         `json:"summary,omitempty"`
+	Effectiveness string         `json:"effectiveness"`
 }
 
 type KnowledgeFilter struct {

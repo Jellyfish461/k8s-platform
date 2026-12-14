@@ -109,6 +109,14 @@ const document = {
           "cancelled"
         ]
       },
+      "EffectivenessStatus": {
+        "type": "string",
+        "enum": [
+          "effective",
+          "ineffective",
+          "unknown"
+        ]
+      },
       "ToolRisk": {
         "type": "string",
         "enum": [
@@ -1512,6 +1520,33 @@ const document = {
             "type": "integer",
             "minimum": 0
           },
+          "remediation_id": {
+            "type": "string",
+            "examples": [
+              "restart-and-verify"
+            ]
+          },
+          "effectiveness": {
+            "$ref": "#/components/schemas/EffectivenessStatus"
+          },
+          "effectiveness_detail": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "policy_note": {
+            "type": "string",
+            "examples": [
+              "冻结期：季度封板"
+            ]
+          },
+          "approval_notified_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "escalated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -2722,6 +2757,108 @@ const document = {
             "items": {
               "$ref": "#/components/schemas/WhitelistEntry"
             }
+          }
+        }
+      },
+      "NotificationSettings": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "webhook_url",
+          "timeout_seconds",
+          "escalation_after_minutes",
+          "reminder_interval_minutes",
+          "updated_at"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "webhook_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60
+          },
+          "escalation_after_minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10080
+          },
+          "reminder_interval_minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10080
+          },
+          "approver_id": {
+            "type": "string"
+          },
+          "approver_name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_by": {
+            "$ref": "#/components/schemas/UserSummary"
+          }
+        }
+      },
+      "FreezeWindow": {
+        "type": "object",
+        "required": [
+          "starts_at",
+          "ends_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "ChangePolicy": {
+        "type": "object",
+        "required": [
+          "namespace_concurrency",
+          "freeze_windows",
+          "updated_at"
+        ],
+        "properties": {
+          "namespace_concurrency": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "freeze_windows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FreezeWindow"
+            }
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },

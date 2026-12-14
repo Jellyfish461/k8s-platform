@@ -22,7 +22,7 @@ const incidentSelect = `
 		COALESCE(NULLIF(i.target_name, ''), t.name, ''),
 		i.summary, i.root_cause_tags, i.links_to_previous,
 		i.opened_at, i.diagnosed_at, i.sealed_at, i.last_signal_at, i.closed_at, i.resolution,
-		i.close_method,
+		i.close_method, COALESCE(i.resolved_by_operation_id, ''),
 		(SELECT count(*) FROM signals s WHERE s.incident_id = i.id),
 		(SELECT count(*) FROM signals s WHERE s.incident_id = i.id AND s.suppressed),
 		(SELECT count(*) FROM operations o WHERE o.incident_id = i.id),
@@ -524,6 +524,12 @@ func (p *Postgres) CloseResolvedAlertIncidents(ctx context.Context, resolvedBefo
 			        THEN '所有告警信号已恢复超过 ' || $2 || '。'
 			        ELSE '故障窗口内无新信号超过 ' || $2 || '。'
 			    END,
+			    resolved_by_operation_id = (
+			        SELECT o.id FROM operations o
+			        WHERE o.incident_id = i.id AND o.effectiveness = 'effective'
+			        ORDER BY o.finished_at DESC NULLS LAST, o.created_at DESC
+			        LIMIT 1
+			    ),
 			    updated_at = now()
 			FROM closeable
 			WHERE i.id = closeable.id
@@ -579,6 +585,12 @@ func (p *Postgres) CloseIncident(ctx context.Context, id, resolution string) (In
 		    closed_at = now(),
 		    close_method = 'manual',
 		    resolution = $2,
+		    resolved_by_operation_id = (
+		        SELECT o.id FROM operations o
+		        WHERE o.incident_id = incidents.id AND o.effectiveness = 'effective'
+		        ORDER BY o.finished_at DESC NULLS LAST, o.created_at DESC
+		        LIMIT 1
+		    ),
 		    updated_at = now()
 		WHERE id = $1 AND closed_at IS NULL
 	`, id, resolution); err != nil {
@@ -853,7 +865,7 @@ func scanIncident(row rowScanner) (Incident, error) {
 		&incident.Namespace, &incident.Workload, &incident.Node, &incident.TargetID, &incident.TargetName,
 		&incident.Summary, &roots, &links,
 		&incident.OpenedAt, &diagnosedAt, &sealedAt, &incident.LastSignalAt, &closedAt, &incident.Resolution,
-		&incident.CloseMethod,
+		&incident.CloseMethod, &incident.ResolvedByOperationID,
 		&incident.SignalCount, &incident.SuppressedSignalCount, &incident.OperationCount,
 		&incident.DiagnosisCount,
 	)

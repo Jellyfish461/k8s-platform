@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"k8s-platform/internal/notify"
 	"k8s-platform/internal/store"
 )
 
@@ -20,6 +21,7 @@ type Service struct {
 	diagnoser   Diagnoser
 	suppressor  Suppressor
 	podResolver PodResolver
+	notifier    notify.Notifier
 }
 
 type Option func(*Service)
@@ -83,6 +85,12 @@ func WithSuppressor(suppressor Suppressor) Option {
 func WithPodResolver(resolver PodResolver) Option {
 	return func(service *Service) {
 		service.podResolver = resolver
+	}
+}
+
+func WithNotifier(notifier notify.Notifier) Option {
+	return func(service *Service) {
+		service.notifier = notifier
 	}
 }
 
@@ -474,6 +482,17 @@ func (s *Service) createIncident(ctx context.Context, alert store.AlertInput, no
 		Count:       1,
 	}, now)
 	s.cacheGroupWindow(ctx, incident)
+	if s.notifier != nil {
+		s.notifier.Notify(ctx, notify.Event{
+			Type:       notify.TypeIncidentOpened,
+			IncidentID: incident.ID,
+			TargetID:   incident.TargetID,
+			TargetName: incident.TargetName,
+			Title:      incident.Title,
+			Summary:    incident.Summary,
+			Severity:   incident.Severity,
+		})
+	}
 	return store.AlertIngest{Incident: &incident, Signal: signal}, nil
 }
 
@@ -481,8 +500,23 @@ func (s *Service) refreshDiagnosis(ctx context.Context, incidentID string) error
 	if s.diagnoser == nil || incidentID == "" {
 		return nil
 	}
-	if _, err := s.diagnoser.Diagnose(ctx, incidentID); err != nil {
+	diagnosis, err := s.diagnoser.Diagnose(ctx, incidentID)
+	if err != nil {
 		return fmt.Errorf("diagnose incident %s: %w", incidentID, err)
+	}
+	if s.notifier != nil {
+		detail, detailErr := s.repo.GetIncident(ctx, incidentID)
+		if detailErr == nil {
+			s.notifier.Notify(ctx, notify.Event{
+				Type:       notify.TypeDiagnosisReady,
+				IncidentID: incidentID,
+				TargetID:   detail.Incident.TargetID,
+				TargetName: detail.Incident.TargetName,
+				Title:      detail.Incident.Title + " 诊断就绪",
+				Summary:    diagnosis.Summary,
+				Severity:   detail.Incident.Severity,
+			})
+		}
 	}
 	return nil
 }
