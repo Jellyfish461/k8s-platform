@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"k8s-platform/internal/incidents"
@@ -218,6 +219,21 @@ func (p *Postgres) UpsertDiagnosis(ctx context.Context, diagnosis Diagnosis) (Di
 			AND closed_at IS NULL
 	`, diagnosis.IncidentID, incidents.StatusOpen, incidents.StatusDiagnosed); err != nil {
 		return Diagnosis{}, fmt.Errorf("mark incident diagnosed: %w", err)
+	}
+	if diagnosis.Source == "rules" {
+		for _, ref := range diagnosis.KBRefs {
+			ref = strings.TrimSpace(ref)
+			if ref == "" {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO incident_knowledge_refs (incident_id, entry_id, source)
+				VALUES ($1, $2, 'rule')
+				ON CONFLICT (incident_id, entry_id, source) DO NOTHING
+			`, diagnosis.IncidentID, ref); err != nil {
+				return Diagnosis{}, fmt.Errorf("record rule knowledge ref: %w", err)
+			}
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

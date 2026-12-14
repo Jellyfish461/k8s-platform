@@ -22,6 +22,7 @@ type Service struct {
 	suppressor  Suppressor
 	podResolver PodResolver
 	notifier    notify.Notifier
+	corpus      CorpusIndexer
 }
 
 type Option func(*Service)
@@ -36,6 +37,11 @@ type Suppressor interface {
 
 type PodResolver interface {
 	ResolvePod(ctx context.Context, targetID, namespace, pod string) (node, workload string, err error)
+}
+
+type CorpusIndexer interface {
+	IndexClosedIncident(ctx context.Context, incidentID string) error
+	IndexMissingClosedIncidentCorpora(ctx context.Context, limit int) (int, error)
 }
 
 type Repository interface {
@@ -91,6 +97,12 @@ func WithPodResolver(resolver PodResolver) Option {
 func WithNotifier(notifier notify.Notifier) Option {
 	return func(service *Service) {
 		service.notifier = notifier
+	}
+}
+
+func WithCorpusIndexer(indexer CorpusIndexer) Option {
+	return func(service *Service) {
+		service.corpus = indexer
 	}
 }
 
@@ -299,6 +311,11 @@ func (s *Service) CloseResolved(ctx context.Context) ([]string, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("close resolved incidents: %w", err)
+	}
+	if s.corpus != nil {
+		if indexed, indexErr := s.corpus.IndexMissingClosedIncidentCorpora(ctx, 50); indexErr != nil {
+			s.logger.Warn("index closed incident corpora failed", "indexed", indexed, "error", indexErr)
+		}
 	}
 	return ids, nil
 }

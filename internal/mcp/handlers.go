@@ -216,17 +216,11 @@ func (s *Server) searchKnowledge(ctx context.Context, args searchKnowledgeArgume
 	if args.Query == "" && len(keywords) == 0 && len(alerts) == 0 {
 		return nil, "", fmt.Errorf("q 或 incident_id 至少提供一个")
 	}
+	targetID, environment := s.knowledgeScope(ctx, args.TargetID)
+	if explicit := strings.TrimSpace(args.Environment); explicit != "" {
+		environment = explicit
+	}
 	scope := scopeFromContext(ctx)
-	targetID := strings.TrimSpace(args.TargetID)
-	if targetID == "" {
-		targetID = strings.TrimSpace(scope.TargetID)
-	}
-	environment := strings.TrimSpace(args.Environment)
-	if environment == "" && targetID != "" && s.opts.Targets != nil {
-		if target, err := s.opts.Targets.GetTarget(ctx, targetID); err == nil && target.Profile != nil {
-			environment = strings.TrimSpace(target.Profile.Environment)
-		}
-	}
 	page, err := s.opts.Knowledge.Search(ctx, store.KnowledgeFilter{
 		Query:               args.Query,
 		Type:                args.Type,
@@ -283,7 +277,40 @@ func (s *Server) getKnowledgeEntry(ctx context.Context, args getKnowledgeEntryAr
 	if err != nil {
 		return nil, "", fmt.Errorf("读取知识条目失败")
 	}
+	targetID, environment := s.knowledgeScope(ctx, "")
+	if !knowledgeEntryVisible(entry, targetID, environment) {
+		return nil, "", fmt.Errorf("知识条目不存在")
+	}
 	return entry, fmt.Sprintf("返回知识条目 %s：%s（%d 个分块）", entry.ID, entry.Title, len(entry.Chunks)), nil
+}
+
+func (s *Server) knowledgeScope(ctx context.Context, requestedTargetID string) (string, string) {
+	targetID := strings.TrimSpace(requestedTargetID)
+	if targetID == "" {
+		targetID = strings.TrimSpace(scopeFromContext(ctx).TargetID)
+	}
+	environment := ""
+	if targetID != "" && s.opts.Targets != nil {
+		if target, err := s.opts.Targets.GetTarget(ctx, targetID); err == nil && target.Profile != nil {
+			environment = strings.TrimSpace(target.Profile.Environment)
+		}
+	}
+	return targetID, environment
+}
+
+func knowledgeEntryVisible(entry store.KnowledgeEntry, targetID, environment string) bool {
+	if entry.Status != "published" {
+		return false
+	}
+	entryTarget := strings.TrimSpace(entry.Scope.TargetID)
+	entryEnvironment := strings.TrimSpace(entry.Scope.Environment)
+	if entryTarget == "" && entryEnvironment == "" {
+		return true
+	}
+	if targetID != "" && entryTarget == targetID {
+		return true
+	}
+	return environment != "" && entryEnvironment == environment
 }
 
 func (s *Server) listInspectionReportsToolCall(ctx context.Context, args listInspectionReportsArguments, _ string) (any, string, error) {

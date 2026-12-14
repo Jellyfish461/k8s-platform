@@ -555,11 +555,6 @@ func (p *Postgres) CloseResolvedAlertIncidents(ctx context.Context, resolvedBefo
 		return nil, fmt.Errorf("iterate closed incidents: %w", err)
 	}
 	_ = rows.Close()
-	for _, id := range ids {
-		if err := p.IndexClosedIncidentCorpus(ctx, id); err != nil {
-			return nil, fmt.Errorf("index closed incident corpus: %w", err)
-		}
-	}
 	return ids, nil
 }
 
@@ -609,11 +604,16 @@ func (p *Postgres) CloseIncidentWithFeedback(ctx context.Context, id, resolution
 	`, id, resolution, feedback.DiagnosisConfirmed, strings.TrimSpace(feedback.DiagnosisNote)); err != nil {
 		return Incident{}, fmt.Errorf("close incident: %w", err)
 	}
-	for entryID, useful := range feedback.KnowledgeUseful {
+	for _, item := range feedback.KnowledgeUseful {
+		entryID := strings.TrimSpace(item.EntryID)
+		source := strings.TrimSpace(item.Source)
+		if entryID == "" || (source != "rule" && source != "agent_search") {
+			continue
+		}
 		if _, err := p.db.ExecContext(ctx, `
 			UPDATE incident_knowledge_refs SET useful = $3
-			WHERE incident_id = $1 AND entry_id = $2
-		`, id, entryID, useful); err != nil {
+			WHERE incident_id = $1 AND entry_id = $2 AND source = $4
+		`, id, entryID, item.Useful, source); err != nil {
 			return Incident{}, fmt.Errorf("record incident knowledge feedback: %w", err)
 		}
 	}

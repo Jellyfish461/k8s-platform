@@ -153,6 +153,7 @@ func (p *Postgres) SearchKnowledge(ctx context.Context, filter KnowledgeFilter) 
 		WITH base AS (
 			SELECT e.id AS entry_id, coalesce(c.id, e.id) AS chunk_id,
 				coalesce(c.heading, '') AS heading, coalesce(c.content, e.body) AS content,
+				coalesce(c.ordinal, -1) AS ordinal,
 				coalesce(c.search_text, lower(e.search_text)) AS search_text,
 				coalesce(c.embedding, e.embedding) AS embedding, e.alert_names, e.root_cause_tags,
 				e.middleware_type, e.title, e.updated_at
@@ -170,26 +171,16 @@ func (p *Postgres) SearchKnowledge(ctx context.Context, filter KnowledgeFilter) 
 					SELECT count(*)::float8 FROM unnest(` + alertsTerm + `::text[]) term
 					WHERE EXISTS (
 						SELECT 1 FROM jsonb_array_elements_text(alert_names) item
-						WHERE lower(item) LIKE '%' || term || '%' OR term LIKE '%' || lower(item) || '%'
+						WHERE lower(btrim(item)) = lower(btrim(term))
 					)
 				) * 3.0 +
-				(
-					SELECT count(*)::float8 FROM unnest(` + termsTerm + `::text[]) term
-					WHERE EXISTS (
-						SELECT 1 FROM jsonb_array_elements_text(alert_names) item
-						WHERE lower(item) LIKE '%' || term || '%'
-					) OR EXISTS (
-						SELECT 1 FROM jsonb_array_elements_text(root_cause_tags) item
-						WHERE lower(item) LIKE '%' || term || '%'
-					)
-				) * 1.5 +
 				(
 					SELECT count(*)::float8 FROM unnest(` + tagsTerm + `::text[]) term
 					WHERE EXISTS (
 						SELECT 1 FROM jsonb_array_elements_text(root_cause_tags) item
-						WHERE lower(item) LIKE '%' || term || '%'
+						WHERE lower(btrim(item)) = lower(btrim(term))
 					)
-				) +
+				) * 2.0 +
 				CASE WHEN ` + hintTerm + ` <> '' AND middleware_type = ` + hintTerm + ` THEN 2.0 ELSE 0 END AS structured_score,
 				CASE WHEN ` + vectorTerm + `::text = '' THEN NULL
 					ELSE embedding <=> (` + vectorTerm + `::text)::vector END AS embedding_distance
@@ -197,10 +188,10 @@ func (p *Postgres) SearchKnowledge(ctx context.Context, filter KnowledgeFilter) 
 		),
 		ranked AS (
 			SELECT *,
-				row_number() OVER (ORDER BY keyword_score DESC, chunk_id) AS keyword_rank,
-				row_number() OVER (ORDER BY structured_score DESC, chunk_id) AS structured_rank,
+				row_number() OVER (ORDER BY keyword_score DESC, title, ordinal, chunk_id) AS keyword_rank,
+				row_number() OVER (ORDER BY structured_score DESC, title, ordinal, chunk_id) AS structured_rank,
 				CASE WHEN embedding_distance IS NULL THEN NULL
-					ELSE row_number() OVER (ORDER BY embedding_distance, chunk_id) END AS vector_rank
+					ELSE row_number() OVER (ORDER BY embedding_distance, title, ordinal, chunk_id) END AS vector_rank
 			FROM scored
 		),
 		hybrid AS (
@@ -217,7 +208,7 @@ func (p *Postgres) SearchKnowledge(ctx context.Context, filter KnowledgeFilter) 
 			SELECT DISTINCT ON (entry_id) *
 			FROM hybrid
 			WHERE combined_score > 0
-			ORDER BY entry_id, combined_score DESC, chunk_id
+			ORDER BY entry_id, combined_score DESC, heading, chunk_id
 		)
 		SELECT ` + knowledgeColumns + `, best.combined_score, count(*) OVER(),
 			best.chunk_id, best.heading, best.content,
@@ -225,7 +216,7 @@ func (p *Postgres) SearchKnowledge(ctx context.Context, filter KnowledgeFilter) 
 		FROM best
 		JOIN knowledge_entries e ON e.id = best.entry_id
 		LEFT JOIN users u ON u.id = e.created_by
-		ORDER BY best.combined_score DESC, e.updated_at DESC, e.id
+		ORDER BY best.combined_score DESC, e.updated_at DESC, e.title, e.id
 		LIMIT ` + limitTerm + ` OFFSET ` + offsetTerm
 	rows, err := p.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -309,7 +300,10 @@ func (p *Postgres) CreateKnowledgeEntry(ctx context.Context, input KnowledgeInpu
 	if input.CreatedBy != "" {
 		createdBy = input.CreatedBy
 	}
-	id := newID("kb")
+	id := strings.TrimSpace(input.ID)
+	if id == "" {
+		id = newID("kb")
+	}
 	result, err := p.db.ExecContext(ctx, `
 		INSERT INTO knowledge_entries (
 			id, type, title, summary, body, tags, alert_names, root_cause_tags, middleware_type, incident_ref,

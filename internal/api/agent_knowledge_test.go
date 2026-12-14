@@ -33,6 +33,19 @@ func TestAgentRunInjectsReferencedSOPBody(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("upsert diagnosis: %v", err)
 	}
+	refs, err := harness.repo.ListIncidentKnowledgeRefs(context.Background(), incident.ID)
+	if err != nil {
+		t.Fatalf("list knowledge refs: %v", err)
+	}
+	foundRuleRef := false
+	for _, ref := range refs {
+		if ref.EntryID == published.ID && ref.Source == "rule" {
+			foundRuleRef = true
+		}
+	}
+	if !foundRuleRef {
+		t.Fatalf("rule knowledge refs = %+v", refs)
+	}
 	harness.agentClient.stream = ""
 	token := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
 

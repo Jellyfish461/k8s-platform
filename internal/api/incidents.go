@@ -349,11 +349,15 @@ func writeObservabilityResult[T any](c *gin.Context, result T, err error) {
 
 func (s *server) closeIncident(c *gin.Context) {
 	var request struct {
-		Conclusion         string          `json:"conclusion" binding:"required"`
-		DiagnosisConfirmed *bool           `json:"diagnosis_confirmed"`
-		DiagnosisNote      string          `json:"diagnosis_note"`
-		KnowledgeUseful    map[string]bool `json:"knowledge_useful"`
-		GenerateCaseDraft  bool            `json:"generate_case_draft"`
+		Conclusion         string `json:"conclusion" binding:"required"`
+		DiagnosisConfirmed *bool  `json:"diagnosis_confirmed"`
+		DiagnosisNote      string `json:"diagnosis_note"`
+		KnowledgeUseful    []struct {
+			EntryID string `json:"entry_id"`
+			Source  string `json:"source"`
+			Useful  bool   `json:"useful"`
+		} `json:"knowledge_useful"`
+		GenerateCaseDraft bool `json:"generate_case_draft"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		writeError(c, http.StatusBadRequest, "invalid_request", "请填写关闭结论")
@@ -363,10 +367,24 @@ func (s *server) closeIncident(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_request", "关闭结论不能为空白")
 		return
 	}
+	feedback := make([]store.KnowledgeFeedback, 0, len(request.KnowledgeUseful))
+	for _, item := range request.KnowledgeUseful {
+		entryID := strings.TrimSpace(item.EntryID)
+		source := strings.TrimSpace(item.Source)
+		if entryID == "" || (source != "rule" && source != "agent_search") {
+			writeError(c, http.StatusBadRequest, "invalid_request", "知识反馈必须包含 entry_id 与 rule/agent_search 来源")
+			return
+		}
+		feedback = append(feedback, store.KnowledgeFeedback{
+			EntryID: entryID,
+			Source:  source,
+			Useful:  item.Useful,
+		})
+	}
 	incident, err := s.repo.CloseIncidentWithFeedback(c.Request.Context(), c.Param("id"), request.Conclusion, store.CloseIncidentFeedback{
 		DiagnosisConfirmed: request.DiagnosisConfirmed,
 		DiagnosisNote:      request.DiagnosisNote,
-		KnowledgeUseful:    request.KnowledgeUseful,
+		KnowledgeUseful:    feedback,
 	})
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -379,7 +397,7 @@ func (s *server) closeIncident(c *gin.Context) {
 		writeError(c, http.StatusInternalServerError, "close_failed", "关闭故障失败")
 		return
 	}
-	if err := s.repo.IndexClosedIncidentCorpus(c.Request.Context(), incident.ID); err != nil {
+	if err := s.knowledge.IndexClosedIncident(c.Request.Context(), incident.ID); err != nil {
 		slog.Error("index closed incident corpus", "incident", incident.ID, "error", err)
 	}
 	if request.GenerateCaseDraft {

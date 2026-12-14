@@ -201,13 +201,8 @@ func run() error {
 		embedder = knowledge.NewOpenAIEmbedder(embeddingBaseURL, env("EMBEDDING_API_KEY", ""), env("EMBEDDING_MODEL", ""))
 	}
 	knowledgeService := knowledge.NewService(repository, embedder, 5*time.Second)
-	if draftBaseURL := env("CASE_DRAFT_BASE_URL", ""); draftBaseURL != "" && env("CASE_DRAFT_MODEL", "") != "" {
-		knowledgeService.WithDrafter(knowledge.NewOpenAIDraftGenerator(
-			draftBaseURL,
-			env("CASE_DRAFT_API_KEY", ""),
-			env("CASE_DRAFT_MODEL", ""),
-		))
-	}
+	knowledgeService.WithDrafter(agentclient.NewHTTPClient(agentURL, agentInternalToken))
+	knowledgeService.WithIncidentReader(repository)
 
 	if adminEmail != "" && adminPassword != "" {
 		passwordHash, err := auth.HashPassword(adminPassword)
@@ -268,11 +263,12 @@ func run() error {
 		slog.Default(),
 	)
 	convergenceAssembly, err := bootstrap.NewConvergence(bootstrap.ConvergenceOptions{
-		Repository:  repository,
-		Redis:       redisClient,
-		KubeClients: clientFactory,
-		Config:      convergenceConfig,
-		Notifier:    notifierService,
+		Repository:    repository,
+		Redis:         redisClient,
+		KubeClients:   clientFactory,
+		Config:        convergenceConfig,
+		Notifier:      notifierService,
+		CorpusIndexer: knowledgeService,
 	})
 	if err != nil {
 		return fmt.Errorf("assemble convergence: %w", err)

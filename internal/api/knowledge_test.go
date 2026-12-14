@@ -76,7 +76,7 @@ func newKnowledgeServer(t *testing.T, embedder knowledge.Embedder) (*gin.Engine,
 	if err != nil {
 		t.Fatalf("upsert rule: %v", err)
 	}
-	service := knowledge.NewService(repo, embedder, time.Second)
+	service := knowledge.NewService(repo, embedder, time.Second).WithIncidentReader(repo)
 	router := NewServer(repo, signer, Options{Knowledge: service})
 	return router, repo, embedder.(*fakeEmbedder), entry.ID
 }
@@ -181,7 +181,7 @@ func TestKnowledgeHybridSearchAndEmbeddingDegradation(t *testing.T) {
 	if err := json.Unmarshal(degraded.Body.Bytes(), &degradedPage); err != nil {
 		t.Fatalf("decode degraded search: %v", err)
 	}
-	if degradedPage.Warning != "语义检索暂不可用，已降级为仅关键词检索" {
+	if degradedPage.Warning != "语义检索暂不可用，已降级为结构化与全文召回" {
 		t.Fatalf("missing degradation warning: %+v", degradedPage)
 	}
 }
@@ -223,8 +223,11 @@ func TestIncidentCloseRecordsFeedbackAndIndexesCorpus(t *testing.T) {
 	if err := repo.RecordIncidentKnowledgeRefs(context.Background(), incident.ID, []string{seededID}, "rule"); err != nil {
 		t.Fatalf("record incident knowledge ref: %v", err)
 	}
+	if err := repo.RecordIncidentKnowledgeRefs(context.Background(), incident.ID, []string{seededID}, "agent_search"); err != nil {
+		t.Fatalf("record agent knowledge ref: %v", err)
+	}
 	token := loginToken(t, router, "approver@example.invalid", "approver-password")
-	body := `{"conclusion":"恢复 Redis 实例并验证连接","diagnosis_confirmed":true,"diagnosis_note":"根因证据充分","knowledge_useful":{"` + seededID + `":true},"generate_case_draft":true}`
+	body := `{"conclusion":"恢复 Redis 实例并验证连接","diagnosis_confirmed":true,"diagnosis_note":"根因证据充分","knowledge_useful":[{"entry_id":"` + seededID + `","source":"rule","useful":true}],"generate_case_draft":true}`
 	response := performRequest(router, http.MethodPost, "/api/v1/incidents/"+incident.ID+"/close", token, body)
 	if response.Code != http.StatusOK {
 		t.Fatalf("close status = %d, body = %s", response.Code, response.Body.String())
@@ -240,8 +243,20 @@ func TestIncidentCloseRecordsFeedbackAndIndexesCorpus(t *testing.T) {
 	if detail.Incident.DiagnosisFeedbackNote != "根因证据充分" {
 		t.Fatalf("diagnosis note = %q", detail.Incident.DiagnosisFeedbackNote)
 	}
-	if len(detail.KnowledgeRefs) != 1 || detail.KnowledgeRefs[0].Useful == nil || !*detail.KnowledgeRefs[0].Useful {
+	if len(detail.KnowledgeRefs) != 2 {
 		t.Fatalf("knowledge feedback not recorded: %+v", detail.KnowledgeRefs)
+	}
+	for _, ref := range detail.KnowledgeRefs {
+		switch ref.Source {
+		case "rule":
+			if ref.Useful == nil || !*ref.Useful {
+				t.Fatalf("rule feedback not recorded: %+v", ref)
+			}
+		case "agent_search":
+			if ref.Useful != nil {
+				t.Fatalf("agent search feedback should stay unset: %+v", ref)
+			}
+		}
 	}
 
 	corpus, err := repo.GetKnowledgeEntry(context.Background(), "kb-corpus-"+incident.ID)

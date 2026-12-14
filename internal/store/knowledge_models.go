@@ -32,6 +32,7 @@ type KnowledgeEntry struct {
 }
 
 type KnowledgeInput struct {
+	ID                   string
 	Type                 string
 	Title                string
 	Summary              string

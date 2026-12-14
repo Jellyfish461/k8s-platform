@@ -3,6 +3,7 @@ import { hostname } from "node:os";
 
 import {
   abortRun,
+  generateCaseDraft,
   runCount,
   sessionCount,
   startRun,
@@ -52,6 +53,17 @@ const server = createServer(async (request: IncomingMessage, response: ServerRes
       }
       await startRun(validation.request);
       writeJSON(response, 202, { id: validation.request.run_id, status: "running" });
+      return;
+    }
+
+    if (request.method === "POST" && url.pathname === "/case-drafts") {
+      const body = await readJSON(request);
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        writeJSON(response, 400, { error: { code: "invalid_request", message: "Case draft facts must be an object" } });
+        return;
+      }
+      const draft = await generateCaseDraft(body);
+      writeJSON(response, 200, { body: draft });
       return;
     }
 

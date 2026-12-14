@@ -193,3 +193,41 @@ func TestKnowledgeStoreMigrationHybridAndSeedIdempotence(t *testing.T) {
 	}
 	t.Fatalf("seeded entry missing: %+v", seeded.Items)
 }
+
+func TestKnowledgeStructuredKeysMatchExactly(t *testing.T) {
+	repository, _ := newPostgres(t)
+	ctx := context.Background()
+	exact, err := repository.CreateKnowledgeEntry(ctx, KnowledgeInput{
+		Type: "sop", Title: "Redis exact alert SOP", Body: "exact body",
+		Tags: []string{}, AlertNames: []string{"RedisConnectionRefused"},
+		RootCauseTags: []string{"connection-refused"}, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create exact entry: %v", err)
+	}
+	prefix, err := repository.CreateKnowledgeEntry(ctx, KnowledgeInput{
+		Type: "sop", Title: "Redis prefix alert SOP", Body: "prefix body",
+		Tags: []string{}, AlertNames: []string{"RedisConnectionRefusedTimeout"},
+		RootCauseTags: []string{"connection-refused-timeout"}, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create prefix entry: %v", err)
+	}
+	page, err := repository.SearchKnowledge(ctx, KnowledgeFilter{
+		AlertNames:    []string{"RedisConnectionRefused"},
+		RootCauseTags: []string{"connection-refused"},
+		Keywords:      []string{"no-such-keyword"},
+		Status:        "published",
+		Page:          1,
+		PageSize:      50,
+	})
+	if err != nil {
+		t.Fatalf("search exact structured keys: %v", err)
+	}
+	if !containsKnowledge(page, exact.ID) {
+		t.Fatalf("exact structured entry missing: %+v", page.Items)
+	}
+	if containsKnowledge(page, prefix.ID) {
+		t.Fatalf("prefix-only structured entry matched: %+v", page.Items)
+	}
+}

@@ -212,6 +212,70 @@ func TestMCPSearchKnowledgeReturnsChunkAndFullText(t *testing.T) {
 	}
 }
 
+func TestMCPGetKnowledgeEntryEnforcesScopeAndPublished(t *testing.T) {
+	handler, repo, signer, _ := newTestMCP(t)
+	targetA, err := repo.CreateTarget(context.Background(), store.TargetInput{
+		Name: "get-cluster-a", Kind: "cluster", KubeconfigPath: "/tmp/get-cluster-a",
+		Profile: &store.ClusterProfile{Environment: "prod"},
+	})
+	if err != nil {
+		t.Fatalf("create cluster a: %v", err)
+	}
+	targetB, err := repo.CreateTarget(context.Background(), store.TargetInput{
+		Name: "get-cluster-b", Kind: "cluster", KubeconfigPath: "/tmp/get-cluster-b",
+		Profile: &store.ClusterProfile{Environment: "staging"},
+	})
+	if err != nil {
+		t.Fatalf("create cluster b: %v", err)
+	}
+	scoped, err := repo.CreateKnowledgeEntry(context.Background(), store.KnowledgeInput{
+		Type: "sop", Title: "A 集群专属全文", Body: "A only", Status: "published",
+		Tags: []string{}, Scope: store.ScopeRef{TargetID: targetA.ID},
+	})
+	if err != nil {
+		t.Fatalf("create scoped entry: %v", err)
+	}
+	draft, err := repo.CreateKnowledgeEntry(context.Background(), store.KnowledgeInput{
+		Type: "sop", Title: "未发布全文", Body: "draft only", Status: "draft", Tags: []string{},
+	})
+	if err != nil {
+		t.Fatalf("create draft entry: %v", err)
+	}
+
+	call := func(targetID, entryID string) toolResult {
+		t.Helper()
+		token, _, err := signer.Sign(auth.SessionIdentity{
+			ConversationID: "conv-get-" + targetID,
+			UserID:         "user-1",
+			Mode:           auth.SessionModeChat,
+			Scope:          auth.SessionScope{TargetID: targetID},
+		})
+		if err != nil {
+			t.Fatalf("sign session: %v", err)
+		}
+		response := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_knowledge_entry","arguments":{"entry_id":"`+entryID+`"}}}`)
+		if response.Code != http.StatusOK {
+			t.Fatalf("get_knowledge_entry status = %d, body = %s", response.Code, response.Body.String())
+		}
+		rpc := decodeRPC(t, response)
+		var result toolResult
+		if err := json.Unmarshal(rpc.Result, &result); err != nil {
+			t.Fatalf("decode get result: %v", err)
+		}
+		return result
+	}
+
+	if result := call(targetA.ID, scoped.ID); result.IsError {
+		t.Fatalf("cluster A should read its scoped entry: %+v", result.Content)
+	}
+	if result := call(targetB.ID, scoped.ID); !result.IsError {
+		t.Fatalf("cluster B leaked cluster A entry: %+v", result.Content)
+	}
+	if result := call(targetA.ID, draft.ID); !result.IsError {
+		t.Fatalf("draft entry was readable: %+v", result.Content)
+	}
+}
+
 func TestMCPSearchKnowledgeRecordsIncidentReferences(t *testing.T) {
 	handler, repo, signer, _ := newTestMCP(t)
 	incident, _, err := repo.CreateIncidentWithSignal(context.Background(), store.AlertInput{

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -23,6 +24,10 @@ const (
 
 type Embedder interface {
 	Embed(ctx context.Context, text string) ([]float32, error)
+}
+
+type DraftGenerator interface {
+	Draft(ctx context.Context, detail store.IncidentDetail) (string, error)
 }
 
 type Store interface {
@@ -44,6 +49,7 @@ type Service struct {
 	embedder       Embedder
 	embeddingAwait time.Duration
 	drafter        DraftGenerator
+	incidents      IncidentReader
 }
 
 func NewService(repo Store, embedder Embedder, embeddingAwait time.Duration) *Service {
@@ -115,7 +121,7 @@ func (s *Service) Search(ctx context.Context, filter store.KnowledgeFilter) (sto
 		embedding, err := s.embedder.Embed(embedCtx, searchInput(filter.Query))
 		cancel()
 		if err != nil {
-			warning = "语义检索暂不可用，已降级为仅关键词检索"
+			warning = "语义检索暂不可用，已降级为结构化与全文召回"
 		} else {
 			filter.Embedding = embedding
 		}
@@ -159,12 +165,15 @@ func (s *Service) CreateCaseDraft(
 		draftCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 		draft, err := s.drafter.Draft(draftCtx, detail)
 		cancel()
-		if err == nil && strings.TrimSpace(draft) != "" {
+		if err == nil && validCaseDraft(draft) {
 			request.Body = draft
 		}
 	}
 	request.EffectiveRemediation = effectiveRemediations(detail)
-	request.AlertNames, _, request.RootCauseTags, _ = QueryFromSignals(detail.Signals)
+	alerts, _, rootCauseTags, middlewareHint := QueryFromSignals(detail.Signals)
+	request.AlertNames = alerts
+	request.RootCauseTags = rootCauseTags
+	request.MiddlewareType = middlewareHint
 	request.Type = TypeCase
 	request.Status = StatusDraft
 	request.IncidentRef = detail.Incident.ID
@@ -231,6 +240,27 @@ func truncateEmbeddingError(err error) string {
 
 func searchInput(text string) string {
 	return strings.TrimSpace(text)
+}
+
+var caseDraftSectionPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?m)^#{1,6}\s*症状\s*[：:]?\s*$`),
+	regexp.MustCompile(`(?m)^#{1,6}\s*根因\s*[：:]?\s*$`),
+	regexp.MustCompile(`(?m)^#{1,6}\s*证据\s*[：:]?\s*$`),
+	regexp.MustCompile(`(?m)^#{1,6}\s*有效处置\s*[：:]?\s*$`),
+	regexp.MustCompile(`(?m)^#{1,6}\s*预防\s*[：:]?\s*$`),
+}
+
+func validCaseDraft(body string) bool {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return false
+	}
+	for _, pattern := range caseDraftSectionPatterns {
+		if !pattern.MatchString(body) {
+			return false
+		}
+	}
+	return true
 }
 
 func validateInput(input *store.KnowledgeInput) error {

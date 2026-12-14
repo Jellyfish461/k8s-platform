@@ -129,6 +129,48 @@ export function normalizeLLMBaseURL(value?: string): string {
   return baseURL.endsWith("/v1") ? baseURL : `${baseURL}/v1`;
 }
 
+const CASE_DRAFT_SYSTEM_PROMPT = [
+  "你是 Kubernetes 与中间件故障复盘助手。只依据给定事实写中文 Markdown，不要虚构。",
+  "必须包含二级标题：症状、根因、证据、有效处置、预防。",
+  "根因不确定时明确写“未确认”，不要编造。",
+].join("");
+
+export async function generateCaseDraft(facts: unknown): Promise<string> {
+  const modelRuntime = await createModelRuntime();
+  const providerId = process.env.AGENT_LLM_PROVIDER ?? "platform-llm";
+  const modelId = process.env.AGENT_LLM_MODEL ?? "platform-chat";
+  const model = modelRuntime.getModel(providerId, modelId);
+  if (!model) {
+    throw new Error("LLM provider or model is not configured");
+  }
+  let serialized = "{}";
+  try {
+    serialized = JSON.stringify(facts ?? {});
+  } catch {
+    serialized = "{}";
+  }
+  const text = serialized.length > 16000 ? serialized.slice(0, 16000) : serialized;
+  const message = await modelRuntime.complete(model, {
+    systemPrompt: CASE_DRAFT_SYSTEM_PROMPT,
+    messages: [
+      {
+        role: "user",
+        content: `请把下面的故障事实写成可发布案例草稿。\n\n事实 JSON：\n${text}`,
+        timestamp: Date.now(),
+      },
+    ],
+  }, { temperature: 0.2, maxTokens: 4096 });
+  const body = message.content
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("")
+    .trim();
+  if (!body) {
+    throw new Error("case draft returned empty content");
+  }
+  return body;
+}
+
 async function fetchWriteToolNames(mcpToken: string): Promise<Set<string>> {
   const response = await fetch(process.env.MCP_PLATFORM_URL ?? "http://127.0.0.1:8081/mcp", {
     method: "POST",

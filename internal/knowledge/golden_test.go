@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -164,8 +165,13 @@ func goldenQuery(goldenCase goldenCase) string {
 	parts := []string{goldenCase.Description}
 	for _, signal := range goldenCase.Signals {
 		parts = append(parts, signal.Kind, signal.Name, signal.Message)
-		for key, value := range signal.Labels {
-			parts = append(parts, key, value)
+		keys := make([]string, 0, len(signal.Labels))
+		for key := range signal.Labels {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			parts = append(parts, key, signal.Labels[key])
 		}
 	}
 	return strings.TrimSpace(strings.Join(parts, " "))

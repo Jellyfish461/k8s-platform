@@ -947,7 +947,16 @@ function CloseIncidentModal({
         diagnosis_confirmed:
           diagnosisConfirmed === "unset" ? undefined : diagnosisConfirmed === "yes",
         diagnosis_note: diagnosisNote.trim() || undefined,
-        knowledge_useful: Object.keys(knowledgeUseful).length ? knowledgeUseful : undefined,
+        knowledge_useful: Object.keys(knowledgeUseful).length
+          ? Object.entries(knowledgeUseful).map(([key, useful]) => {
+              const [source, entryId] = key.split("\u0000");
+              return {
+                entry_id: entryId ?? "",
+                source: source === "rule" ? ("rule" as const) : ("agent_search" as const),
+                useful,
+              };
+            })
+          : undefined,
         generate_case_draft: generateCaseDraft,
       }),
     onSuccess: () => {
@@ -1032,17 +1041,18 @@ function CloseIncidentModal({
               <Segmented
                 size="small"
                 value={
-                  knowledgeUseful[ref.entry_id] === undefined
+                  knowledgeUseful[`${ref.source}\u0000${ref.entry_id}`] === undefined
                     ? "unset"
-                    : knowledgeUseful[ref.entry_id]
+                    : knowledgeUseful[`${ref.source}\u0000${ref.entry_id}`]
                       ? "useful"
                       : "useless"
                 }
                 onChange={(value) =>
                   setKnowledgeUseful((current) => {
                     const next = { ...current };
-                    if (value === "unset") delete next[ref.entry_id];
-                    else next[ref.entry_id] = value === "useful";
+                    const key = `${ref.source}\u0000${ref.entry_id}`;
+                    if (value === "unset") delete next[key];
+                    else next[key] = value === "useful";
                     return next;
                   })
                 }

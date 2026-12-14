@@ -23,6 +23,7 @@ type ConvergenceOptions struct {
 	Logger         *slog.Logger
 	SecretCacheTTL time.Duration
 	Notifier       notify.Notifier
+	CorpusIndexer  convergence.CorpusIndexer
 }
 
 type Convergence struct {
@@ -77,6 +78,7 @@ func NewConvergence(options ConvergenceOptions) (*Convergence, error) {
 			pods:    podResolver,
 		}),
 		convergence.WithNotifier(options.Notifier),
+		convergence.WithCorpusIndexer(options.CorpusIndexer),
 	)
 	return assembled, nil
 }

@@ -212,6 +212,54 @@ func (c *HTTPClient) AbortRun(ctx context.Context, runID string) error {
 	return nil
 }
 
+type caseDraftFacts struct {
+	Incident   store.Incident                `json:"incident"`
+	Signals    []store.Signal                `json:"signals"`
+	Diagnoses  []store.Diagnosis             `json:"diagnoses"`
+	Operations []store.Operation             `json:"operations"`
+	Timeline   []store.IncidentTimelineEntry `json:"timeline"`
+}
+
+// Draft asks the agent service to turn closed-incident facts into a structured
+// case draft. The LLM call stays in the agent runtime; platform only carries the
+// facts and applies the deterministic fallback when the draft is unusable.
+func (c *HTTPClient) Draft(ctx context.Context, detail store.IncidentDetail) (string, error) {
+	body, err := json.Marshal(caseDraftFacts{
+		Incident:   detail.Incident,
+		Signals:    detail.Signals,
+		Diagnoses:  detail.Diagnoses,
+		Operations: detail.Operations,
+		Timeline:   detail.Timeline,
+	})
+	if err != nil {
+		return "", fmt.Errorf("encode case draft facts: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/case-drafts", bytes.NewReader(body))
+	if err != nil {
+		return "", fmt.Errorf("create case draft request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", "application/json")
+	response, err := c.http.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("generate case draft: %w", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return "", statusError(response)
+	}
+	var decoded struct {
+		Body string `json:"body"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&decoded); err != nil {
+		return "", fmt.Errorf("decode case draft: %w", err)
+	}
+	if strings.TrimSpace(decoded.Body) == "" {
+		return "", fmt.Errorf("case draft returned empty content")
+	}
+	return strings.TrimSpace(decoded.Body), nil
+}
+
 type Error struct {
 	Status  int
 	Message string

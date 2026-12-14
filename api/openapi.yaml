@@ -3143,10 +3143,19 @@ components:
         diagnosis_note:
           type: string
         knowledge_useful:
-          type: object
-          description: 按知识条目 ID 标记引用是否有用。
-          additionalProperties:
-            type: boolean
+          type: array
+          description: 按知识条目与来源（rule / agent_search）分别标记引用是否有用。
+          items:
+            type: object
+            required: [entry_id, source, useful]
+            properties:
+              entry_id:
+                type: string
+              source:
+                type: string
+                enum: [rule, agent_search]
+              useful:
+                type: boolean
         generate_case_draft:
           type: boolean
           default: false

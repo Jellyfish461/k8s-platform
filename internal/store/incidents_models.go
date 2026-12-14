@@ -105,7 +105,13 @@ type IncidentKnowledgeRef struct {
 type CloseIncidentFeedback struct {
 	DiagnosisConfirmed *bool
 	DiagnosisNote      string
-	KnowledgeUseful    map[string]bool
+	KnowledgeUseful    []KnowledgeFeedback
+}
+
+type KnowledgeFeedback struct {
+	EntryID string
+	Source  string
+	Useful  bool
 }
 
 type Diagnosis struct {

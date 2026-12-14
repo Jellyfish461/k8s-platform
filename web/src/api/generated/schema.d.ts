@@ -1602,10 +1602,13 @@ export interface components {
             /** @description 人工确认诊断结论；不传表示未标记。 */
             diagnosis_confirmed?: boolean;
             diagnosis_note?: string;
-            /** @description 按知识条目 ID 标记引用是否有用。 */
+            /** @description 按知识条目与来源（rule / agent_search）分别标记引用是否有用。 */
             knowledge_useful?: {
-                [key: string]: boolean;
-            };
+                entry_id: string;
+                /** @enum {string} */
+                source: "rule" | "agent_search";
+                useful: boolean;
+            }[];
             /**
              * @description 关闭后生成结构化案例草稿；不自动发布。
              * @default false

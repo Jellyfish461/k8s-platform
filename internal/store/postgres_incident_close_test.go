@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -50,13 +49,6 @@ func TestResolvedAlertIncidentClosesAutomatically(t *testing.T) {
 	}
 	if detail.Incident.Resolution != "所有告警信号已恢复超过 10分钟。" {
 		t.Fatalf("close resolution = %q", detail.Incident.Resolution)
-	}
-	corpus, err := repository.GetKnowledgeEntry(ctx, "kb-corpus-"+incident.ID)
-	if err != nil {
-		t.Fatalf("get automatic incident corpus: %v", err)
-	}
-	if corpus.Status != "published" || corpus.IncidentRef != incident.ID || !strings.Contains(corpus.Body, "## 结果") {
-		t.Fatalf("unexpected automatic incident corpus: %+v", corpus)
 	}
 }
 
