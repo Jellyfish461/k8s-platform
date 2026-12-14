@@ -195,6 +195,21 @@ export function ChatDrawer() {
     staleTime: 5_000,
   });
 
+  const targets = useQuery({
+    queryKey: ["targets", "chat-scope"],
+    queryFn: () => api.listTargets({ page: 1, page_size: 100 }),
+    enabled: open && Boolean(user),
+    staleTime: 60_000,
+  });
+
+  const targetNames = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const target of targets.data?.items ?? []) {
+      names.set(target.id, target.name);
+    }
+    return names;
+  }, [targets.data]);
+
   const messages = useQuery({
     queryKey: ["messages", selectedId],
     queryFn: () => api.listConversationMessages(selectedId!),
@@ -414,6 +429,17 @@ export function ChatDrawer() {
                   disabled={run.running}
                 >
                   <span className="chat-conv-title">{conversation.title}</span>
+                  <span className="chat-conv-scope">
+                    {conversation.scope?.target_id
+                      ? `目标 ${
+                          targetNames.get(conversation.scope.target_id) ??
+                          conversation.scope.target_id
+                        }`
+                      : "全局"}
+                    {conversation.scope?.namespace
+                      ? ` / ${conversation.scope.namespace}`
+                      : ""}
+                  </span>
                   <span className="chat-conv-meta">
                     <span>{conversation.message_count} 条</span>
                     <span>

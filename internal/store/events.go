@@ -189,6 +189,9 @@ func (p *Postgres) ListEvents(ctx context.Context, filter EventFilter) (EventPag
 	if pod := strings.TrimSpace(filter.Pod); pod != "" {
 		where = append(where, "s.pod = "+placeholder(pod))
 	}
+	if targetID := strings.TrimSpace(filter.TargetID); targetID != "" {
+		where = append(where, "s.target_id = "+placeholder(targetID))
+	}
 	if filter.From != nil {
 		where = append(where, "s.last_seen >= "+placeholder(*filter.From))
 	}

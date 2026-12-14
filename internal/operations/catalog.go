@@ -304,6 +304,7 @@ var toolCatalog = []ToolDefinition{
 			incidentListStatusParameter(),
 			incidentListSeverityParameter(),
 			{Name: "namespace", Type: "array", Items: &Parameter{Type: "string"}},
+			{Name: "target_id", Type: "string", Description: "cluster 目标；省略时使用会话作用域"},
 			timeParameter("from"),
 			timeParameter("to"),
 			{Name: "q", Type: "string"},
@@ -321,6 +322,7 @@ var toolCatalog = []ToolDefinition{
 		Parameters: []Parameter{
 			{Name: "namespace", Type: "string"},
 			{Name: "pod", Type: "string"},
+			{Name: "target_id", Type: "string", Description: "cluster 目标；省略时使用会话作用域"},
 			timeParameter("from"),
 			timeParameter("to"),
 			{Name: "limit", Type: "integer", Minimum: intPointer(1), Maximum: intPointer(500), Default: 100},
@@ -357,7 +359,7 @@ var toolCatalog = []ToolDefinition{
 		Name:        "get_target_status",
 		Description: "用途：读取 Redis、Kafka、MySQL 或 Nginx 目标的只读状态与采集摘要。不用于：修改目标配置或执行中间件命令。示例：{\"target_id\":\"tgt-order-mysql\"}。",
 		OpenWorld:   true,
-		Parameters:  []Parameter{{Name: "target_id", Type: "string", Required: true}},
+		Parameters:  []Parameter{{Name: "target_id", Type: "string", Description: "cluster 目标；省略时使用会话作用域"}},
 	},
 	{
 		Name:        "list_targets",
@@ -420,28 +422,28 @@ var toolCatalog = []ToolDefinition{
 		Description: "用途：读取操作状态、结果摘要、发起者与审批信息。不用于：批准、拒绝或重新执行操作。示例：{\"operation_id\":\"op-123\"}。",
 		Parameters:  []Parameter{{Name: "operation_id", Type: "string", Required: true}},
 	},
-	newWriteToolDefinition("scale_workload", "用途：调整 Deployment 或 StatefulSet 副本数并创建待审批操作。不用于：绕过 HPA 或直接修改 Pod。示例：{\"target_id\":\"tgt-business\",\"namespace\":\"business\",\"kind\":\"Deployment\",\"workload\":\"checkout-api\",\"replicas\":2}。", append(writeAuditParameters(), []Parameter{
+	newWriteToolDefinition("scale_workload", "用途：调整 Deployment 或 StatefulSet 副本数并创建待审批操作。不用于：绕过 HPA 或直接修改 Pod。示例：{\"target_id\":\"tgt-example\",\"namespace\":\"business\",\"kind\":\"Deployment\",\"workload\":\"checkout-api\",\"replicas\":2}。", append(writeAuditParameters(), []Parameter{
 		{Name: "namespace", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "kind", Type: "string", Enum: []string{"Deployment", "StatefulSet"}, Default: "Deployment"},
 		{Name: "workload", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "replicas", Type: "integer", Required: true, Minimum: intPointer(0), Maximum: intPointer(1000)},
 	}...)...),
-	newWriteToolDefinition("restart_workload", "用途：触发 Deployment、StatefulSet 或 DaemonSet 滚动重启并创建待审批操作。不用于：删除 Pod 或修改容器命令。示例：{\"target_id\":\"tgt-business\",\"namespace\":\"business\",\"kind\":\"Deployment\",\"workload\":\"checkout-api\"}。", append(writeAuditParameters(), []Parameter{
+	newWriteToolDefinition("restart_workload", "用途：触发 Deployment、StatefulSet 或 DaemonSet 滚动重启并创建待审批操作。不用于：删除 Pod 或修改容器命令。示例：{\"target_id\":\"tgt-example\",\"namespace\":\"business\",\"kind\":\"Deployment\",\"workload\":\"checkout-api\"}。", append(writeAuditParameters(), []Parameter{
 		{Name: "namespace", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "kind", Type: "string", Enum: []string{"Deployment", "StatefulSet", "DaemonSet"}, Default: "Deployment"},
 		{Name: "workload", Type: "string", Required: true, MinLength: intPointer(1)},
 	}...)...),
-	newWriteToolDefinition("delete_pod", "用途：按 PodDisruptionBudget 驱逐指定 Pod 并创建待审批操作。不用于：删除工作负载或批量清理。示例：{\"target_id\":\"tgt-business\",\"namespace\":\"business\",\"pod\":\"checkout-api-1\"}。", append(writeAuditParameters(), []Parameter{
+	newWriteToolDefinition("delete_pod", "用途：删除指定 Pod 并创建待审批操作，由控制器按工作负载策略重建。不用于：删除工作负载、批量清理或绕过 PDB。示例：{\"target_id\":\"tgt-example\",\"namespace\":\"business\",\"pod\":\"checkout-api-1\"}。", append(writeAuditParameters(), []Parameter{
 		{Name: "namespace", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "pod", Type: "string", Required: true, MinLength: intPointer(1)},
 	}...)...),
-	newWriteToolDefinition("rollback_workload", "用途：把 Deployment 回滚到指定历史 revision 并创建待审批操作。不用于：修改镜像标签或回滚 StatefulSet。示例：{\"target_id\":\"tgt-business\",\"namespace\":\"business\",\"workload\":\"checkout-api\",\"revision\":3}。", append(writeAuditParameters(), []Parameter{
+	newWriteToolDefinition("rollback_workload", "用途：把 Deployment 回滚到指定历史 revision 并创建待审批操作。不用于：修改镜像标签或回滚 StatefulSet。示例：{\"target_id\":\"tgt-example\",\"namespace\":\"business\",\"workload\":\"checkout-api\",\"revision\":3}。", append(writeAuditParameters(), []Parameter{
 		{Name: "namespace", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "kind", Type: "string", Enum: []string{"Deployment"}, Default: "Deployment"},
 		{Name: "workload", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "revision", Type: "integer", Minimum: intPointer(0)},
 	}...)...),
-	newWriteToolDefinition("exec_in_pod", "用途：在指定 Pod 容器内执行只读诊断命令并创建待审批操作。不用于：交互式 Shell、写文件或修改系统状态。示例：{\"target_id\":\"tgt-business\",\"namespace\":\"business\",\"pod\":\"checkout-api-1\",\"command\":[\"cat\",\"/proc/1/environ\"]}。", append(writeAuditParameters(), []Parameter{
+	newWriteToolDefinition("exec_in_pod", "用途：在指定 Pod 容器内执行诊断命令并创建待审批操作。不用于：交互式 Shell、写文件或修改系统状态；命令由审批人复核，执行器不承诺只读。示例：{\"target_id\":\"tgt-example\",\"namespace\":\"business\",\"pod\":\"checkout-api-1\",\"command\":[\"cat\",\"/proc/1/environ\"]}。", append(writeAuditParameters(), []Parameter{
 		{Name: "namespace", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "pod", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "container", Type: "string"},

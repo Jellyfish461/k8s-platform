@@ -44,6 +44,7 @@ interface ConversationSession {
   writeTools: Set<string>;
   lastUsed: number;
   tokenExpiresAt?: number | undefined;
+  contextKey: string;
 }
 
 interface AgentRun {
@@ -208,7 +209,7 @@ async function createSession(request: RunRequest): Promise<ConversationSession> 
     session.dispose();
     throw new Error(`non-MCP tool is active: ${nonMcpTool}`);
   }
-  return { session, writeTools, lastUsed: Date.now() };
+  return { session, writeTools, lastUsed: Date.now(), contextKey: "" };
 }
 
 function systemPrompt(request: RunRequest): string {
@@ -696,9 +697,13 @@ export async function startRun(request: RunRequest): Promise<void> {
 }
 
 async function conversationSessionFor(request: RunRequest): Promise<ConversationSession> {
+  const contextKey = sessionContextKey(request);
   const existing = sessions.get(request.conversation_id);
   if (existing) {
-    if (existing.tokenExpiresAt !== undefined && Date.now() >= existing.tokenExpiresAt - 30_000) {
+    if (existing.contextKey !== contextKey) {
+      existing.session.dispose();
+      sessions.delete(request.conversation_id);
+    } else if (existing.tokenExpiresAt !== undefined && Date.now() >= existing.tokenExpiresAt - 30_000) {
       existing.session.dispose();
       sessions.delete(request.conversation_id);
     } else {
@@ -709,8 +714,18 @@ async function conversationSessionFor(request: RunRequest): Promise<Conversation
   const created = await createSession(request);
   created.lastUsed = Date.now();
   created.tokenExpiresAt = tokenExpiresAt(request);
+  created.contextKey = contextKey;
   sessions.set(request.conversation_id, created);
   return created;
+}
+
+function sessionContextKey(request: RunRequest): string {
+  return JSON.stringify({
+    mode: request.mode,
+    scope: request.scope,
+    page_context: request.page_context,
+    context: request.context,
+  });
 }
 
 function tokenExpiresAt(request: RunRequest): number | undefined {

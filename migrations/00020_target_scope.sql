@@ -13,12 +13,14 @@ SET cluster_id = (
     ORDER BY clusters.created_at ASC, clusters.id ASC
     LIMIT 1
 )
-WHERE kind = 'middleware' AND cluster_id IS NULL;
+WHERE kind = 'middleware'
+  AND cluster_id IS NULL
+  AND (SELECT count(*) FROM targets WHERE kind = 'cluster') = 1;
 
 ALTER TABLE targets
     ADD CONSTRAINT targets_cluster_scope CHECK (
         (kind = 'cluster' AND cluster_id IS NULL)
-        OR (kind = 'middleware' AND cluster_id IS NOT NULL AND kube_context = '')
+        OR (kind = 'middleware' AND kube_context = '')
     );
 
 -- +goose Down

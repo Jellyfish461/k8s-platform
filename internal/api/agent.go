@@ -193,9 +193,6 @@ func (s *server) resolveScope(
 	incidentID string,
 ) (store.Scope, error) {
 	var scope store.Scope
-	if conversation != nil && conversation.Scope != nil {
-		scope = *conversation.Scope
-	}
 	if explicit != nil {
 		if value := strings.TrimSpace(explicit.TargetID); value != "" {
 			scope.TargetID = value
@@ -230,6 +227,17 @@ func (s *server) resolveScope(
 			if scope.Namespace == "" {
 				scope.Namespace = detail.Incident.Namespace
 			}
+		}
+	}
+	if conversation != nil && conversation.Scope != nil {
+		if scope.TargetID == "" {
+			scope.TargetID = conversation.Scope.TargetID
+		}
+		if scope.Namespace == "" {
+			scope.Namespace = conversation.Scope.Namespace
+		}
+		if scope.IncidentID == "" {
+			scope.IncidentID = conversation.Scope.IncidentID
 		}
 	}
 	if scope.TargetID == "" && s.opts.Targets != nil {

@@ -152,6 +152,28 @@ func targetresolveCandidates(err error) []map[string]string {
 	return result
 }
 
+type needsTargetResult struct {
+	Status     string              `json:"status"`
+	Message    string              `json:"message"`
+	Candidates []map[string]string `json:"candidates"`
+}
+
+func (s *Server) unresolvedTarget(ctx context.Context, requested string) (any, string, bool) {
+	if s.effectiveTargetID(ctx, requested) != "" {
+		return nil, "", false
+	}
+	_, err := resolveClusterTarget(ctx, s.opts.Targets, "")
+	message, ambiguous := targetresolve.CandidateMessage(err)
+	if !ambiguous {
+		return nil, "", false
+	}
+	return needsTargetResult{
+		Status:     "needs_target",
+		Message:    message,
+		Candidates: targetresolveCandidates(err),
+	}, message, true
+}
+
 func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := bearerToken(r)
@@ -443,11 +465,27 @@ func (s *Server) executeTool(ctx context.Context, current principal, name string
 }
 
 func (s *Server) targetStatus(ctx context.Context, args targetStatusArguments) (store.TargetStatus, string, error) {
-	args.TargetID = s.effectiveTargetID(ctx, args.TargetID)
-	if args.TargetID == "" {
-		return store.TargetStatus{}, "target_id 必填", fmt.Errorf("target_id 必填")
+	targetID := s.effectiveTargetID(ctx, args.TargetID)
+	if targetID == "" {
+		if s.opts.Targets == nil {
+			return store.TargetStatus{}, "target_id 必填", fmt.Errorf("target_id 必填")
+		}
+		target, err := resolveClusterTarget(ctx, s.opts.Targets, "")
+		if err != nil {
+			return store.TargetStatus{}, err.Error(), err
+		}
+		targetID = target.ID
+	} else if s.opts.Targets != nil {
+		target, err := s.opts.Targets.GetTarget(ctx, targetID)
+		if errors.Is(err, store.ErrNotFound) {
+			return store.TargetStatus{}, "目标不存在", fmt.Errorf("目标不存在")
+		}
+		if err != nil {
+			return store.TargetStatus{}, "读取目标失败", fmt.Errorf("读取目标失败")
+		}
+		targetID = target.ID
 	}
-	status, err := s.opts.TargetStatus.Status(ctx, args.TargetID)
+	status, err := s.opts.TargetStatus.Status(ctx, targetID)
 	if errors.Is(err, store.ErrNotFound) {
 		return store.TargetStatus{}, "目标不存在", fmt.Errorf("目标不存在")
 	}
@@ -475,6 +513,7 @@ func (s *Server) listIncidents(ctx context.Context, args listIncidentsArguments)
 		Statuses:   args.Status,
 		Severities: args.Severity,
 		Namespaces: args.Namespace,
+		TargetID:   s.effectiveTargetID(ctx, args.TargetID),
 		Query:      strings.TrimSpace(args.Query),
 		Sort:       strings.TrimSpace(args.Sort),
 	})
@@ -495,6 +534,7 @@ func (s *Server) getEvents(ctx context.Context, args getEventsArguments) (store.
 	return s.repo.ListEvents(ctx, store.EventFilter{
 		Namespace: strings.TrimSpace(args.Namespace),
 		Pod:       strings.TrimSpace(args.Pod),
+		TargetID:  s.effectiveTargetID(ctx, args.TargetID),
 		From:      from,
 		To:        to,
 		Limit:     args.Limit,
@@ -513,7 +553,7 @@ func (s *Server) listInspectionReports(ctx context.Context, args listInspectionR
 	page, err := s.repo.ListInspectionReports(ctx, store.InspectionReportFilter{
 		Page:     args.Page,
 		PageSize: args.PageSize,
-		TargetID: strings.TrimSpace(args.TargetID),
+		TargetID: s.effectiveTargetID(ctx, args.TargetID),
 		Statuses: args.Status,
 		From:     from,
 		To:       to,

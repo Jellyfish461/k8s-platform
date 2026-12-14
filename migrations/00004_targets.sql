@@ -23,13 +23,5 @@ CREATE TABLE targets (
 CREATE INDEX targets_kind_status_idx ON targets (kind, status);
 CREATE INDEX targets_name_idx ON targets (name);
 
-INSERT INTO targets (
-    id, name, kind, kubeconfig_path, labels
-)
-VALUES (
-    'tgt-business', 'business', 'cluster', '/run/secrets/kubeconfig', '{}'::jsonb
-)
-ON CONFLICT (id) DO NOTHING;
-
 -- +goose Down
 DROP TABLE targets;

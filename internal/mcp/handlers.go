@@ -31,6 +31,7 @@ type listIncidentsArguments struct {
 	Status    []string `json:"status"`
 	Severity  []string `json:"severity"`
 	Namespace []string `json:"namespace"`
+	TargetID  string   `json:"target_id"`
 	From      string   `json:"from"`
 	To        string   `json:"to"`
 	Query     string   `json:"q"`
@@ -68,6 +69,7 @@ type getIncidentArguments struct {
 type getEventsArguments struct {
 	Namespace string `json:"namespace"`
 	Pod       string `json:"pod"`
+	TargetID  string `json:"target_id"`
 	From      string `json:"from"`
 	To        string `json:"to"`
 	Limit     int    `json:"limit"`
@@ -196,6 +198,9 @@ func (s *Server) listInspectionReportsToolCall(ctx context.Context, args listIns
 }
 
 func (s *Server) queryMetricsToolCall(ctx context.Context, args queryMetricsArguments, _ string) (any, string, error) {
+	if result, summary, needsTarget := s.unresolvedTarget(ctx, args.TargetID); needsTarget {
+		return result, summary, nil
+	}
 	result, summary, err := s.queryMetrics(ctx, args)
 	if err != nil {
 		return nil, "", err
@@ -204,6 +209,9 @@ func (s *Server) queryMetricsToolCall(ctx context.Context, args queryMetricsArgu
 }
 
 func (s *Server) queryLogsToolCall(ctx context.Context, args queryLogsArguments, _ string) (any, string, error) {
+	if result, summary, needsTarget := s.unresolvedTarget(ctx, args.TargetID); needsTarget {
+		return result, summary, nil
+	}
 	result, summary, err := s.queryLogs(ctx, args)
 	if err != nil {
 		return nil, "", err
@@ -214,6 +222,9 @@ func (s *Server) queryLogsToolCall(ctx context.Context, args queryLogsArguments,
 func (s *Server) getTargetStatusToolCall(ctx context.Context, args targetStatusArguments, _ string) (any, string, error) {
 	if s.opts.TargetStatus == nil {
 		return nil, "", fmt.Errorf("目标状态服务未配置")
+	}
+	if result, summary, needsTarget := s.unresolvedTarget(ctx, args.TargetID); needsTarget {
+		return result, summary, nil
 	}
 	status, summary, err := s.targetStatus(ctx, args)
 	if err != nil {

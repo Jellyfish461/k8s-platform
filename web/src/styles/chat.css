@@ -167,6 +167,18 @@
   font-size: 8px;
 }
 
+.chat-conv-scope {
+  display: block;
+  overflow: hidden;
+  margin-top: 3px;
+  color: var(--teal);
+  font-family: var(--mono);
+  font-size: 8px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .chat-main {
   min-width: 0;
   min-height: 0;

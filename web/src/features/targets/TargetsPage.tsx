@@ -448,7 +448,11 @@ export function TargetsPage() {
 
       <StatStrip
         items={[
-          { label: "目标总数", value: targets.length, note: "1 个集群 · 中间件目标" },
+          {
+            label: "目标总数",
+            value: targets.length,
+            note: `${targets.filter((target) => target.kind === "cluster").length} 个集群 · 中间件目标`,
+          },
           {
             label: "已连接",
             value: stats.connected,

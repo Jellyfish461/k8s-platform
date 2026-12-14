@@ -280,20 +280,26 @@ func TestCatalogListedReadToolsAreDispatchable(t *testing.T) {
 	listResponse := decodeRPC(t, list)
 	var toolsResult struct {
 		Tools []struct {
-			Name string `json:"name"`
+			Name        string `json:"name"`
+			Description string `json:"description"`
 		} `json:"tools"`
 	}
 	if err := json.Unmarshal(listResponse.Result, &toolsResult); err != nil {
 		t.Fatalf("decode tools/list: %v", err)
 	}
 	listed := make(map[string]bool)
+	descriptions := make(map[string]string)
 	for _, tool := range toolsResult.Tools {
 		listed[tool.Name] = true
+		descriptions[tool.Name] = tool.Description
 	}
 
 	for _, definition := range operations.Catalog() {
 		if !listed[definition.Name] {
 			t.Fatalf("catalog tool %s is missing from tools/list", definition.Name)
+		}
+		if descriptions[definition.Name] != definition.Description {
+			t.Fatalf("tools/list description for %s does not match the catalog definition", definition.Name)
 		}
 		if definition.Write {
 			continue

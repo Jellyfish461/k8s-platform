@@ -44,7 +44,7 @@ Redis 只保存可重建的去重 / 成组窗口；信号与故障事实始终�
 
 ```sh
 PLATFORM_KUBECONFIG_PATH=/home/<ops-user>/.kube/k8s-business.yaml
-PLATFORM_BOOTSTRAP_CLUSTER_ID=tgt-business
+PLATFORM_BOOTSTRAP_CLUSTER_ID=tgt-cluster
 PLATFORM_BOOTSTRAP_CLUSTER_NAME=business
 PLATFORM_BOOTSTRAP_CLUSTER_CONTEXT=k8s-business
 PLATFORM_PROMETHEUS_URL=

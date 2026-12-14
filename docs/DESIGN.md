@@ -153,7 +153,7 @@ k8s-platform/
 
 ### 6.1 工具清单
 
-只读：`list_incidents`、`get_incident`、`list_signals`、`get_events`、`query_metrics`、`query_logs`、`get_resource`、`describe_resource`、`get_target_status`、`list_inspection_reports`、`search_knowledge`、`get_operation`。
+只读：`list_targets`、`list_incidents`、`get_incident`、`list_signals`、`get_events`、`query_metrics`、`query_logs`、`get_resource`、`describe_resource`、`get_target_status`、`list_inspection_reports`、`search_knowledge`、`get_operation`。
 写入：`scale_workload`、`restart_workload`、`delete_pod`、`rollback_workload`、`exec_in_pod`。
 
 ## 7. 规则引擎
@@ -198,7 +198,7 @@ SOP + 案例两种知识条目；混合检索（PG 全文 + pgvector）；Agent 
 - 新建 WSL2 distro `k8s-dev`（Ubuntu 24.04）；装 Go、kubectl、helm、Node 22、pnpm、gh（Docker 走 Docker Desktop integration）；仓库放 WSL2 文件系统 `~/k8s-platform`，VS Code Remote-WSL；Windows 侧 pi 经 `\\wsl.localhost\k8s-dev\...` 读写、`wsl -d k8s-dev -- ...` 执行。
 - `.wslconfig` 开 mirrored networking。
 - `make dev`：本地 compose 起 PG / Redis，`go run` 两个二进制，`agent` 用 `tsx --watch`，vite 热重载；本地 platform 经 kubeconfig **连真实业务集群**（出站全部可达，只有入站 webhook 特殊）。
-- `make fake-alert SCENARIO=single|repeat|related|recurrence`：向 localhost 发 Alertmanager 格式假告警，覆盖去重、成组、封口后复发场景。
+- `make fake-alert SCENARIO=single|repeat|related|recurrence|cross-cluster`：向 localhost 发 Alertmanager 格式假告警，覆盖去重、成组、封口后复发与两个集群的同名故障隔离场景。
 - `make deploy` / `make env`。
 
 ## 13. 开发顺序与演示里程碑

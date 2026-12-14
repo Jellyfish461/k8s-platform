@@ -171,6 +171,53 @@ func TestAgentRunPersistsEventsMessagesAndReplaysSSE(t *testing.T) {
 	}
 }
 
+func TestConversationScopeFollowsNewIncidentTarget(t *testing.T) {
+	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	router := harness.router
+	if err := harness.repo.EnsureClusterTarget(context.Background(), store.BootstrapClusterTarget{
+		ID: "tgt-second", Name: "second", KubeconfigPath: "/tmp/second-kubeconfig",
+	}); err != nil {
+		t.Fatalf("ensure second target: %v", err)
+	}
+	now := time.Now().UTC()
+	incident, _, err := harness.repo.CreateIncidentWithSignal(context.Background(), store.AlertInput{
+		Fingerprint: "fp-second", Name: "KubePodCrashLooping", Summary: "second cluster crash",
+		Message: "second cluster pod restarting", Severity: "warning", Status: "firing",
+		GroupKey: "second/business/checkout-api", Namespace: "business", Workload: "checkout-api",
+		TargetID: "tgt-second", StartsAt: now, LastSeen: now,
+	}, "second/business/checkout-api", nil, now)
+	if err != nil {
+		t.Fatalf("seed second incident: %v", err)
+	}
+
+	viewer := loginToken(t, router, "viewer@example.invalid", "viewer-password")
+	created := performRequest(router, http.MethodPost, "/api/v1/conversations", viewer, `{"title":"scoped","mode":"chat","scope":{"target_id":"tgt-business"}}`)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create conversation status = %d, body = %s", created.Code, created.Body.String())
+	}
+	var conversation store.Conversation
+	if err := json.Unmarshal(created.Body.Bytes(), &conversation); err != nil {
+		t.Fatalf("decode conversation: %v", err)
+	}
+
+	start := performRequest(router, http.MethodPost, "/api/v1/runs", viewer, `{
+		"conversation_id":"`+conversation.ID+`",
+		"mode":"chat",
+		"prompt":"这个新故障属于哪个集群？",
+		"incident_id":"`+incident.ID+`",
+		"page_context":{"route":"/incidents/`+incident.ID+`","page_title":"故障详情","incident_id":"`+incident.ID+`"}
+	}`)
+	if start.Code != http.StatusAccepted {
+		t.Fatalf("start run status = %d, body = %s", start.Code, start.Body.String())
+	}
+	if len(harness.agentClient.starts) != 1 {
+		t.Fatalf("agent starts = %d, want 1", len(harness.agentClient.starts))
+	}
+	if scope := harness.agentClient.starts[0].Scope; scope == nil || scope.TargetID != "tgt-second" {
+		t.Fatalf("new incident did not override saved scope: %+v", scope)
+	}
+}
+
 func TestAgentRunConcurrencyAndAbort(t *testing.T) {
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
 	router := harness.router

@@ -158,6 +158,13 @@ func TestMultiClusterSignalsAndIngressStaySeparate(t *testing.T) {
 		if detail.Incident.TargetID != id || !strings.HasPrefix(detail.Incident.GroupKey, id+"|") {
 			t.Fatalf("incident %s not scoped to %s: %+v", incidentID, id, detail.Incident)
 		}
+		wantName := "cluster-a"
+		if id == "tgt-cluster-b" {
+			wantName = "cluster-b"
+		}
+		if detail.Incident.TargetName != wantName {
+			t.Fatalf("incident %s target name = %q, want %q", incidentID, detail.Incident.TargetName, wantName)
+		}
 		if len(detail.Signals) != 1 || detail.Signals[0].TargetID != id || !strings.HasPrefix(detail.Signals[0].Fingerprint, id+":") {
 			t.Fatalf("signal %s not scoped to %s: %+v", incidentID, id, detail.Signals)
 		}

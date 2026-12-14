@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -219,6 +220,142 @@ func TestMCPResourceToolReturnsCandidatesWhenScopeIsAmbiguous(t *testing.T) {
 	if !ids["tgt-business"] {
 		t.Fatalf("candidate list missing scoped target: %+v", scoped.Data.Candidates)
 	}
+}
+
+func TestMCPListToolsApplySessionScope(t *testing.T) {
+	handler, repo, _, signer := newResourceMCP(t)
+	if _, err := repo.CreateTarget(context.Background(), store.TargetInput{
+		Name: "second", Kind: "cluster", KubeconfigPath: "/tmp/second-kubeconfig",
+	}); err != nil {
+		t.Fatalf("create second target: %v", err)
+	}
+	now := time.Now().UTC()
+	for _, input := range []store.AlertInput{
+		{Kind: store.SignalAlert, Fingerprint: "a-alert", Name: "AlertA", Summary: "A alert", Severity: "warning", GroupKey: "grp-a", Namespace: "business", TargetID: "tgt-business", StartsAt: now, LastSeen: now},
+		{Kind: store.SignalAlert, Fingerprint: "b-alert", Name: "AlertB", Summary: "B alert", Severity: "warning", GroupKey: "grp-b", Namespace: "business", TargetID: "tgt-second", StartsAt: now, LastSeen: now},
+		{Kind: store.SignalEvent, Source: "kubernetes", Fingerprint: "a-event", Name: "EventA", Message: "A event", Severity: "warning", GroupKey: "grp-a-event", Namespace: "business", Pod: "pod-a", TargetID: "tgt-business", StartsAt: now, LastSeen: now},
+		{Kind: store.SignalEvent, Source: "kubernetes", Fingerprint: "b-event", Name: "EventB", Message: "B event", Severity: "warning", GroupKey: "grp-b-event", Namespace: "business", Pod: "pod-b", TargetID: "tgt-second", StartsAt: now, LastSeen: now},
+	} {
+		if _, _, err := repo.CreateIncidentWithSignal(context.Background(), input, input.GroupKey, nil, now); err != nil {
+			t.Fatalf("seed %s: %v", input.Fingerprint, err)
+		}
+	}
+	secondID := ""
+	page, err := repo.ListTargets(context.Background(), store.TargetFilter{Kind: "cluster", Page: 1, PageSize: 10})
+	if err != nil {
+		t.Fatalf("list targets: %v", err)
+	}
+	for _, target := range page.Items {
+		if target.Name == "second" {
+			secondID = target.ID
+		}
+	}
+	if secondID == "" {
+		t.Fatal("second target id missing")
+	}
+	token, _, err := signer.Sign(auth.SessionIdentity{
+		ConversationID: "conv-scoped-list", UserID: "viewer-1", Mode: auth.SessionModeChat,
+		Scope: auth.SessionScope{TargetID: "tgt-business"},
+	})
+	if err != nil {
+		t.Fatalf("sign token: %v", err)
+	}
+
+	call := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"list_incidents","arguments":{"page_size":50}}}`)
+	result := decodeToolResult(t, call)
+	var incidents struct {
+		Items []struct {
+			TargetID string `json:"target_id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(toolData(t, result), &incidents); err != nil {
+		t.Fatalf("decode incidents: %v", err)
+	}
+	if len(incidents.Items) == 0 {
+		t.Fatal("scoped list_incidents returned no items")
+	}
+	for _, item := range incidents.Items {
+		if item.TargetID != "tgt-business" {
+			t.Fatalf("list_incidents leaked target %s", item.TargetID)
+		}
+	}
+
+	call = performMCP(t, handler, token, `{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"get_events","arguments":{"limit":50}}}`)
+	result = decodeToolResult(t, call)
+	var events struct {
+		Items []struct {
+			TargetID string `json:"target_id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(toolData(t, result), &events); err != nil {
+		t.Fatalf("decode events: %v", err)
+	}
+	if len(events.Items) == 0 {
+		t.Fatal("scoped get_events returned no items")
+	}
+	for _, item := range events.Items {
+		if item.TargetID != "tgt-business" {
+			t.Fatalf("get_events leaked target %s", item.TargetID)
+		}
+	}
+	if secondID == "" {
+		t.Fatal("second target was not seeded")
+	}
+}
+
+func TestMCPTargetReadToolsReturnCandidatesWhenScopeIsAmbiguous(t *testing.T) {
+	handler, repo, _, signer := newResourceMCP(t)
+	if _, err := repo.CreateTarget(context.Background(), store.TargetInput{
+		Name: "second", Kind: "cluster", KubeconfigPath: "/tmp/second-kubeconfig",
+	}); err != nil {
+		t.Fatalf("create second target: %v", err)
+	}
+	token, _, err := signer.Sign(auth.SessionIdentity{
+		ConversationID: "conv-ambiguous-read", UserID: "viewer-1", Mode: auth.SessionModeChat,
+	})
+	if err != nil {
+		t.Fatalf("sign token: %v", err)
+	}
+	for _, payload := range []string{
+		`{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"query_metrics","arguments":{"query":"up","start":"2026-12-14T00:00:00Z","end":"2026-12-14T00:10:00Z","step":"30s"}}}`,
+		`{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"query_logs","arguments":{"query":"{}","from":"2026-12-14T00:00:00Z","to":"2026-12-14T00:10:00Z"}}}`,
+	} {
+		call := performMCP(t, handler, token, payload)
+		result := decodeToolResult(t, call)
+		if result.IsError {
+			t.Fatalf("candidate result should not be an error: %+v", result.Content)
+		}
+		var candidate struct {
+			Status     string              `json:"status"`
+			Candidates []map[string]string `json:"candidates"`
+		}
+		if err := json.Unmarshal(toolData(t, result), &candidate); err != nil {
+			t.Fatalf("decode candidate result: %v", err)
+		}
+		if candidate.Status != "needs_target" || len(candidate.Candidates) != 2 {
+			t.Fatalf("unexpected candidate result: %+v", candidate)
+		}
+	}
+}
+
+func decodeToolResult(t *testing.T, response *httptest.ResponseRecorder) toolResult {
+	t.Helper()
+	var result toolResult
+	if err := json.Unmarshal(decodeRPC(t, response).Result, &result); err != nil {
+		t.Fatalf("decode tool result: %v", err)
+	}
+	return result
+}
+
+func toolData(t *testing.T, result toolResult) json.RawMessage {
+	t.Helper()
+	var envelope struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(mustRawJSON(t, result.StructuredContent), &envelope); err != nil {
+		t.Fatalf("decode tool envelope: %v", err)
+	}
+	return envelope.Data
 }
 
 func mustRawJSON(t *testing.T, value any) []byte {

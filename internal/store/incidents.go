@@ -18,7 +18,8 @@ import (
 const incidentSelect = `
 	SELECT
 		i.id, i.title, i.status, i.severity, i.group_key,
-		i.namespace, i.workload, i.node, i.target_id, i.target_name,
+		i.namespace, i.workload, i.node, i.target_id,
+		COALESCE(NULLIF(i.target_name, ''), t.name, ''),
 		i.summary, i.root_cause_tags, i.links_to_previous,
 		i.opened_at, i.diagnosed_at, i.sealed_at, i.last_signal_at, i.closed_at, i.resolution,
 		i.close_method,
@@ -27,6 +28,7 @@ const incidentSelect = `
 		(SELECT count(*) FROM operations o WHERE o.incident_id = i.id),
 		(SELECT count(*) FROM diagnoses d WHERE d.incident_id = i.id)
 	FROM incidents i
+	LEFT JOIN targets t ON t.id = i.target_id
 `
 
 const signalSelect = `

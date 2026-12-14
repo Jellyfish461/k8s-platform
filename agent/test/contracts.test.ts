@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 
+import { DEFAULT_COMPACTION_SETTINGS, shouldCompact } from "@earendil-works/pi-coding-agent";
+
 import { validateAgentRunRequest } from "../src/api/generated/contracts.js";
 import { COMPACTION_SETTINGS, jsonContract, normalizeLLMBaseURL } from "../src/runtime.js";
 
@@ -37,11 +39,16 @@ const validRequest = {
 };
 
 assert.equal(validateAgentRunRequest(validRequest).ok, true);
-assert.deepEqual(COMPACTION_SETTINGS, {
-  enabled: true,
-  reserveTokens: 16_384,
-  keepRecentTokens: 20_000,
-});
+assert.deepEqual(COMPACTION_SETTINGS, DEFAULT_COMPACTION_SETTINGS);
+const contextWindow = 200_000;
+assert.equal(
+  shouldCompact(contextWindow - COMPACTION_SETTINGS.reserveTokens - 1, contextWindow, COMPACTION_SETTINGS),
+  false,
+);
+assert.equal(
+  shouldCompact(contextWindow - COMPACTION_SETTINGS.reserveTokens + 1, contextWindow, COMPACTION_SETTINGS),
+  true,
+);
 
 assert.equal(normalizeLLMBaseURL(), "https://api.deepseek.com/v1");
 assert.equal(normalizeLLMBaseURL("https://llm.example.invalid"), "https://llm.example.invalid/v1");
