@@ -136,6 +136,7 @@ type apiClient struct {
 	baseURL       string
 	token         string
 	internalToken string
+	clusterTarget string
 	http          *http.Client
 }
 
@@ -143,6 +144,22 @@ func newAPIClient(baseURL string) *apiClient {
 	return &apiClient{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		http:    &http.Client{Timeout: 30 * time.Second},
+	}
+}
+
+func (client *apiClient) resolveClusterTarget(ctx context.Context) {
+	if client.clusterTarget != "" {
+		return
+	}
+	query := url.Values{}
+	query.Set("kind", "cluster")
+	query.Set("page_size", "1")
+	var page store.TargetPage
+	if err := client.do(ctx, http.MethodGet, "/api/v1/targets", query, nil, &page); err != nil {
+		return
+	}
+	if len(page.Items) > 0 {
+		client.clusterTarget = page.Items[0].ID
 	}
 }
 
@@ -252,11 +269,15 @@ func (client *apiClient) closeIncident(ctx context.Context, id string) error {
 func (client *apiClient) startAgentRun(ctx context.Context, detail store.IncidentDetail) (store.AgentRun, error) {
 	var run store.AgentRun
 	prompt := fmt.Sprintf("请对故障 %s（%s）执行只读一键诊断，给出根因候选、排查步骤与处置建议。", detail.Incident.ID, detail.Incident.Title)
-	err := client.do(ctx, http.MethodPost, "/api/v1/runs", nil, map[string]any{
+	body := map[string]any{
 		"mode":        "diagnose",
 		"prompt":      prompt,
 		"incident_id": detail.Incident.ID,
-	}, &run)
+	}
+	if client.clusterTarget != "" {
+		body["scope"] = map[string]string{"target_id": client.clusterTarget}
+	}
+	err := client.do(ctx, http.MethodPost, "/api/v1/runs", nil, body, &run)
 	return run, err
 }
 
@@ -630,6 +651,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "login failed:", err)
 		os.Exit(1)
 	}
+	client.resolveClusterTarget(ctx)
 	if opts.reset {
 		if err := resetIncidents(ctx, client); err != nil {
 			fmt.Fprintln(os.Stderr, "reset incidents failed:", err)
