@@ -37,21 +37,21 @@ Redis 只保存可重建的去重 / 成组窗口；信号与故障事实始终�
 
 ## 业务集群接入
 
-`platform` 和 `mcp-server` 需要一个指向业务集群的 kubeconfig，且 context 固定为
-`k8s-business`。Compose 将该文件只读挂载到
+`platform` 和 `mcp-server` 需要一个指向业务集群的 kubeconfig。Compose 将该文件只读挂载到
 `/run/secrets/kubeconfig`；宿主路径由 `deploy/.env` 的
 `PLATFORM_KUBECONFIG_PATH` 指定，未设置时 compose 会直接报错，避免静默挂载
 错误路径。
 
 ```sh
 PLATFORM_KUBECONFIG_PATH=/home/<ops-user>/.kube/k8s-business.yaml
-PLATFORM_BUSINESS_KUBECONFIG=/run/secrets/kubeconfig
+PLATFORM_BOOTSTRAP_CLUSTER_ID=tgt-business
+PLATFORM_BOOTSTRAP_CLUSTER_NAME=business
+PLATFORM_BOOTSTRAP_CLUSTER_CONTEXT=k8s-business
 PLATFORM_PROMETHEUS_URL=
 PLATFORM_LOKI_URL=
 ```
 
-`platform` 启动时确保 `tgt-business` 目标存在，并用它建立 client-go
-客户端。事件 informer 只接 `type=Warning`，首次同步按
+`PLATFORM_BOOTSTRAP_CLUSTER_ID` 留空时不自动创建目标。context 留空时使用 kubeconfig 的 current-context。事件 informer 只接 `type=Warning`，首次同步按
 `PLATFORM_EVENT_LOOKBACK`（默认 `15m`）过滤更早的历史事件；同一
 `reason + involvedObject` 只保留一条事件信号并同步 `count` / `last_seen`。
 

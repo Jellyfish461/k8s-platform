@@ -37,6 +37,9 @@ func (c fixedCollector) Collect(_ context.Context, target store.Target, _ middle
 
 func TestMCPGetTargetStatusAllMiddlewareTypes(t *testing.T) {
 	repository := teststore.Repository(t)
+	if err := repository.EnsureClusterTarget(context.Background(), store.BootstrapClusterTarget{ID: "tgt-business", Name: "business", KubeconfigPath: "/tmp/business-kubeconfig"}); err != nil {
+		t.Fatalf("ensure business target: %v", err)
+	}
 	collectors := []middleware.Collector{
 		fixedCollector{name: "redis"}, fixedCollector{name: "kafka"},
 		fixedCollector{name: "mysql"}, fixedCollector{name: "nginx"},
@@ -48,7 +51,7 @@ func TestMCPGetTargetStatusAllMiddlewareTypes(t *testing.T) {
 	requests := make(map[string]string)
 	for _, middlewareType := range []string{"redis", "kafka", "mysql", "nginx"} {
 		target, err := targetService.Create(context.Background(), store.TargetInput{
-			Name: "middleware-" + middlewareType, Kind: "middleware", Type: middlewareType,
+			Name: "middleware-" + middlewareType, Kind: "middleware", ClusterID: "tgt-business", Type: middlewareType,
 			Address: middlewareType + ".middleware", Port: 6379,
 			SecretRef: &store.TargetSecretRef{
 				Namespace: "middleware", Name: "middleware-credentials",

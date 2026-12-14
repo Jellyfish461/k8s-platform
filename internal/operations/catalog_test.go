@@ -3,6 +3,7 @@ package operations
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -15,6 +16,11 @@ func TestToolCatalogHasTypedUniqueDefinitions(t *testing.T) {
 	for _, definition := range catalog {
 		if definition.Name == "" || definition.Description == "" {
 			t.Fatalf("incomplete definition: %+v", definition)
+		}
+		for _, promised := range []string{"用途：", "不用于：", "示例："} {
+			if !strings.Contains(definition.Description, promised) {
+				t.Fatalf("%s description is missing %q", definition.Name, promised)
+			}
 		}
 		if names[definition.Name] {
 			t.Fatalf("duplicate tool %s", definition.Name)

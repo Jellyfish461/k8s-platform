@@ -16,8 +16,11 @@ func TestInspectionReportAPIAuthAndRetrieval(t *testing.T) {
 	startedAt := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
 	finishedAt := startedAt.Add(time.Second)
 	retentionExpiresAt := time.Date(2027, 3, 10, 8, 0, 0, 0, time.UTC)
+	if err := harness.repo.EnsureClusterTarget(context.Background(), store.BootstrapClusterTarget{ID: "tgt-business", Name: "business", KubeconfigPath: "/tmp/business-kubeconfig"}); err != nil {
+		t.Fatalf("ensure business target: %v", err)
+	}
 	target, err := harness.repo.CreateTarget(context.Background(), store.TargetInput{
-		Name: "cache", Kind: "middleware", Type: "redis", Address: "redis:6379", Port: 6379,
+		Name: "cache", Kind: "middleware", ClusterID: "tgt-business", Type: "redis", Address: "redis:6379", Port: 6379,
 		SecretRef: &store.TargetSecretRef{Namespace: "middleware", Name: "redis-credentials", Keys: []string{"password"}},
 	})
 	if err != nil {

@@ -21,10 +21,10 @@ func NewNginxConfigTestService(clients *ClientFactory) *NginxConfigTestService {
 	return &NginxConfigTestService{clients: clients}
 }
 
-func (s *NginxConfigTestService) TestConfig(ctx context.Context, kubeconfigPath, namespace string) (string, error) {
+func (s *NginxConfigTestService) TestConfig(ctx context.Context, kubeconfigPath, namespace string, contextName ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	client, err := s.clients.Client(kubeconfigPath)
+	client, err := s.clients.Client(kubeconfigPath, contextName...)
 	if err != nil {
 		return "", fmt.Errorf("加载业务集群客户端: %w", err)
 	}
@@ -47,7 +47,7 @@ func (s *NginxConfigTestService) TestConfig(ctx context.Context, kubeconfigPath,
 		return "", fmt.Errorf("命名空间 %s 中没有 Running 状态的 app=nginx Pod", namespace)
 	}
 	container := firstNginxContainer(pod.Spec.Containers)
-	output, err := executePodCommand(ctx, s.clients, client, kubeconfigPath, pod.Namespace, pod.Name, container, []string{"nginx", "-t"})
+	output, err := executePodCommand(ctx, s.clients, client, kubeconfigPath, firstString(contextName), pod.Namespace, pod.Name, container, []string{"nginx", "-t"})
 	if err != nil {
 		return output, fmt.Errorf("nginx -t 失败: %w", err)
 	}
@@ -58,10 +58,10 @@ func executePodCommand(
 	ctx context.Context,
 	clients *ClientFactory,
 	client kubernetes.Interface,
-	kubeconfig, namespace, pod, container string,
+	kubeconfig, kubeContext, namespace, pod, container string,
 	command []string,
 ) (string, error) {
-	config, err := clients.RESTConfig(kubeconfig)
+	config, err := clients.RESTConfig(kubeconfig, kubeContext)
 	if err != nil {
 		return "", fmt.Errorf("加载业务集群配置: %w", err)
 	}
@@ -82,6 +82,13 @@ func executePodCommand(
 		return strings.TrimSpace(stdout.String() + "\n" + stderr.String()), err
 	}
 	return strings.TrimSpace(stdout.String() + "\n" + stderr.String()), nil
+}
+
+func firstString(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
 }
 
 func firstNginxContainer(containers []corev1.Container) string {

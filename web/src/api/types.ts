@@ -32,6 +32,7 @@ export type TargetStatus = Schemas["TargetStatus"];
 export type TargetCheck = Schemas["TargetCheck"];
 export type TargetConnectionResult = Schemas["TargetConnectionResult"];
 export type TargetWrite = Schemas["TargetWrite"];
+export type TargetAlertIngress = Schemas["TargetAlertIngress"];
 
 export type InspectionReport = Schemas["InspectionReport"];
 export type InspectionReportDetail = Schemas["InspectionReportDetail"];

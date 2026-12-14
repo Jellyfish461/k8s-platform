@@ -30,19 +30,25 @@ func (p *Postgres) CreateConversation(ctx context.Context, input ConversationInp
 	if err != nil {
 		return Conversation{}, fmt.Errorf("marshal page context: %w", err)
 	}
+	scope, err := json.Marshal(input.Scope)
+	if err != nil {
+		return Conversation{}, fmt.Errorf("marshal conversation scope: %w", err)
+	}
 	var conversation Conversation
 	var pageContextValue []byte
+	var scopeValue []byte
 	err = p.db.QueryRowContext(ctx, `
-		INSERT INTO conversations (id, user_id, title, mode, page_context)
-		VALUES ($1, $2, $3, $4, $5)
-		RETURNING id, user_id, title, mode, page_context, status, created_at, updated_at,
+		INSERT INTO conversations (id, user_id, title, mode, page_context, scope)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		RETURNING id, user_id, title, mode, page_context, scope, status, created_at, updated_at,
 		          last_message_at, message_count
-	`, newID("conv"), input.UserID, strings.TrimSpace(input.Title), input.Mode, pageContext).Scan(
+	`, newID("conv"), input.UserID, strings.TrimSpace(input.Title), input.Mode, pageContext, scope).Scan(
 		&conversation.ID,
 		&conversation.UserID,
 		&conversation.Title,
 		&conversation.Mode,
 		&pageContextValue,
+		&scopeValue,
 		&conversation.Status,
 		&conversation.CreatedAt,
 		&conversation.UpdatedAt,
@@ -53,12 +59,16 @@ func (p *Postgres) CreateConversation(ctx context.Context, input ConversationInp
 		return Conversation{}, fmt.Errorf("create conversation: %w", err)
 	}
 	_ = json.Unmarshal(pageContextValue, &conversation.PageContext)
+	_ = json.Unmarshal(scopeValue, &conversation.Scope)
+	if conversation.Scope != nil && *conversation.Scope == (Scope{}) {
+		conversation.Scope = nil
+	}
 	return conversation, nil
 }
 
 const conversationSelect = `
 	SELECT
-		c.id, c.user_id, c.title, c.mode, c.page_context, c.status, c.created_at, c.updated_at,
+		c.id, c.user_id, c.title, c.mode, c.page_context, c.scope, c.status, c.created_at, c.updated_at,
 		c.last_message_at, c.message_count, COALESCE(r.id, '')
 	FROM conversations c
 	LEFT JOIN agent_runs r ON r.conversation_id = c.id AND r.status = 'running'
@@ -67,12 +77,14 @@ const conversationSelect = `
 func scanConversation(row rowScanner) (Conversation, error) {
 	var conversation Conversation
 	var pageContext []byte
+	var scope []byte
 	err := row.Scan(
 		&conversation.ID,
 		&conversation.UserID,
 		&conversation.Title,
 		&conversation.Mode,
 		&pageContext,
+		&scope,
 		&conversation.Status,
 		&conversation.CreatedAt,
 		&conversation.UpdatedAt,
@@ -89,7 +101,37 @@ func scanConversation(row rowScanner) (Conversation, error) {
 			conversation.PageContext = nil
 		}
 	}
+	if len(scope) > 0 {
+		_ = json.Unmarshal(scope, &conversation.Scope)
+		if conversation.Scope != nil && *conversation.Scope == (Scope{}) {
+			conversation.Scope = nil
+		}
+	}
 	return conversation, nil
+}
+
+func (p *Postgres) UpdateConversationScope(ctx context.Context, userID, id string, scope Scope) error {
+	encoded, err := json.Marshal(scope)
+	if err != nil {
+		return fmt.Errorf("marshal conversation scope: %w", err)
+	}
+	result, err := p.db.ExecContext(ctx, `
+		UPDATE conversations
+		SET scope = $3,
+			updated_at = now()
+		WHERE user_id = $1 AND id = $2
+	`, userID, id, encoded)
+	if err != nil {
+		return fmt.Errorf("update conversation scope: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count conversation scope update: %w", err)
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (p *Postgres) ListConversations(ctx context.Context, userID string, page, pageSize int) (ConversationPage, error) {

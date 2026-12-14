@@ -63,6 +63,8 @@ interface TargetFormValues {
   address?: string;
   port?: number;
   kubeconfig_path?: string;
+  kube_context?: string;
+  cluster_id?: string;
   prometheus_url?: string;
   loki_url?: string;
   secret_namespace?: string;
@@ -180,6 +182,7 @@ export function TargetsPage() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [editing, setEditing] = useState<Target | null>(null);
   const [lastTest, setLastTest] = useState<TargetConnectionResult | null>(null);
+  const [ingress, setIngress] = useState<{ path: string; token: string } | null>(null);
 
   const targetsQuery = useQuery({
     queryKey: ["targets"],
@@ -206,6 +209,7 @@ export function TargetsPage() {
 
   useEffect(() => {
     setLastTest(null);
+    setIngress(null);
   }, [selectedId]);
 
   const stats = useMemo(() => {
@@ -262,6 +266,18 @@ export function TargetsPage() {
     },
   });
 
+  const rotateIngressMutation = useMutation({
+    mutationFn: (targetId: string) => api.rotateTargetAlertIngress(targetId),
+    onSuccess: async (result) => {
+      setIngress({ path: result.alert_ingress_path, token: result.alert_ingress_token });
+      await queryClient.invalidateQueries({ queryKey: ["targets"] });
+      message.success("告警入站凭据已轮换，请立即保存明文凭据");
+    },
+    onError: (error) => {
+      message.error(error instanceof Error ? error.message : "轮换凭据失败");
+    },
+  });
+
   const deleteMutation = useMutation({
     mutationFn: (targetId: string) => api.deleteTarget(targetId),
     onSuccess: async () => {
@@ -290,6 +306,8 @@ export function TargetsPage() {
       address: target.address,
       port: target.port,
       kubeconfig_path: target.kubeconfig_path,
+      kube_context: target.kube_context,
+      cluster_id: target.cluster_id,
       prometheus_url: target.prometheus_url,
       loki_url: target.loki_url,
       secret_namespace: target.secret_ref?.namespace,
@@ -312,6 +330,8 @@ export function TargetsPage() {
       kubeconfig_path: isMiddleware
         ? undefined
         : values.kubeconfig_path?.trim(),
+      kube_context: isMiddleware ? undefined : values.kube_context?.trim(),
+      cluster_id: isMiddleware ? values.cluster_id?.trim() : undefined,
       prometheus_url: isMiddleware
         ? undefined
         : values.prometheus_url?.trim(),
@@ -650,6 +670,42 @@ export function TargetsPage() {
               </div>
             </div>
 
+            {selected.kind === "cluster" ? (
+              <div className="target-secret-note">
+                <SafetyCertificateOutlined />
+                <div>
+                  <strong>
+                    告警入站{" "}
+                    {selected.alert_ingress_configured ? "已配置" : "未配置"}
+                  </strong>
+                  <span className="mono">
+                    {selected.alert_ingress_path ?? "—"}
+                  </span>
+                  {ingress ? (
+                    <Input
+                      readOnly
+                      value={ingress.token}
+                      addonBefore="Bearer"
+                      aria-label="告警入站凭据明文"
+                    />
+                  ) : (
+                    <span>
+                      凭据只在轮换时显示一次；平台只保存哈希。
+                    </span>
+                  )}
+                  {isAdmin ? (
+                    <Button
+                      size="small"
+                      loading={rotateIngressMutation.isPending}
+                      onClick={() => rotateIngressMutation.mutate(selected.id)}
+                    >
+                      {selected.alert_ingress_configured ? "轮换凭据" : "生成凭据"}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
             {selected.secret_ref ? (
               <div className="target-secret-note">
                 <SafetyCertificateOutlined />
@@ -798,6 +854,19 @@ export function TargetsPage() {
                     <span>只记录引用，不输入任何密码</span>
                   </div>
                   <div className="target-form-grid target-form-grid--three">
+                    <Form.Item
+                      name="cluster_id"
+                      label="所属集群"
+                      rules={[{ required: true, message: "请选择所属集群" }]}
+                    >
+                      <Select
+                        placeholder="选择 cluster 目标"
+                        options={clusters.map((cluster) => ({
+                          value: cluster.id,
+                          label: cluster.name,
+                        }))}
+                      />
+                    </Form.Item>
                     <Form.Item name="secret_namespace" label="Secret namespace">
                       <Input placeholder="middleware" />
                     </Form.Item>
@@ -823,9 +892,12 @@ export function TargetsPage() {
                       <Input placeholder="/run/secrets/kubeconfig" />
                     </Form.Item>
                     <span className="target-form-hint">
-                      context 固定为 <code>k8s-business</code>；目标仅保存路径，不保存凭据内容。
+                      目标仅保存路径与 context；context 留空时使用 kubeconfig 的 current-context，不保存凭据内容。
                     </span>
                   </div>
+                  <Form.Item name="kube_context" label="kubeconfig context（可选）">
+                    <Input placeholder="留空则使用 current-context" />
+                  </Form.Item>
                   <div className="target-form-grid">
                     <Form.Item name="prometheus_url" label="Prometheus URL">
                       <Input placeholder="https://prometheus.example.com" />

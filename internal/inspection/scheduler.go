@@ -225,7 +225,7 @@ func (s *Scheduler) findingAlert(report store.InspectionReport, check store.Insp
 		Summary:     fmt.Sprintf("%s：%s", report.TargetName, check.Summary),
 		Severity:    severity,
 		Status:      "firing",
-		GroupKey:    convergence.GroupKey("middleware", report.TargetType, "", ""),
+		GroupKey:    convergence.GroupKey(report.TargetID, "middleware", report.TargetType, "", ""),
 		Namespace:   "middleware",
 		Workload:    report.TargetType,
 		TargetID:    report.TargetID,

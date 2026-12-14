@@ -20,6 +20,8 @@ type targetWriteRequest struct {
 	Port           int                    `json:"port"`
 	SecretRef      *store.TargetSecretRef `json:"secret_ref"`
 	KubeconfigPath string                 `json:"kubeconfig_path"`
+	KubeContext    string                 `json:"kube_context"`
+	ClusterID      string                 `json:"cluster_id"`
 	PrometheusURL  string                 `json:"prometheus_url"`
 	LokiURL        string                 `json:"loki_url"`
 	Labels         map[string]string      `json:"labels"`
@@ -34,6 +36,8 @@ func (r targetWriteRequest) input() store.TargetInput {
 		Port:           r.Port,
 		SecretRef:      r.SecretRef,
 		KubeconfigPath: strings.TrimSpace(r.KubeconfigPath),
+		KubeContext:    strings.TrimSpace(r.KubeContext),
+		ClusterID:      strings.TrimSpace(r.ClusterID),
 		PrometheusURL:  strings.TrimSpace(r.PrometheusURL),
 		LokiURL:        strings.TrimSpace(r.LokiURL),
 		Labels:         r.Labels,
@@ -127,6 +131,29 @@ func (s *server) updateTarget(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, target)
+}
+
+func (s *server) rotateTargetAlertIngress(c *gin.Context) {
+	service, ok := s.targetService()
+	if !ok {
+		writeError(c, http.StatusServiceUnavailable, "not_configured", "目标服务未配置")
+		return
+	}
+	token, target, err := service.RotateAlertIngress(c.Request.Context(), c.Param("targetId"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(c, http.StatusNotFound, "not_found", "目标不存在")
+		return
+	}
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_target", err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"target_id":                target.ID,
+		"alert_ingress_path":       target.AlertIngressPath,
+		"alert_ingress_token":      token,
+		"alert_ingress_configured": true,
+	})
 }
 
 func (s *server) deleteTarget(c *gin.Context) {

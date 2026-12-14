@@ -25,6 +25,7 @@ type conversationRequest struct {
 	Title       string             `json:"title"`
 	Mode        string             `json:"mode"`
 	PageContext *store.PageContext `json:"page_context"`
+	Scope       *store.Scope       `json:"scope"`
 }
 
 type createRunRequest struct {
@@ -32,6 +33,7 @@ type createRunRequest struct {
 	Mode           string             `json:"mode" binding:"required"`
 	Prompt         string             `json:"prompt" binding:"required"`
 	PageContext    *store.PageContext `json:"page_context"`
+	Scope          *store.Scope       `json:"scope"`
 	IncidentID     string             `json:"incident_id"`
 }
 
@@ -110,9 +112,15 @@ func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequ
 
 	targets, err := s.opts.Targets.List(ctx, store.TargetFilter{Page: 1, PageSize: 100})
 	if err == nil {
-		runContext.Targets = make([]string, 0, len(targets.Items))
+		runContext.Targets = make([]agentclient.TargetPrompt, 0, len(targets.Items))
 		for _, target := range targets.Items {
-			runContext.Targets = append(runContext.Targets, target.Name)
+			runContext.Targets = append(runContext.Targets, agentclient.TargetPrompt{
+				ID:     target.ID,
+				Name:   target.Name,
+				Kind:   target.Kind,
+				Type:   target.Type,
+				Status: target.Status,
+			})
 		}
 	}
 
@@ -175,6 +183,74 @@ func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequ
 		}
 	}
 	return runContext
+}
+
+func (s *server) resolveScope(
+	ctx context.Context,
+	explicit *store.Scope,
+	page *store.PageContext,
+	conversation *store.Conversation,
+	incidentID string,
+) (store.Scope, error) {
+	var scope store.Scope
+	if conversation != nil && conversation.Scope != nil {
+		scope = *conversation.Scope
+	}
+	if explicit != nil {
+		if value := strings.TrimSpace(explicit.TargetID); value != "" {
+			scope.TargetID = value
+		}
+		if value := strings.TrimSpace(explicit.Namespace); value != "" {
+			scope.Namespace = value
+		}
+		if value := strings.TrimSpace(explicit.IncidentID); value != "" {
+			scope.IncidentID = value
+		}
+	}
+	if page != nil {
+		if value := strings.TrimSpace(page.TargetID); value != "" {
+			scope.TargetID = value
+		}
+		if value := strings.TrimSpace(page.IncidentID); value != "" {
+			scope.IncidentID = value
+		}
+	}
+	if value := strings.TrimSpace(incidentID); value != "" {
+		scope.IncidentID = value
+	}
+	if scope.IncidentID != "" {
+		detail, err := s.repo.GetIncident(ctx, scope.IncidentID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return store.Scope{}, fmt.Errorf("读取故障作用域失败")
+		}
+		if err == nil {
+			if scope.TargetID == "" {
+				scope.TargetID = detail.Incident.TargetID
+			}
+			if scope.Namespace == "" {
+				scope.Namespace = detail.Incident.Namespace
+			}
+		}
+	}
+	if scope.TargetID == "" && s.opts.Targets != nil {
+		clusters, err := s.opts.Targets.List(ctx, store.TargetFilter{Kind: "cluster", Page: 1, PageSize: 2})
+		if err == nil && clusters.Total == 1 && len(clusters.Items) == 1 {
+			scope.TargetID = clusters.Items[0].ID
+		}
+	}
+	if scope.TargetID != "" && s.opts.Targets != nil {
+		target, err := s.opts.Targets.Get(ctx, scope.TargetID)
+		if errors.Is(err, store.ErrNotFound) {
+			return store.Scope{}, fmt.Errorf("作用域目标不存在")
+		}
+		if err != nil {
+			return store.Scope{}, fmt.Errorf("读取作用域目标失败")
+		}
+		if target.Kind != "cluster" {
+			return store.Scope{}, fmt.Errorf("作用域目标必须是 cluster")
+		}
+	}
+	return scope, nil
 }
 
 func incidentSignalPrompt(signals []store.Signal) []agentclient.SignalPrompt {
@@ -250,11 +326,17 @@ func (s *server) createConversation(c *gin.Context) {
 	if request.Mode == "" {
 		request.Mode = "chat"
 	}
+	scope, err := s.resolveScope(c.Request.Context(), request.Scope, request.PageContext, nil, "")
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_scope", err.Error())
+		return
+	}
 	conversation, err := s.repo.CreateConversation(c.Request.Context(), store.ConversationInput{
 		UserID:      identity.UserID,
 		Title:       request.Title,
 		Mode:        request.Mode,
 		PageContext: request.PageContext,
+		Scope:       &scope,
 	})
 	if err != nil {
 		writeError(c, http.StatusBadRequest, "invalid_request", "无法创建会话")
@@ -321,25 +403,49 @@ func (s *server) startAgentRun(c *gin.Context) {
 	}
 
 	conversationID := strings.TrimSpace(request.ConversationID)
+	var conversation store.Conversation
 	if conversationID == "" {
-		conversation, err := s.repo.CreateConversation(c.Request.Context(), store.ConversationInput{
+		scope, scopeErr := s.resolveScope(c.Request.Context(), request.Scope, request.PageContext, nil, request.IncidentID)
+		if scopeErr != nil {
+			writeError(c, http.StatusBadRequest, "invalid_scope", scopeErr.Error())
+			return
+		}
+		created, err := s.repo.CreateConversation(c.Request.Context(), store.ConversationInput{
 			UserID:      identity.UserID,
 			Title:       truncateTitle(request.Prompt),
 			Mode:        request.Mode,
 			PageContext: request.PageContext,
+			Scope:       &scope,
 		})
 		if err != nil {
 			writeError(c, http.StatusBadRequest, "invalid_request", "无法创建会话")
 			return
 		}
-		conversationID = conversation.ID
-	} else if _, err := s.repo.GetConversation(c.Request.Context(), identity.UserID, conversationID); err != nil {
+		conversation = created
+		conversationID = created.ID
+	} else {
+		loaded, err := s.repo.GetConversation(c.Request.Context(), identity.UserID, conversationID)
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(c, http.StatusNotFound, "not_found", "会话不存在")
 			return
 		}
-		writeError(c, http.StatusInternalServerError, "read_failed", "读取会话失败")
+		if err != nil {
+			writeError(c, http.StatusInternalServerError, "read_failed", "读取会话失败")
+			return
+		}
+		conversation = loaded
+	}
+
+	scope, err := s.resolveScope(c.Request.Context(), request.Scope, request.PageContext, &conversation, request.IncidentID)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid_scope", err.Error())
 		return
+	}
+	if conversation.Scope == nil || *conversation.Scope != scope {
+		if err := s.repo.UpdateConversationScope(c.Request.Context(), identity.UserID, conversationID, scope); err != nil {
+			writeError(c, http.StatusInternalServerError, "scope_failed", "保存会话作用域失败")
+			return
+		}
 	}
 
 	run, err := s.repo.CreateAgentRun(c.Request.Context(), conversationID, identity.UserID, request.Mode, request.IncidentID, request.Prompt)
@@ -380,6 +486,11 @@ func (s *server) startAgentRun(c *gin.Context) {
 		ConversationID: conversationID,
 		UserID:         identity.UserID,
 		Mode:           auth.SessionMode(request.Mode),
+		Scope: auth.SessionScope{
+			TargetID:   scope.TargetID,
+			Namespace:  scope.Namespace,
+			IncidentID: scope.IncidentID,
+		},
 	})
 	if tokenErr != nil {
 		_, _ = s.repo.FinishAgentRun(c.Request.Context(), run.ID, "failed", "session_token_failed", "")
@@ -396,11 +507,13 @@ func (s *server) startAgentRun(c *gin.Context) {
 		UserRole:          string(identity.Role),
 		IncidentID:        request.IncidentID,
 		PageContext:       request.PageContext,
-		Context:           s.buildAgentRunContext(context.Background(), request),
+		Scope:             &scope,
 		MCPToken:          sessionToken,
 		MCPTokenExpiresAt: sessionExpiresAt.UTC().Format(time.RFC3339Nano),
 		Previous:          previous,
 	}
+	request.Scope = &scope
+	agentRequest.Context = s.buildAgentRunContext(context.Background(), request)
 	if err := s.opts.AgentClient.StartRun(c.Request.Context(), agentRequest); err != nil {
 		_, _ = s.repo.FinishAgentRun(c.Request.Context(), run.ID, "failed", err.Error(), "")
 		s.persistAndPublish(c.Request.Context(), run.ID, "run.failed", mustJSON(runFailedData{Error: err.Error()}))

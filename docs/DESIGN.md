@@ -6,7 +6,7 @@
 
 ## 1. 定位与边界
 
-- **按生产形态设计，按单集群、单租户、角色化权限实现**，留扩展点（多集群在模型层已支持，多租户 / HA / SSO 不做）。
+- **按生产形态设计，按多集群、单租户、角色化权限实现**，留扩展点（多租户 / HA / SSO 不做）。业务主集群仍是 `k8s-business`；第二个集群只用于验证跨集群隔离，开发期用容器里的单节点 K3s，不新增 VM。
 - **智能 = 内置 Agent（pi agent 运行时，ADR-0005）+ 规则引擎基线**。规则引擎秒级、零成本、可解释地给出规则诊断；Agent 按需（一键诊断 / 聊天）做深度诊断。两者产出并列展示。
 - **自治 = 可控自治**：所有写入操作默认进入审批，由人批准后由平台执行器执行；“低风险白名单自动执行”是默认关闭的开关（ADR-0001）。
 - 平台**不是**TSDB / 日志存储：指标与日志只在查询时实时调 Prometheus / Loki，平台自身只持久化信号、故障、诊断、操作、巡检报告、知识条目、规则、会话。
@@ -25,6 +25,7 @@
 | `k8s-ops`（第 4 台 VM） | 运维机：演示 / “生产” | 2C/4G | docker-compose：`web` + `platform` + `mcp-server` + `agent` + 平台自有的 PG + Redis | 默认只拉镜像；`make deploy-build` 是显式授权的就地构建例外 |
 | `k8s-master` | 业务集群控制面 | 2C/4G | K3s server，taint 不调度业务 | 无 |
 | `k8s-worker1` / `k8s-worker2` | 业务集群工作节点 | 2C/8G ×2 | 全部工作负载 | 无 |
+| 开发机容器 `k8s-platform-k3s-2` | 第二集群（验收用） | 单节点 K3s 容器 | 只承载跨集群验收的 `business` 工作负载 | 无 |
 
 - VMware **桥接网络**，四台 VM 同网段；宿主机 16C/47G，Win11 build 26300，WSL 2.7.14。
 - 业务集群命名空间：`business`（演示业务应用 + 故障源）、`middleware`（Nginx / MySQL / Redis / Kafka KRaft 单 broker）、`monitoring`（kube-prometheus-stack + Loki + Promtail）、`kube-system`。
@@ -54,7 +55,7 @@ flowchart LR
 - 本项目的 WSL2 distro 是**新建的 `k8s-dev`**，不得修改 `warden-dev` 的任何内容；Go / kubectl / helm / Node / pnpm / gh 只装在 `k8s-dev`。
 - Docker Desktop 的 WSL integration 对两个 distro 是**同一个 daemon**：本项目 compose 项目名固定为 `k8s-platform`，本地 PG / Redis 使用**非默认宿主端口**（15432 / 16379），避免与 warden 项目的容器冲突；Docker Desktop 的 WSL integration 只对 `k8s-dev` 开启（如已对 `warden-dev` 开启则不动它）。
 - 例外：`scripts/acceptance-web-fresh.sh` 的一次性验收栈使用 `k8s-platform-fresh-<pid>` 隔离卷和网络，脚本退出时删除整栈；常规本地 / 运维栈仍固定为 `k8s-platform`。
-- 四台 VM 命名固定为 `k8s-master` / `k8s-worker1` / `k8s-worker2` / `k8s-ops`；创建前检查 VMware 现有 VM 与 DHCP 已分配地址，**不得改动任何既有 VM**；kubeconfig context 命名 `k8s-business`。
+- 四台 VM 命名固定为 `k8s-master` / `k8s-worker1` / `k8s-worker2` / `k8s-ops`；创建前检查 VMware 现有 VM 与 DHCP 已分配地址，**不得改动任何既有 VM**；主业务集群的 kubeconfig context 仍命名 `k8s-business`，但 context 已属于目标属性，接入其他集群时可取任意名字。
 - 不复用 warden 的任何凭据、仓库、镜像仓库命名空间。
 
 ## 4. 架构
@@ -108,19 +109,19 @@ k8s-platform/
 | **信号** Signal | kind: alert / event / finding；fingerprint；labels；severity；first_seen / last_seen；count；resolved_at；suppressed_by；incident_id | 原始观测，不单独被查询，只通过故障取 |
 | **故障** Incident | status: open / diagnosed / closed；severity（派生 = 内信号最高级）；group_key；opened_at / sealed_at / closed_at；closed_by；links_to_previous | 排障单元；封口后同组再来信号 → **开新故障并链接旧故障**（复发 ≠ 未恢复） |
 | **诊断** Diagnosis | source: rules / agent；root_causes[]（cause、confidence、evidence[]）；steps[]；remediation[]（description、tool?、params?）；summary | 故障至少始终有一个规则诊断（零命中 → “原因未知 + 通用步骤”） |
-| **目标** Target | kind: cluster（kubeconfig 路径、Prometheus / Loki 地址）/ middleware（类型、地址、`secretRef`） | 中间件凭据**只**存于业务集群 Secret，平台连接时现取 |
+| **目标** Target | kind: cluster（kubeconfig 路径、可选 context、告警入站路径与凭据哈希、Prometheus / Loki 地址）/ middleware（类型、地址、`secretRef`、所属 cluster） | 中间件凭据**只**存于所属集群 Secret，平台连接时按 `cluster_id` 现取 |
 | **工具** Tool | name；read / write；high_risk；MCP 注解 readOnlyHint / destructiveHint | MCP 唯一工具面 |
 | **操作** Operation | tool；params；target；initiator（用户、Agent 会话或 system）；status；result；auto | 可执行调用记一条；只读直接 executing → succeeded / failed；高危走 pending_approval → approved / rejected → executing → succeeded / failed；护栏拦截与模式拒绝直接落终态 failed；参数非法不建操作 |
 | **审批** Approval | operation；approver；decision；reason | 审批者 ≠ 发起者，后端强制 |
 | **巡检** Inspection / **巡检报告** InspectionReport | target 类型；检查项；排期 / 结果 | 巡检发现越阈值 → 合成为信号注入收敛管道 |
 | **知识条目** KnowledgeEntry | type: sop / case；title；body；tags；embedding(1024)；incident_ref | 案例由已关闭故障一键沉淀 |
 | **规则** Rule（含抑制规则） | YAML：match → cause / confidence / steps / remediation / kb_refs | 存 PG，migration 从文件 seed |
-| **会话** Conversation / Message / **Agent 运行** AgentRun | user；页面上下文；mode: chat / diagnose；messages；run 事件 | 发起者上下文；运行事件流持久化 |
-| **用户** User | role: admin / approver / viewer | 空平台首个注册账号自动为 admin，之后是否开放自助注册由 `PLATFORM_ALLOW_REGISTRATION` 决定（ADR-0006）；JWT（用户）与**会话 token**（platform 签发给 agent → mcp-server 的短期 JWT：conversation_id / user_id / mode）是两套凭据 |
+| **会话** Conversation / Message / **Agent 运行** AgentRun | user；页面上下文；作用域（目标 / 命名空间 / 故障）；mode: chat / diagnose；messages；run 事件 | 发起者上下文；运行事件流持久化；作用域见 ADR-0008 |
+| **用户** User | role: admin / approver / viewer | 空平台首个注册账号自动为 admin，之后是否开放自助注册由 `PLATFORM_ALLOW_REGISTRATION` 决定（ADR-0006）；JWT（用户）与**会话 token**（platform 签发给 agent → mcp-server 的短期 JWT：conversation_id / user_id / mode / scope）是两套凭据 |
 
 ### 5.1 收敛参数（默认，可配置）
 
-去重窗口 **5 分钟**（同 fingerprint 合并，count+1）；成组窗口 **3 分钟**（共享 namespace / workload / node 之一的信号归同一故障，按最近信号滑动）；故障空闲 **10 分钟**封口；严重级别 = 故障内信号最高级（默认 critical > warning > info）。三个窗口、级别别名、级别顺序与默认级别分别由 `PLATFORM_CONVERGENCE_DEDUP_WINDOW`、`PLATFORM_CONVERGENCE_GROUP_WINDOW`、`PLATFORM_CONVERGENCE_SEAL_WINDOW`、`PLATFORM_CONVERGENCE_SEVERITY_MAP`、`PLATFORM_CONVERGENCE_SEVERITY_ORDER`、`PLATFORM_CONVERGENCE_DEFAULT_SEVERITY` 配置。拓扑抑制：Node NotReady 时压掉该节点上 Pod 的告警。
+去重窗口 **5 分钟**（同 fingerprint 合并，count+1；fingerprint 带目标前缀）；成组窗口 **3 分钟**（成组键含目标，且只有同目标的 namespace / workload / node 共享才归同一故障，按最近信号滑动）；故障空闲 **10 分钟**封口；严重级别 = 故障内信号最高级（默认 critical > warning > info）。三个窗口、级别别名、级别顺序与默认级别分别由 `PLATFORM_CONVERGENCE_DEDUP_WINDOW`、`PLATFORM_CONVERGENCE_GROUP_WINDOW`、`PLATFORM_CONVERGENCE_SEAL_WINDOW`、`PLATFORM_CONVERGENCE_SEVERITY_MAP`、`PLATFORM_CONVERGENCE_SEVERITY_ORDER`、`PLATFORM_CONVERGENCE_DEFAULT_SEVERITY` 配置。拓扑抑制：Node NotReady 时压掉该节点上 Pod 的告警。
 
 ### 5.2 故障生命周期
 
@@ -186,8 +187,9 @@ SOP + 案例两种知识条目；混合检索（PG 全文 + pgvector）；Agent 
 
 ## 11. 凭据
 
-- 集群：kubeconfig 文件放运维机，compose 挂载；目标（cluster）指向该路径。
+- 集群：kubeconfig 文件放运维机，compose 挂载；每个 cluster 目标指向路径与可选 context，留空时使用 kubeconfig 的 current-context。
 - 中间件：唯一真源是业务集群 Secret，目标只记 `secretRef`，连接时经 client-go 现取；平台 PG / `.env` 不存中间件密码。
+- 告警入站：每个 cluster 目标一条专属路径，凭据只在轮换时显示一次，平台只存 SHA-256 哈希；旧的无目标路径只在恰好一个 cluster 目标时保留。
 - 平台自身：PG / Redis DSN、LLM key、embedding key、`platform ↔ mcp-server` 内部 token、用户 JWT 密钥、会话 token 签名密钥、`platform ↔ agent` 内部 token，全部在运维机 `.env`，永不入库。
 - 平台账号：首个管理员由首次注册创建（ADR-0006），密码只存 bcrypt 哈希；`PLATFORM_ADMIN_*` 只是可选种子，不会在重启时重置密码。
 

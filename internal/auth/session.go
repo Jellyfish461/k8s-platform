@@ -27,15 +27,23 @@ func (mode SessionMode) Valid() bool {
 }
 
 type SessionIdentity struct {
-	ConversationID string      `json:"conversation_id"`
-	UserID         string      `json:"user_id"`
-	Mode           SessionMode `json:"mode"`
+	ConversationID string       `json:"conversation_id"`
+	UserID         string       `json:"user_id"`
+	Mode           SessionMode  `json:"mode"`
+	Scope          SessionScope `json:"scope,omitempty"`
+}
+
+type SessionScope struct {
+	TargetID   string `json:"target_id,omitempty"`
+	Namespace  string `json:"namespace,omitempty"`
+	IncidentID string `json:"incident_id,omitempty"`
 }
 
 type SessionClaims struct {
-	ConversationID string      `json:"conversation_id"`
-	UserID         string      `json:"user_id"`
-	Mode           SessionMode `json:"mode"`
+	ConversationID string       `json:"conversation_id"`
+	UserID         string       `json:"user_id"`
+	Mode           SessionMode  `json:"mode"`
+	Scope          SessionScope `json:"scope,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -66,6 +74,7 @@ func (signer *SessionSigner) Sign(identity SessionIdentity) (string, time.Time, 
 		ConversationID: identity.ConversationID,
 		UserID:         identity.UserID,
 		Mode:           identity.Mode,
+		Scope:          identity.Scope,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   identity.UserID,
 			Issuer:    signer.issuer,
@@ -90,5 +99,6 @@ func (signer *SessionSigner) Verify(raw string) (SessionIdentity, error) {
 		ConversationID: claims.ConversationID,
 		UserID:         claims.UserID,
 		Mode:           claims.Mode,
+		Scope:          claims.Scope,
 	}, nil
 }

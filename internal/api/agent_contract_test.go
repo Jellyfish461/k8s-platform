@@ -196,7 +196,8 @@ func TestSerializedAgentContractMatchesOpenAPI(t *testing.T) {
 			Route: "/incidents/inc-contract", PageTitle: "故障详情", IncidentID: "inc-contract",
 		},
 		Context: &agentclient.RunContext{
-			Targets: []string{"business"}, Namespaces: []string{"business"},
+			Targets:    []agentclient.TargetPrompt{{ID: "tgt-business", Name: "business", Kind: "cluster", Status: "connected"}},
+			Namespaces: []string{"business"},
 			Incident: &agentclient.IncidentPrompt{
 				ID: "inc-contract", Title: "checkout-api CrashLoopBackOff", Status: "open", Severity: "critical",
 				Namespace: "business", Workload: "checkout-api", Node: "k8s-worker1",

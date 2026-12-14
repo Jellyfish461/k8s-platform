@@ -48,15 +48,25 @@ EOF
 }
 
 post() {
-  curl -fsS -X POST "$webhook" \
-    -H 'Content-Type: application/json' \
-    --data "$1"
+  url="$1"
+  data="$2"
+  token="${3:-}"
+  if [ -n "$token" ]; then
+    curl -fsS -X POST "$url" \
+      -H 'Content-Type: application/json' \
+      -H "Authorization: Bearer $token" \
+      --data "$data"
+  else
+    curl -fsS -X POST "$url" \
+      -H 'Content-Type: application/json' \
+      --data "$data"
+  fi
   printf '\n'
 }
 
 case "$scenario" in
   single)
-    post "$(payload \
+    post "$webhook" "$(payload \
       "SampleAlert" "sample-fingerprint" "warning" \
       "business" "sample-workload" "sample-pod" \
       "Synthetic alert from make fake-alert")"
@@ -67,7 +77,7 @@ case "$scenario" in
     starts_at="$(now)"
     index=1
     while [ "$index" -le "$count" ]; do
-      post "$(payload \
+      post "$webhook" "$(payload \
         "KubePodCrashLooping" "fake-repeat-fingerprint" "warning" \
         "business" "checkout-api" "checkout-api-repeat" \
         "checkout-api is restarting repeatedly" "$starts_at")"
@@ -79,33 +89,49 @@ case "$scenario" in
     ;;
   related)
     starts_at="$(now)"
-    post "$(payload \
+    post "$webhook" "$(payload \
       "KubePodCrashLooping" "fake-related-crashloop" "warning" \
       "business" "checkout-api" "checkout-api-related" \
       "checkout-api is restarting repeatedly" "$starts_at")"
     sleep "${RELATED_INTERVAL:-0.5}"
-    post "$(payload \
+    post "$webhook" "$(payload \
       "KubePodNotReady" "fake-related-not-ready" "critical" \
       "business" "checkout-api" "checkout-api-related" \
       "checkout-api is not ready" "$starts_at")"
     ;;
   recurrence)
     starts_at="$(now)"
-    post "$(payload \
+    post "$webhook" "$(payload \
       "KubePodCrashLooping" "fake-recurrence-fingerprint" "warning" \
       "business" "checkout-api" "checkout-api-recurrence" \
       "checkout-api is restarting repeatedly" "$starts_at")"
     wait_for="${RECURRENCE_WAIT:-11m}"
     printf 'waiting %s before sending the recurrence alert\n' "$wait_for"
     sleep "$wait_for"
-    post "$(payload \
+    post "$webhook" "$(payload \
       "KubePodCrashLooping" "fake-recurrence-fingerprint" "critical" \
       "business" "checkout-api" "checkout-api-recurrence" \
       "checkout-api is restarting again" "$(now)")"
     ;;
+  cross-cluster)
+    base="${ALERT_BASE:-http://127.0.0.1:8080}"
+    : "${ALERT_TARGET_A:?set ALERT_TARGET_A to the first cluster target id}"
+    : "${ALERT_TARGET_B:?set ALERT_TARGET_B to the second cluster target id}"
+    : "${ALERT_TOKEN_A:?set ALERT_TOKEN_A to the first target ingress token}"
+    : "${ALERT_TOKEN_B:?set ALERT_TOKEN_B to the second target ingress token}"
+    starts_at="$(now)"
+    alert="$(payload \
+      "CrossClusterSample" "fake-cross-cluster" "warning" \
+      "business" "checkout-api" "checkout-api-shared" \
+      "Same workload in two clusters" "$starts_at")"
+    printf 'target A (%s):\n' "$ALERT_TARGET_A"
+    post "$base/api/v1/webhooks/alertmanager/$ALERT_TARGET_A" "$alert" "$ALERT_TOKEN_A"
+    printf 'target B (%s):\n' "$ALERT_TARGET_B"
+    post "$base/api/v1/webhooks/alertmanager/$ALERT_TARGET_B" "$alert" "$ALERT_TOKEN_B"
+    ;;
   help|-h|--help)
     printf '%s\n' \
-      'usage: sh scripts/fake-alert.sh [single|repeat|related|recurrence]' \
+      'usage: sh scripts/fake-alert.sh [single|repeat|related|recurrence|cross-cluster]' \
       '' \
       'environment:' \
       '  ALERT_WEBHOOK      webhook URL' \
@@ -113,6 +139,9 @@ case "$scenario" in
       '  REPEAT_INTERVAL    repeat scenario interval (default 0.2s)' \
       '  RELATED_INTERVAL   related scenario interval (default 0.5s)' \
       '  RECURRENCE_WAIT    recurrence scenario wait (default 11m)' \
+      '  ALERT_BASE         base URL for cross-cluster (default http://127.0.0.1:8080)' \
+      '  ALERT_TARGET_A/B   cluster target ids for cross-cluster' \
+      '  ALERT_TOKEN_A/B    per-target ingress tokens for cross-cluster' \
       '' \
       'For a fast recurrence check, set PLATFORM_CONVERGENCE_SEAL_WINDOW=10s' \
       'in deploy/.env, restart platform, and use RECURRENCE_WAIT=12s.'

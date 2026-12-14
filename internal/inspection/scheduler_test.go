@@ -152,6 +152,7 @@ func newFakeInspectionRepository() *fakeInspectionRepository {
 			ID:        "tgt-kafka",
 			Name:      "orders-kafka",
 			Kind:      "middleware",
+			ClusterID: "tgt-business",
 			Type:      "kafka",
 			Address:   "kafka",
 			Port:      9092,
@@ -197,7 +198,11 @@ func (f *fakeInspectionRepository) UpdateTargetStatus(context.Context, string, s
 	return nil
 }
 
-func (f *fakeInspectionRepository) EnsureBusinessTarget(context.Context, string, string, string) error {
+func (f *fakeInspectionRepository) EnsureClusterTarget(context.Context, store.BootstrapClusterTarget) error {
+	return nil
+}
+
+func (f *fakeInspectionRepository) UpdateTargetAlertTokenHash(context.Context, string, string) error {
 	return nil
 }
 

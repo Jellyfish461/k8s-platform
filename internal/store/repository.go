@@ -70,6 +70,7 @@ type Repository interface {
 	CreateConversation(ctx context.Context, input ConversationInput) (Conversation, error)
 	ListConversations(ctx context.Context, userID string, page, pageSize int) (ConversationPage, error)
 	GetConversation(ctx context.Context, userID, id string) (Conversation, error)
+	UpdateConversationScope(ctx context.Context, userID, id string, scope Scope) error
 	AppendMessage(ctx context.Context, input MessageInput) (Message, error)
 	UpsertToolCard(ctx context.Context, runID string, toolCall ToolCall) (Message, error)
 	ListMessages(ctx context.Context, userID, conversationID string, page, pageSize int) (MessagePage, error)

@@ -13,8 +13,8 @@ import (
 const targetSelect = `
 	SELECT
 		id, name, kind, COALESCE(type, ''), address, COALESCE(port, 0),
-		secret_ref, kubeconfig_path, prometheus_url, loki_url, status,
-		last_checked_at, COALESCE(last_latency_ms, 0), last_error, labels,
+		secret_ref, kubeconfig_path, kube_context, COALESCE(cluster_id, ''), prometheus_url, loki_url, status,
+		last_checked_at, COALESCE(last_latency_ms, 0), last_error, labels, alert_token_hash,
 		created_at, updated_at
 	FROM targets
 `
@@ -26,7 +26,8 @@ type TargetRepository interface {
 	UpdateTarget(ctx context.Context, id string, input TargetInput) (Target, error)
 	DeleteTarget(ctx context.Context, id string) error
 	UpdateTargetStatus(ctx context.Context, id, status, lastError string, latencyMS int, checkedAt time.Time) error
-	EnsureBusinessTarget(ctx context.Context, kubeconfigPath, prometheusURL, lokiURL string) error
+	UpdateTargetAlertTokenHash(ctx context.Context, id, tokenHash string) error
+	EnsureClusterTarget(ctx context.Context, input BootstrapClusterTarget) error
 }
 
 type InspectionRepository interface {
@@ -118,16 +119,16 @@ func (p *Postgres) CreateTarget(ctx context.Context, input TargetInput) (Target,
 	target, err := scanTarget(p.db.QueryRowContext(ctx, `
 		INSERT INTO targets (
 			id, name, kind, type, address, port, secret_ref, kubeconfig_path,
-			prometheus_url, loki_url, labels
+			kube_context, cluster_id, prometheus_url, loki_url, labels
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		RETURNING
 			id, name, kind, COALESCE(type, ''), address, COALESCE(port, 0),
-			secret_ref, kubeconfig_path, prometheus_url, loki_url, status,
-			last_checked_at, COALESCE(last_latency_ms, 0), last_error, labels,
+			secret_ref, kubeconfig_path, kube_context, COALESCE(cluster_id, ''), prometheus_url, loki_url, status,
+			last_checked_at, COALESCE(last_latency_ms, 0), last_error, labels, alert_token_hash,
 			created_at, updated_at
 	`, id, strings.TrimSpace(input.Name), strings.TrimSpace(input.Kind), nullString(input.Type),
-		input.Address, input.Port, encodeJSON(input.SecretRef), input.KubeconfigPath,
+		input.Address, nullPort(input.Port), encodeJSON(input.SecretRef), input.KubeconfigPath, input.KubeContext, nullString(input.ClusterID),
 		input.PrometheusURL, input.LokiURL, encodeJSON(input.Labels),
 	))
 	if err != nil {
@@ -149,18 +150,20 @@ func (p *Postgres) UpdateTarget(ctx context.Context, id string, input TargetInpu
 			port = $6,
 			secret_ref = $7,
 			kubeconfig_path = $8,
-			prometheus_url = $9,
-			loki_url = $10,
-			labels = $11,
+			kube_context = $9,
+			cluster_id = $10,
+			prometheus_url = $11,
+			loki_url = $12,
+			labels = $13,
 			updated_at = now()
 		WHERE id = $1
 		RETURNING
 			id, name, kind, COALESCE(type, ''), address, COALESCE(port, 0),
-			secret_ref, kubeconfig_path, prometheus_url, loki_url, status,
-			last_checked_at, COALESCE(last_latency_ms, 0), last_error, labels,
+			secret_ref, kubeconfig_path, kube_context, COALESCE(cluster_id, ''), prometheus_url, loki_url, status,
+			last_checked_at, COALESCE(last_latency_ms, 0), last_error, labels, alert_token_hash,
 			created_at, updated_at
 	`, id, strings.TrimSpace(input.Name), strings.TrimSpace(input.Kind), nullString(input.Type),
-		input.Address, input.Port, encodeJSON(input.SecretRef), input.KubeconfigPath,
+		input.Address, nullPort(input.Port), encodeJSON(input.SecretRef), input.KubeconfigPath, input.KubeContext, nullString(input.ClusterID),
 		input.PrometheusURL, input.LokiURL, encodeJSON(input.Labels),
 	))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -228,24 +231,51 @@ func (p *Postgres) UpdateTargetStatus(
 	return nil
 }
 
-func (p *Postgres) EnsureBusinessTarget(ctx context.Context, kubeconfigPath, prometheusURL, lokiURL string) error {
-	path := strings.TrimSpace(kubeconfigPath)
-	if path == "" {
-		path = "/run/secrets/kubeconfig"
+func (p *Postgres) UpdateTargetAlertTokenHash(ctx context.Context, id, tokenHash string) error {
+	result, err := p.db.ExecContext(ctx, `
+		UPDATE targets
+		SET alert_token_hash = $2,
+			updated_at = now()
+		WHERE id = $1 AND kind = 'cluster'
+	`, id, tokenHash)
+	if err != nil {
+		return fmt.Errorf("update target alert token: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count target alert token update: %w", err)
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *Postgres) EnsureClusterTarget(ctx context.Context, input BootstrapClusterTarget) error {
+	id := strings.TrimSpace(input.ID)
+	if id == "" {
+		return errors.New("bootstrap cluster target id is required")
+	}
+	name := strings.TrimSpace(input.Name)
+	if name == "" {
+		name = id
 	}
 	_, err := p.db.ExecContext(ctx, `
 		INSERT INTO targets (
-			id, name, kind, kubeconfig_path, prometheus_url, loki_url, labels
+			id, name, kind, kubeconfig_path, kube_context, prometheus_url, loki_url, labels
 		)
-		VALUES ('tgt-business', 'business', 'cluster', $1, $2, $3, '{}'::jsonb)
+		VALUES ($1, $2, 'cluster', $3, $4, $5, $6, '{}'::jsonb)
 		ON CONFLICT (id) DO UPDATE
-		SET kubeconfig_path = CASE WHEN $1 <> '' THEN $1 ELSE targets.kubeconfig_path END,
-			prometheus_url = CASE WHEN $2 <> '' THEN $2 ELSE targets.prometheus_url END,
-			loki_url = CASE WHEN $3 <> '' THEN $3 ELSE targets.loki_url END,
+		SET name = EXCLUDED.name,
+			kubeconfig_path = CASE WHEN $3 <> '' THEN $3 ELSE targets.kubeconfig_path END,
+			kube_context = CASE WHEN $4 <> '' THEN $4 ELSE targets.kube_context END,
+			prometheus_url = CASE WHEN $5 <> '' THEN $5 ELSE targets.prometheus_url END,
+			loki_url = CASE WHEN $6 <> '' THEN $6 ELSE targets.loki_url END,
 			updated_at = now()
-	`, path, strings.TrimSpace(prometheusURL), strings.TrimSpace(lokiURL))
+	`, id, name, strings.TrimSpace(input.KubeconfigPath), strings.TrimSpace(input.KubeContext),
+		strings.TrimSpace(input.PrometheusURL), strings.TrimSpace(input.LokiURL))
 	if err != nil {
-		return fmt.Errorf("ensure business target: %w", err)
+		return fmt.Errorf("ensure cluster target: %w", err)
 	}
 	return nil
 }
@@ -257,8 +287,9 @@ func scanTarget(row rowScanner) (Target, error) {
 	var lastCheckedAt sql.NullTime
 	if err := row.Scan(
 		&target.ID, &target.Name, &target.Kind, &targetType, &target.Address, &target.Port,
-		&secretRef, &target.KubeconfigPath, &target.PrometheusURL, &target.LokiURL, &target.Status,
-		&lastCheckedAt, &target.LastLatencyMS, &target.LastError, &labels,
+		&secretRef, &target.KubeconfigPath, &target.KubeContext, &target.ClusterID,
+		&target.PrometheusURL, &target.LokiURL, &target.Status,
+		&lastCheckedAt, &target.LastLatencyMS, &target.LastError, &labels, &target.AlertTokenHash,
 		&target.CreatedAt, &target.UpdatedAt,
 	); err != nil {
 		return Target{}, fmt.Errorf("scan target: %w", err)
@@ -289,6 +320,10 @@ func scanTarget(row rowScanner) (Target, error) {
 	if target.LastCheckedAt != nil {
 		*target.LastCheckedAt = target.LastCheckedAt.UTC()
 	}
+	if target.Kind == "cluster" {
+		target.AlertIngressPath = "/api/v1/webhooks/alertmanager/" + target.ID
+		target.AlertIngressConfigured = target.AlertTokenHash != ""
+	}
 	return target, nil
 }
 
@@ -306,6 +341,13 @@ func encodeJSON(value any) []byte {
 func nullString(value string) any {
 	value = strings.TrimSpace(value)
 	if value == "" {
+		return nil
+	}
+	return value
+}
+
+func nullPort(value int) any {
+	if value <= 0 {
 		return nil
 	}
 	return value

@@ -70,8 +70,8 @@ type TargetStatusProvider interface {
 }
 
 type ResourceProvider interface {
-	GetResource(ctx context.Context, kubeconfigPath, namespace, kind, name string) (kube.ResourceResult, error)
-	DescribeResource(ctx context.Context, kubeconfigPath, namespace, kind, name string) (kube.ResourceDescription, error)
+	GetResource(ctx context.Context, kubeconfigPath, namespace, kind, name string, contextName ...string) (kube.ResourceResult, error)
+	DescribeResource(ctx context.Context, kubeconfigPath, namespace, kind, name string, contextName ...string) (kube.ResourceDescription, error)
 }
 
 type KnowledgeSearcher interface {
@@ -118,9 +118,39 @@ type principal struct {
 	Initiator      operations.Initiator
 	Mode           auth.SessionMode
 	ConversationID string
+	Scope          auth.SessionScope
 }
 
 type principalContextKey struct{}
+
+func scopeFromContext(ctx context.Context) auth.SessionScope {
+	current, _ := ctx.Value(principalContextKey{}).(principal)
+	return current.Scope
+}
+
+func (s *Server) effectiveTargetID(ctx context.Context, requested string) string {
+	requested = strings.TrimSpace(requested)
+	if requested != "" {
+		return requested
+	}
+	return strings.TrimSpace(scopeFromContext(ctx).TargetID)
+}
+
+func targetresolveCandidates(err error) []map[string]string {
+	candidates, ok := targetresolve.CandidateTargets(err)
+	if !ok {
+		return nil
+	}
+	result := make([]map[string]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		result = append(result, map[string]string{
+			"id":   candidate.ID,
+			"name": candidate.Name,
+			"kind": candidate.Kind,
+		})
+	}
+	return result
+}
 
 func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -144,6 +174,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 				Initiator:      operations.AgentInitiator(identity.ConversationID),
 				Mode:           identity.Mode,
 				ConversationID: identity.ConversationID,
+				Scope:          identity.Scope,
 			}
 		default:
 			abortUnauthorized(w)
@@ -382,6 +413,7 @@ func init() {
 	registerToolHandler("query_metrics", (*Server).queryMetricsToolCall)
 	registerToolHandler("query_logs", (*Server).queryLogsToolCall)
 	registerToolHandler("get_target_status", (*Server).getTargetStatusToolCall)
+	registerToolHandler("list_targets", (*Server).listTargetsToolCall)
 	registerToolHandler("get_resource", func(s *Server, ctx context.Context, args resourceToolArguments, operationID string) (any, string, error) {
 		return s.readResource(ctx, "get_resource", args, operationID)
 	})
@@ -411,7 +443,7 @@ func (s *Server) executeTool(ctx context.Context, current principal, name string
 }
 
 func (s *Server) targetStatus(ctx context.Context, args targetStatusArguments) (store.TargetStatus, string, error) {
-	args.TargetID = strings.TrimSpace(args.TargetID)
+	args.TargetID = s.effectiveTargetID(ctx, args.TargetID)
 	if args.TargetID == "" {
 		return store.TargetStatus{}, "target_id 必填", fmt.Errorf("target_id 必填")
 	}
@@ -511,8 +543,11 @@ func (s *Server) queryMetrics(ctx context.Context, args queryMetricsArguments) (
 		err := obs.InvalidQuery("step 必须是 duration，例如 30s 或 1m")
 		return obs.MetricsResult{}, err.Error(), err
 	}
-	result, err := s.opts.Observability.QueryMetrics(ctx, args.TargetID, args.Query, *start, *end, step)
+	result, err := s.opts.Observability.QueryMetrics(ctx, s.effectiveTargetID(ctx, args.TargetID), args.Query, *start, *end, step)
 	if err != nil {
+		if message, ambiguous := targetresolve.CandidateMessage(err); ambiguous {
+			return obs.MetricsResult{}, message, fmt.Errorf("%s", message)
+		}
 		return obs.MetricsResult{}, observabilitySummary(err), err
 	}
 	return result, fmt.Sprintf(
@@ -539,7 +574,7 @@ func (s *Server) queryLogs(ctx context.Context, args queryLogsArguments) (obs.Lo
 		return obs.LogsResult{}, err.Error(), err
 	}
 	result, err := s.opts.Observability.QueryLogs(ctx, obs.LogQuery{
-		TargetID:  args.TargetID,
+		TargetID:  s.effectiveTargetID(ctx, args.TargetID),
 		Query:     args.Query,
 		From:      *from,
 		To:        *to,
@@ -549,6 +584,9 @@ func (s *Server) queryLogs(ctx context.Context, args queryLogsArguments) (obs.Lo
 		Container: args.Container,
 	})
 	if err != nil {
+		if message, ambiguous := targetresolve.CandidateMessage(err); ambiguous {
+			return obs.LogsResult{}, message, fmt.Errorf("%s", message)
+		}
 		return obs.LogsResult{}, observabilitySummary(err), err
 	}
 	summary := fmt.Sprintf("返回 %d 条日志", len(result.Entries))
@@ -564,7 +602,7 @@ type auditedResourceResult struct {
 }
 
 func (s *Server) readClusterResource(ctx context.Context, tool string, args resourceToolArguments) (auditedResourceResult, string, error) {
-	args.TargetID = strings.TrimSpace(args.TargetID)
+	args.TargetID = s.effectiveTargetID(ctx, args.TargetID)
 	args.Kind = strings.TrimSpace(args.Kind)
 	args.Name = strings.TrimSpace(args.Name)
 	if args.Kind == "" || args.Name == "" {
@@ -572,16 +610,23 @@ func (s *Server) readClusterResource(ctx context.Context, tool string, args reso
 	}
 	target, err := resolveClusterTarget(ctx, s.opts.Targets, args.TargetID)
 	if err != nil {
+		if message, ambiguous := targetresolve.CandidateMessage(err); ambiguous {
+			return auditedResourceResult{Data: map[string]any{
+				"status":     "needs_target",
+				"message":    message,
+				"candidates": targetresolveCandidates(err),
+			}}, message, nil
+		}
 		return auditedResourceResult{}, err.Error(), err
 	}
 	if tool == "get_resource" {
-		result, err := s.opts.Resources.GetResource(ctx, target.KubeconfigPath, args.Namespace, args.Kind, args.Name)
+		result, err := s.opts.Resources.GetResource(ctx, target.KubeconfigPath, args.Namespace, args.Kind, args.Name, target.KubeContext)
 		if err != nil {
 			return auditedResourceResult{}, "读取 Kubernetes 资源失败", err
 		}
 		return auditedResourceResult{Data: result}, fmt.Sprintf("读取 %s/%s %s", args.Namespace, args.Kind, args.Name), nil
 	}
-	result, err := s.opts.Resources.DescribeResource(ctx, target.KubeconfigPath, args.Namespace, args.Kind, args.Name)
+	result, err := s.opts.Resources.DescribeResource(ctx, target.KubeconfigPath, args.Namespace, args.Kind, args.Name, target.KubeContext)
 	if err != nil {
 		return auditedResourceResult{}, "描述 Kubernetes 资源失败", err
 	}

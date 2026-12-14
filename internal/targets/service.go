@@ -2,6 +2,11 @@ package targets
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -52,11 +57,17 @@ func (s *Service) Create(ctx context.Context, input store.TargetInput) (store.Ta
 	if err := validateInput(input); err != nil {
 		return store.Target{}, err
 	}
+	if err := s.validateClusterReference(ctx, input); err != nil {
+		return store.Target{}, err
+	}
 	return s.repo.CreateTarget(ctx, input)
 }
 
 func (s *Service) Update(ctx context.Context, id string, input store.TargetInput) (store.Target, error) {
 	if err := validateInput(input); err != nil {
+		return store.Target{}, err
+	}
+	if err := s.validateClusterReference(ctx, input); err != nil {
 		return store.Target{}, err
 	}
 	return s.repo.UpdateTarget(ctx, id, input)
@@ -83,8 +94,74 @@ func (s *Service) Status(ctx context.Context, id string) (store.TargetStatus, er
 	return status, err
 }
 
-func (s *Service) EnsureBusinessTarget(ctx context.Context, kubeconfigPath, prometheusURL, lokiURL string) error {
-	return s.repo.EnsureBusinessTarget(ctx, kubeconfigPath, prometheusURL, lokiURL)
+func (s *Service) EnsureClusterTarget(ctx context.Context, input store.BootstrapClusterTarget) error {
+	return s.repo.EnsureClusterTarget(ctx, input)
+}
+
+func (s *Service) RotateAlertIngress(ctx context.Context, id string) (string, store.Target, error) {
+	target, err := s.repo.GetTarget(ctx, id)
+	if err != nil {
+		return "", store.Target{}, err
+	}
+	if target.Kind != "cluster" {
+		return "", store.Target{}, fmt.Errorf("只有 cluster 目标可以配置告警入站凭据")
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", store.Target{}, fmt.Errorf("generate alert ingress token: %w", err)
+	}
+	token := base64.RawURLEncoding.EncodeToString(raw)
+	if err := s.repo.UpdateTargetAlertTokenHash(ctx, id, hashAlertToken(token)); err != nil {
+		return "", store.Target{}, err
+	}
+	target, err = s.repo.GetTarget(ctx, id)
+	if err != nil {
+		return "", store.Target{}, err
+	}
+	return token, target, nil
+}
+
+func (s *Service) AuthenticateAlertIngress(ctx context.Context, id, token string) (store.Target, error) {
+	target, err := s.repo.GetTarget(ctx, strings.TrimSpace(id))
+	if err != nil {
+		return store.Target{}, err
+	}
+	if target.Kind != "cluster" {
+		return store.Target{}, ErrInvalidAlertIngress
+	}
+	if target.AlertTokenHash == "" || strings.TrimSpace(token) == "" {
+		return store.Target{}, ErrInvalidAlertIngress
+	}
+	if subtle.ConstantTimeCompare([]byte(target.AlertTokenHash), []byte(hashAlertToken(token))) != 1 {
+		return store.Target{}, ErrInvalidAlertIngress
+	}
+	return target, nil
+}
+
+func (s *Service) DefaultAlertIngressTarget(ctx context.Context) (store.Target, error) {
+	page, err := s.repo.ListTargets(ctx, store.TargetFilter{Kind: "cluster", Page: 1, PageSize: 2})
+	if err != nil {
+		return store.Target{}, err
+	}
+	switch {
+	case page.Total == 0 || len(page.Items) == 0:
+		return store.Target{}, ErrAlertIngressTargetMissing
+	case page.Total > 1 || len(page.Items) > 1:
+		return store.Target{}, ErrAlertIngressTargetAmbiguous
+	default:
+		return page.Items[0], nil
+	}
+}
+
+var (
+	ErrInvalidAlertIngress         = errors.New("告警入站凭据无效")
+	ErrAlertIngressTargetMissing   = errors.New("未配置 cluster 目标")
+	ErrAlertIngressTargetAmbiguous = errors.New("存在多个 cluster 目标，必须使用目标专属入站路径")
+)
+
+func hashAlertToken(token string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(token)))
+	return hex.EncodeToString(sum[:])
 }
 
 func (s *Service) check(ctx context.Context, target store.Target) (store.TargetConnectionResult, store.TargetStatus, error) {
@@ -144,7 +221,7 @@ func (s *Service) check(ctx context.Context, target store.Target) (store.TargetC
 		return result, status, nil
 	}
 
-	connectionStatus, latencyMS, message, checkErr := kube.CheckCluster(ctx, s.clients, target.KubeconfigPath)
+	connectionStatus, latencyMS, message, checkErr := kube.CheckCluster(ctx, s.clients, target.KubeconfigPath, target.KubeContext)
 	result.Status = connectionStatus
 	result.LatencyMS = latencyMS
 	result.Message = message
@@ -204,6 +281,9 @@ func validateInput(input store.TargetInput) error {
 		if strings.TrimSpace(input.Name) == "" {
 			return errors.New("目标名称不能为空")
 		}
+		if strings.TrimSpace(input.ClusterID) != "" {
+			return errors.New("cluster 目标不能设置 cluster_id")
+		}
 		if strings.TrimSpace(input.KubeconfigPath) == "" {
 			return errors.New("cluster 目标需要 kubeconfig_path")
 		}
@@ -225,6 +305,9 @@ func validateInput(input store.TargetInput) error {
 		if strings.TrimSpace(input.Address) == "" {
 			return errors.New("middleware 目标需要 address")
 		}
+		if strings.TrimSpace(input.ClusterID) == "" {
+			return errors.New("middleware 目标需要 cluster_id")
+		}
 		if strings.Contains(input.Address, "@") {
 			return errors.New("middleware address 不能包含凭据")
 		}
@@ -237,8 +320,8 @@ func validateInput(input store.TargetInput) error {
 		if input.SecretRef == nil {
 			return errors.New("middleware 目标需要 secret_ref")
 		}
-		if strings.TrimSpace(input.SecretRef.Namespace) != "middleware" {
-			return errors.New("middleware secret_ref.namespace 必须是 middleware")
+		if strings.TrimSpace(input.SecretRef.Namespace) == "" {
+			return errors.New("middleware secret_ref.namespace 不能为空")
 		}
 		if len(input.SecretRef.Keys) == 0 {
 			return errors.New("middleware 目标需要至少一个 secret_ref.key")
@@ -258,6 +341,23 @@ func validateInput(input store.TargetInput) error {
 		}
 	default:
 		return fmt.Errorf("不支持的目标类型 %q", input.Kind)
+	}
+	return nil
+}
+
+func (s *Service) validateClusterReference(ctx context.Context, input store.TargetInput) error {
+	if strings.TrimSpace(input.Kind) != "middleware" {
+		return nil
+	}
+	cluster, err := s.repo.GetTarget(ctx, strings.TrimSpace(input.ClusterID))
+	if errors.Is(err, store.ErrNotFound) {
+		return errors.New("middleware 目标的 cluster_id 不存在")
+	}
+	if err != nil {
+		return fmt.Errorf("读取 middleware 所属 cluster 失败: %w", err)
+	}
+	if cluster.Kind != "cluster" {
+		return errors.New("middleware 目标必须指向 cluster 类型目标")
 	}
 	return nil
 }

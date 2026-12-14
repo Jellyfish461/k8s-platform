@@ -13,20 +13,20 @@ import (
 )
 
 type NginxConfigTester interface {
-	TestConfig(ctx context.Context, kubeconfigPath, namespace string) (string, error)
+	TestConfig(ctx context.Context, kubeconfigPath, namespace string, contextName ...string) (string, error)
 }
 
 type NginxCollector struct {
-	tester         NginxConfigTester
-	kubeconfigPath string
-	client         *http.Client
+	tester  NginxConfigTester
+	targets TargetLookup
+	client  *http.Client
 }
 
-func NewNginxCollector(tester NginxConfigTester, kubeconfigPath string) *NginxCollector {
+func NewNginxCollector(tester NginxConfigTester, targets TargetLookup) *NginxCollector {
 	return &NginxCollector{
-		tester:         tester,
-		kubeconfigPath: kubeconfigPath,
-		client:         &http.Client{Timeout: 5 * time.Second},
+		tester:  tester,
+		targets: targets,
+		client:  &http.Client{Timeout: 5 * time.Second},
 	}
 }
 
@@ -123,7 +123,14 @@ func (collector *NginxCollector) read(ctx context.Context, target store.Target) 
 	if err != nil {
 		return nginxReading{}, err
 	}
-	testOutput, testErr := collector.tester.TestConfig(ctx, collector.kubeconfigPath, target.SecretRef.Namespace)
+	if collector.targets == nil {
+		return nginxReading{}, fmt.Errorf("目标服务未配置")
+	}
+	cluster, err := collector.targets.GetTarget(ctx, target.ClusterID)
+	if err != nil {
+		return nginxReading{}, fmt.Errorf("读取 nginx 所属 cluster 失败: %w", err)
+	}
+	testOutput, testErr := collector.tester.TestConfig(ctx, cluster.KubeconfigPath, target.SecretRef.Namespace, cluster.KubeContext)
 	status := "ok"
 	message := strings.TrimSpace(testOutput)
 	if testErr != nil {

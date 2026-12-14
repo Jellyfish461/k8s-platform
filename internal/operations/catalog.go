@@ -23,7 +23,7 @@ type ExecutionOutcome struct {
 	Detail  map[string]any
 }
 
-type ToolExecutor func(ctx context.Context, runtime any, kubeconfig string, params json.RawMessage) (ExecutionOutcome, error)
+type ToolExecutor func(ctx context.Context, runtime any, kubeconfig, kubeContext string, params json.RawMessage) (ExecutionOutcome, error)
 
 type Parameter struct {
 	Name        string
@@ -299,7 +299,7 @@ func writeAuditParameters() []Parameter {
 var toolCatalog = []ToolDefinition{
 	{
 		Name:        "list_incidents",
-		Description: "按时间、状态、严重级别、namespace 等条件分页查询平台故障。",
+		Description: "用途：按时间、状态、严重级别、namespace 等条件分页查询平台故障。不用于：读取单个故障详情或原始信号。示例：{\"status\":[\"open\"],\"page\":1,\"page_size\":20}。",
 		Parameters: append([]Parameter{
 			incidentListStatusParameter(),
 			incidentListSeverityParameter(),
@@ -312,12 +312,12 @@ var toolCatalog = []ToolDefinition{
 	},
 	{
 		Name:        "get_incident",
-		Description: "读取一个故障的详情，包含信号、诊断、时间线与相关操作。",
+		Description: "用途：读取一个故障的详情，包含信号、诊断、时间线与相关操作。不用于：列出故障或查询已收敛事件。示例：{\"incident_id\":\"inc-123\"}。",
 		Parameters:  []Parameter{{Name: "incident_id", Type: "string", Required: true}},
 	},
 	{
 		Name:        "get_events",
-		Description: "查询已收敛的 Kubernetes Warning 事件信号，可按 namespace、Pod 和时间范围过滤。",
+		Description: "用途：查询已收敛的 Kubernetes Warning 事件信号。不用于：读取 Pod 日志或全部 Kubernetes Event。示例：{\"namespace\":\"business\",\"pod\":\"checkout-api-1\",\"limit\":100}。",
 		Parameters: []Parameter{
 			{Name: "namespace", Type: "string"},
 			{Name: "pod", Type: "string"},
@@ -328,7 +328,7 @@ var toolCatalog = []ToolDefinition{
 	},
 	{
 		Name:        "query_metrics",
-		Description: "执行只读 Prometheus range 查询。start/end 使用 RFC3339，step 使用 duration。",
+		Description: "用途：执行只读 Prometheus range 查询。不用于：写指标或查询 Loki 日志。示例：{\"query\":\"rate(container_cpu_usage_seconds_total[5m])\",\"start\":\"2026-12-14T00:00:00Z\",\"end\":\"2026-12-14T00:10:00Z\",\"step\":\"30s\"}。",
 		OpenWorld:   true,
 		Parameters: []Parameter{
 			{Name: "query", Type: "string", Required: true, Description: "PromQL 查询"},
@@ -340,7 +340,7 @@ var toolCatalog = []ToolDefinition{
 	},
 	{
 		Name:        "query_logs",
-		Description: "执行只读 Loki range 查询，返回最多 500 条日志并支持 namespace/pod/container 约束。",
+		Description: "用途：执行只读 Loki range 查询，返回最多 500 条日志。不用于：查询指标或 Kubernetes Event。示例：{\"query\":\"{namespace=\\\"business\\\"}\",\"from\":\"2026-12-14T00:00:00Z\",\"to\":\"2026-12-14T00:10:00Z\",\"limit\":200}。",
 		OpenWorld:   true,
 		Parameters: []Parameter{
 			{Name: "query", Type: "string", Required: true, Description: "LogQL 流选择器或管道查询"},
@@ -355,13 +355,22 @@ var toolCatalog = []ToolDefinition{
 	},
 	{
 		Name:        "get_target_status",
-		Description: "读取 Redis、Kafka、MySQL 或 Nginx 目标的只读状态与采集摘要。",
+		Description: "用途：读取 Redis、Kafka、MySQL 或 Nginx 目标的只读状态与采集摘要。不用于：修改目标配置或执行中间件命令。示例：{\"target_id\":\"tgt-order-mysql\"}。",
 		OpenWorld:   true,
 		Parameters:  []Parameter{{Name: "target_id", Type: "string", Required: true}},
 	},
 	{
+		Name:        "list_targets",
+		Description: "用途：列出平台管理的 cluster 与 middleware 目标及其连接状态。不用于：读取凭据、修改目标或获取中间件详细指标。示例：{\"kind\":\"cluster\",\"status\":\"connected\",\"page\":1}。",
+		Parameters: append([]Parameter{
+			{Name: "kind", Type: "string", Enum: []string{"cluster", "middleware"}},
+			{Name: "type", Type: "string", Enum: []string{"redis", "kafka", "mysql", "nginx"}},
+			{Name: "status", Type: "string", Enum: []string{"connected", "degraded", "unreachable", "unknown"}},
+		}, pageParameters()...),
+	},
+	{
 		Name:        "list_inspection_reports",
-		Description: "按目标、状态和时间范围分页查询中间件巡检报告。",
+		Description: "用途：按目标、状态和时间范围分页查询巡检报告。不用于：触发巡检或读取单个检查项的原始日志。示例：{\"status\":[\"warn\",\"crit\"],\"page\":1}。",
 		Parameters: append([]Parameter{
 			{Name: "target_id", Type: "string"},
 			{Name: "status", Type: "array", Items: &Parameter{Type: "string", Enum: []string{"ok", "warn", "crit"}}},
@@ -371,7 +380,7 @@ var toolCatalog = []ToolDefinition{
 	},
 	{
 		Name:        "search_knowledge",
-		Description: "按关键词与语义混合检索已发布的 SOP 和案例。",
+		Description: "用途：按关键词与语义混合检索已发布的 SOP 和案例。不用于：读取未发布草稿或修改知识条目。示例：{\"q\":\"CrashLoopBackOff envFrom\",\"type\":\"sop\",\"page_size\":5}。",
 		Parameters: []Parameter{
 			{Name: "q", Type: "string", Required: true, MinLength: intPointer(1)},
 			{Name: "type", Type: "string", Enum: []string{"", "sop", "case"}},
@@ -384,7 +393,7 @@ var toolCatalog = []ToolDefinition{
 	},
 	{
 		Name:        "get_resource",
-		Description: "读取 Kubernetes 资源的 API 对象（不含 Secret）。",
+		Description: "用途：读取 Kubernetes 资源的 API 对象（不含 Secret）。不用于：列出一类资源或查看相关事件。示例：{\"namespace\":\"business\",\"kind\":\"Pod\",\"name\":\"checkout-api-1\"}。",
 		OpenWorld:   true,
 		Parameters: []Parameter{
 			{Name: "namespace", Type: "string", Required: true, Description: "cluster-scoped 资源留空"},
@@ -396,7 +405,7 @@ var toolCatalog = []ToolDefinition{
 	},
 	{
 		Name:        "describe_resource",
-		Description: "读取 Kubernetes 资源对象，并附带相关 Pod 与 Warning 事件摘要。",
+		Description: "用途：读取 Kubernetes 资源对象，并附带相关 Pod 与 Warning 事件摘要。不用于：修改资源或读取 Secret。示例：{\"namespace\":\"business\",\"kind\":\"Deployment\",\"name\":\"checkout-api\"}。",
 		OpenWorld:   true,
 		Parameters: []Parameter{
 			{Name: "namespace", Type: "string", Required: true, Description: "cluster-scoped 资源留空"},
@@ -408,31 +417,31 @@ var toolCatalog = []ToolDefinition{
 	},
 	{
 		Name:        "get_operation",
-		Description: "读取操作状态、结果摘要、发起者与审批信息。",
+		Description: "用途：读取操作状态、结果摘要、发起者与审批信息。不用于：批准、拒绝或重新执行操作。示例：{\"operation_id\":\"op-123\"}。",
 		Parameters:  []Parameter{{Name: "operation_id", Type: "string", Required: true}},
 	},
-	newWriteToolDefinition("scale_workload", "调整 Deployment 或 StatefulSet 副本数；调用创建待审批操作。", append(writeAuditParameters(), []Parameter{
+	newWriteToolDefinition("scale_workload", "用途：调整 Deployment 或 StatefulSet 副本数并创建待审批操作。不用于：绕过 HPA 或直接修改 Pod。示例：{\"target_id\":\"tgt-business\",\"namespace\":\"business\",\"kind\":\"Deployment\",\"workload\":\"checkout-api\",\"replicas\":2}。", append(writeAuditParameters(), []Parameter{
 		{Name: "namespace", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "kind", Type: "string", Enum: []string{"Deployment", "StatefulSet"}, Default: "Deployment"},
 		{Name: "workload", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "replicas", Type: "integer", Required: true, Minimum: intPointer(0), Maximum: intPointer(1000)},
 	}...)...),
-	newWriteToolDefinition("restart_workload", "触发 Deployment、StatefulSet 或 DaemonSet 滚动重启；调用创建待审批操作。", append(writeAuditParameters(), []Parameter{
+	newWriteToolDefinition("restart_workload", "用途：触发 Deployment、StatefulSet 或 DaemonSet 滚动重启并创建待审批操作。不用于：删除 Pod 或修改容器命令。示例：{\"target_id\":\"tgt-business\",\"namespace\":\"business\",\"kind\":\"Deployment\",\"workload\":\"checkout-api\"}。", append(writeAuditParameters(), []Parameter{
 		{Name: "namespace", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "kind", Type: "string", Enum: []string{"Deployment", "StatefulSet", "DaemonSet"}, Default: "Deployment"},
 		{Name: "workload", Type: "string", Required: true, MinLength: intPointer(1)},
 	}...)...),
-	newWriteToolDefinition("delete_pod", "删除指定 Pod；调用创建待审批操作。", append(writeAuditParameters(), []Parameter{
+	newWriteToolDefinition("delete_pod", "用途：按 PodDisruptionBudget 驱逐指定 Pod 并创建待审批操作。不用于：删除工作负载或批量清理。示例：{\"target_id\":\"tgt-business\",\"namespace\":\"business\",\"pod\":\"checkout-api-1\"}。", append(writeAuditParameters(), []Parameter{
 		{Name: "namespace", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "pod", Type: "string", Required: true, MinLength: intPointer(1)},
 	}...)...),
-	newWriteToolDefinition("rollback_workload", "回滚 Deployment 到历史 revision；revision 缺省时回滚到上一个版本。", append(writeAuditParameters(), []Parameter{
+	newWriteToolDefinition("rollback_workload", "用途：把 Deployment 回滚到指定历史 revision 并创建待审批操作。不用于：修改镜像标签或回滚 StatefulSet。示例：{\"target_id\":\"tgt-business\",\"namespace\":\"business\",\"workload\":\"checkout-api\",\"revision\":3}。", append(writeAuditParameters(), []Parameter{
 		{Name: "namespace", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "kind", Type: "string", Enum: []string{"Deployment"}, Default: "Deployment"},
 		{Name: "workload", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "revision", Type: "integer", Minimum: intPointer(0)},
 	}...)...),
-	newWriteToolDefinition("exec_in_pod", "在指定 Pod 容器内执行命令；调用创建待审批操作。", append(writeAuditParameters(), []Parameter{
+	newWriteToolDefinition("exec_in_pod", "用途：在指定 Pod 容器内执行只读诊断命令并创建待审批操作。不用于：交互式 Shell、写文件或修改系统状态。示例：{\"target_id\":\"tgt-business\",\"namespace\":\"business\",\"pod\":\"checkout-api-1\",\"command\":[\"cat\",\"/proc/1/environ\"]}。", append(writeAuditParameters(), []Parameter{
 		{Name: "namespace", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "pod", Type: "string", Required: true, MinLength: intPointer(1)},
 		{Name: "container", Type: "string"},

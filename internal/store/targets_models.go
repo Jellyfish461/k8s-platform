@@ -10,23 +10,28 @@ type TargetSecretRef struct {
 }
 
 type Target struct {
-	ID             string            `json:"id"`
-	Name           string            `json:"name"`
-	Kind           string            `json:"kind"`
-	Type           string            `json:"type,omitempty"`
-	Address        string            `json:"address,omitempty"`
-	Port           int               `json:"port,omitempty"`
-	SecretRef      *TargetSecretRef  `json:"secret_ref,omitempty"`
-	KubeconfigPath string            `json:"kubeconfig_path,omitempty"`
-	PrometheusURL  string            `json:"prometheus_url,omitempty"`
-	LokiURL        string            `json:"loki_url,omitempty"`
-	Status         string            `json:"status"`
-	LastCheckedAt  *time.Time        `json:"last_checked_at,omitempty"`
-	LastLatencyMS  int               `json:"-"`
-	LastError      string            `json:"last_error,omitempty"`
-	Labels         map[string]string `json:"labels"`
-	CreatedAt      time.Time         `json:"created_at"`
-	UpdatedAt      time.Time         `json:"updated_at"`
+	ID                     string            `json:"id"`
+	Name                   string            `json:"name"`
+	Kind                   string            `json:"kind"`
+	Type                   string            `json:"type,omitempty"`
+	Address                string            `json:"address,omitempty"`
+	Port                   int               `json:"port,omitempty"`
+	SecretRef              *TargetSecretRef  `json:"secret_ref,omitempty"`
+	KubeconfigPath         string            `json:"kubeconfig_path,omitempty"`
+	KubeContext            string            `json:"kube_context,omitempty"`
+	ClusterID              string            `json:"cluster_id,omitempty"`
+	PrometheusURL          string            `json:"prometheus_url,omitempty"`
+	LokiURL                string            `json:"loki_url,omitempty"`
+	Status                 string            `json:"status"`
+	AlertIngressPath       string            `json:"alert_ingress_path,omitempty"`
+	AlertIngressConfigured bool              `json:"alert_ingress_configured"`
+	AlertTokenHash         string            `json:"-"`
+	LastCheckedAt          *time.Time        `json:"last_checked_at,omitempty"`
+	LastLatencyMS          int               `json:"-"`
+	LastError              string            `json:"last_error,omitempty"`
+	Labels                 map[string]string `json:"labels"`
+	CreatedAt              time.Time         `json:"created_at"`
+	UpdatedAt              time.Time         `json:"updated_at"`
 }
 
 type TargetInput struct {
@@ -37,9 +42,20 @@ type TargetInput struct {
 	Port           int
 	SecretRef      *TargetSecretRef
 	KubeconfigPath string
+	KubeContext    string
+	ClusterID      string
 	PrometheusURL  string
 	LokiURL        string
 	Labels         map[string]string
+}
+
+type BootstrapClusterTarget struct {
+	ID             string
+	Name           string
+	KubeconfigPath string
+	KubeContext    string
+	PrometheusURL  string
+	LokiURL        string
 }
 
 type TargetFilter struct {

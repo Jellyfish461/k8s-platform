@@ -15,7 +15,7 @@ help:
 	  'make env-init   create deploy/.env with random local credentials' \
 	  'make deps       install agent and web dependencies' \
 	  'make dev        start PG/Redis and run platform, mcp-server, agent, web' \
-          'make fake-alert [SCENARIO=single|repeat|related|recurrence] send scripted Alertmanager payloads' \
+          'make fake-alert [SCENARIO=single|repeat|related|recurrence|cross-cluster] send scripted Alertmanager payloads' \
 	  'make smoke      auth/registration smoke test against BASE_URL' \
 	  'make auth-acceptance run fresh-database registration/role black-box test' \
 	  'make web-acceptance run clean web+API deployment acceptance (Docker required)' \
@@ -46,9 +46,9 @@ dev: deps dev-infra
 	export MCP_PLATFORM_URL="http://127.0.0.1:8081/mcp"; \
 	export PLATFORM_AGENT_URL="http://127.0.0.1:8090"; \
 	if [ -n "$${PLATFORM_KUBECONFIG_PATH:-}" ] && [ -f "$$PLATFORM_KUBECONFIG_PATH" ]; then \
-		export PLATFORM_BUSINESS_KUBECONFIG="$$PLATFORM_KUBECONFIG_PATH"; \
-	elif [ ! -f "$${PLATFORM_BUSINESS_KUBECONFIG:-}" ]; then \
-		export PLATFORM_BUSINESS_KUBECONFIG="$$HOME/.kube/config"; \
+		export PLATFORM_BOOTSTRAP_CLUSTER_KUBECONFIG="$$PLATFORM_KUBECONFIG_PATH"; \
+	elif [ -f "$$HOME/.kube/config" ]; then \
+		export PLATFORM_BOOTSTRAP_CLUSTER_KUBECONFIG="$$HOME/.kube/config"; \
 	fi; \
 	go run ./cmd/platform & \
 	go run ./cmd/mcp-server & \

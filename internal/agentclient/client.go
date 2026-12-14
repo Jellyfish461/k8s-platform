@@ -22,6 +22,7 @@ type RunRequest struct {
 	UserRole          string             `json:"user_role,omitempty"`
 	IncidentID        string             `json:"incident_id,omitempty"`
 	PageContext       *store.PageContext `json:"page_context,omitempty"`
+	Scope             *store.Scope       `json:"scope,omitempty"`
 	Context           *RunContext        `json:"context,omitempty"`
 	MCPToken          string             `json:"mcp_token"`
 	MCPTokenExpiresAt string             `json:"mcp_token_expires_at,omitempty"`
@@ -30,10 +31,19 @@ type RunRequest struct {
 }
 
 type RunContext struct {
-	Targets     []string           `json:"targets,omitempty"`
+	Targets     []TargetPrompt     `json:"targets,omitempty"`
 	Namespaces  []string           `json:"namespaces,omitempty"`
 	Incident    *IncidentPrompt    `json:"incident,omitempty"`
 	PageContext *store.PageContext `json:"page_context,omitempty"`
+	Scope       *store.Scope       `json:"scope,omitempty"`
+}
+
+type TargetPrompt struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`
+	Type   string `json:"type,omitempty"`
+	Status string `json:"status"`
 }
 
 type IncidentPrompt struct {

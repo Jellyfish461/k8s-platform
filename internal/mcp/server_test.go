@@ -78,8 +78,41 @@ func TestMCPInitializeAndToolsList(t *testing.T) {
 	for _, tool := range toolsResult.Tools {
 		names[tool.Name] = true
 	}
-	if !names["list_incidents"] || !names["get_incident"] || !names["get_events"] || !names["query_metrics"] || !names["query_logs"] {
+	if !names["list_incidents"] || !names["get_incident"] || !names["get_events"] || !names["query_metrics"] || !names["query_logs"] || !names["list_targets"] {
 		t.Fatalf("tools/list missing required tools: %+v", toolsResult.Tools)
+	}
+}
+
+func TestMCPListTargetsReturnsCompactAuditedRows(t *testing.T) {
+	handler, repo, _, _ := newTestMCP(t)
+	if err := repo.EnsureClusterTarget(context.Background(), store.BootstrapClusterTarget{ID: "tgt-business", Name: "business", KubeconfigPath: "/tmp/business-kubeconfig"}); err != nil {
+		t.Fatalf("ensure target: %v", err)
+	}
+
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_targets","arguments":{"kind":"cluster"}}}`)
+	if call.Code != http.StatusOK {
+		t.Fatalf("list_targets status = %d, body = %s", call.Code, call.Body.String())
+	}
+	response := decodeRPC(t, call)
+	var result toolResult
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		t.Fatalf("decode list_targets: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected list_targets error: %+v", result.Content)
+	}
+	text := result.Content[0]["text"].(string)
+	if !strings.Contains(text, `"id":"tgt-business"`) || !strings.Contains(text, `"status"`) {
+		t.Fatalf("unexpected target summary: %s", text)
+	}
+	for _, forbidden := range []string{"kubeconfig", "secret_ref", "prometheus_url", "loki_url"} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("target summary leaked %s: %s", forbidden, text)
+		}
+	}
+	operation := latestOperation(t, repo)
+	if operation.Tool != "list_targets" || operation.Status != operations.StatusSucceeded {
+		t.Fatalf("unexpected target list audit: %+v", operation)
 	}
 }
 
@@ -381,7 +414,7 @@ func TestMCPListInspectionReportsAuthAndAudit(t *testing.T) {
 	startedAt := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	target, err := repo.CreateTarget(ctx, store.TargetInput{
-		Name: "order-mysql", Kind: "middleware", Type: "mysql", Address: "mysql.internal", Port: 3306,
+		Name: "order-mysql", Kind: "middleware", ClusterID: "tgt-business", Type: "mysql", Address: "mysql.internal", Port: 3306,
 	})
 	if err != nil {
 		t.Fatalf("create target: %v", err)
@@ -690,6 +723,9 @@ func newTestMCP(t *testing.T) (http.Handler, *mcpFixture, *auth.SessionSigner, s
 	t.Helper()
 	ctx := context.Background()
 	repository := teststore.Repository(t)
+	if err := repository.EnsureClusterTarget(ctx, store.BootstrapClusterTarget{ID: "tgt-business", Name: "business", KubeconfigPath: "/tmp/business-kubeconfig"}); err != nil {
+		t.Fatalf("ensure business target: %v", err)
+	}
 	base := time.Now().UTC().Add(-time.Minute)
 	incident, signal, err := repository.CreateIncidentWithSignal(ctx, store.AlertInput{
 		Fingerprint: "fp-test", Kind: "alert", Source: "alertmanager",
@@ -751,6 +787,7 @@ func newTestMCP(t *testing.T) (http.Handler, *mcpFixture, *auth.SessionSigner, s
 		Version:       "test",
 		InternalToken: testInternalToken,
 		SessionSigner: sessionSigner,
+		Targets:       repo,
 		Knowledge:     knowledge.NewService(repo, nil, time.Second),
 	})
 	return handler, repo, sessionSigner, testInternalToken
@@ -769,7 +806,7 @@ func newTestMCPObservability(
 ) (http.Handler, *mcpFixture, *obs.Service) {
 	t.Helper()
 	repository := teststore.Repository(t)
-	if err := repository.EnsureBusinessTarget(context.Background(), "/tmp/business-kubeconfig", prometheusURL, lokiURL); err != nil {
+	if err := repository.EnsureClusterTarget(context.Background(), store.BootstrapClusterTarget{ID: "tgt-business", Name: "business", KubeconfigPath: "/tmp/business-kubeconfig", PrometheusURL: prometheusURL, LokiURL: lokiURL}); err != nil {
 		t.Fatalf("ensure business target: %v", err)
 	}
 	repo := &mcpFixture{Postgres: repository}

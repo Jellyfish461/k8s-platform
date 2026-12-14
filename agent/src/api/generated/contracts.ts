@@ -613,6 +613,25 @@ const document = {
               "/run/secrets/kubeconfig"
             ]
           },
+          "kube_context": {
+            "type": "string",
+            "description": "留空时使用 kubeconfig 的 current-context。",
+            "examples": [
+              "k8s-business"
+            ]
+          },
+          "cluster_id": {
+            "type": "string",
+            "description": "middleware 目标所属的 cluster 目标。"
+          },
+          "alert_ingress_path": {
+            "type": "string",
+            "description": "cluster 目标专属的告警入站路径；仅 cluster 目标返回。"
+          },
+          "alert_ingress_configured": {
+            "type": "boolean",
+            "description": "是否已配置告警入站凭据；不返回凭据本身。"
+          },
           "prometheus_url": {
             "type": "string",
             "format": "uri",
@@ -687,6 +706,12 @@ const document = {
           "kubeconfig_path": {
             "type": "string"
           },
+          "kube_context": {
+            "type": "string"
+          },
+          "cluster_id": {
+            "type": "string"
+          },
           "prometheus_url": {
             "type": "string",
             "format": "uri"
@@ -729,6 +754,30 @@ const document = {
           "page_size": {
             "type": "integer",
             "minimum": 1
+          }
+        }
+      },
+      "TargetAlertIngress": {
+        "type": "object",
+        "required": [
+          "target_id",
+          "alert_ingress_path",
+          "alert_ingress_token",
+          "alert_ingress_configured"
+        ],
+        "properties": {
+          "target_id": {
+            "type": "string"
+          },
+          "alert_ingress_path": {
+            "type": "string"
+          },
+          "alert_ingress_token": {
+            "type": "string",
+            "description": "明文凭据只在此响应中出现一次。"
+          },
+          "alert_ingress_configured": {
+            "type": "boolean"
           }
         }
       },
@@ -2567,6 +2616,21 @@ const document = {
           }
         }
       },
+      "Scope": {
+        "type": "object",
+        "description": "会话或运行的作用域。目标必须是 cluster 目标；未显式指定时由页面上下文、会话与唯一候选依次补齐。",
+        "properties": {
+          "target_id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "incident_id": {
+            "type": "string"
+          }
+        }
+      },
       "Conversation": {
         "type": "object",
         "required": [
@@ -2600,6 +2664,9 @@ const document = {
           },
           "page_context": {
             "$ref": "#/components/schemas/PageContext"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
           },
           "status": {
             "$ref": "#/components/schemas/ConversationStatus"
@@ -2665,6 +2732,9 @@ const document = {
           },
           "page_context": {
             "$ref": "#/components/schemas/PageContext"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
           }
         }
       },
@@ -2877,6 +2947,9 @@ const document = {
           "page_context": {
             "$ref": "#/components/schemas/PageContext"
           },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
           "incident_id": {
             "type": "string",
             "description": "diagnose 模式必填；chat 模式在故障页打开时自动带上。"
@@ -2919,6 +2992,9 @@ const document = {
           "page_context": {
             "$ref": "#/components/schemas/PageContext"
           },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
           "context": {
             "$ref": "#/components/schemas/AgentRunContext"
           },
@@ -2943,7 +3019,7 @@ const document = {
           "targets": {
             "type": "array",
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/AgentTargetPrompt"
             }
           },
           "namespaces": {
@@ -2955,7 +3031,36 @@ const document = {
           "incident": {
             "$ref": "#/components/schemas/AgentIncidentPrompt"
           },
-          "page_context": {}
+          "page_context": {},
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          }
+        }
+      },
+      "AgentTargetPrompt": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
         }
       },
       "AgentIncidentPrompt": {

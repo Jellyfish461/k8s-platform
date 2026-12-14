@@ -12,10 +12,10 @@ flowchart TB
   api <--> rd[("Redis")]
   api --> agent["agent\nNode + pi SDK"]
   agent -->|MCP + 会话 token| mcp["mcp-server\n工具 · 护栏 · 执行器"]
-  mcp -->|client-go| k8s["业务 K3s 集群"]
+  mcp -->|client-go| k8s["业务 K3s 集群（可多个）"]
   mcp -->|PromQL / LogQL| obs["Prometheus / Loki"]
   api -->|OpenAI-compatible embedding| emb["Embedding 服务"]
-  am["Alertmanager"] -->|webhook| api
+  am["Alertmanager"] -->|目标专属 webhook| api
   k8s -->|Warning events| api
 ```
 
@@ -25,6 +25,7 @@ flowchart TB
 flowchart LR
   dev["WSL2 k8s-dev\n开发机"] -->|deploy / env| ops["k8s-ops\n平台管理面"]
   ops -->|kubeconfig / NodePort| master["k8s-master\nK3s server"]
+  ops -->|kubeconfig| second["第二集群\n开发机单节点 K3s 容器"]
   master --> worker1["k8s-worker1\n业务工作负载"]
   master --> worker2["k8s-worker2\n业务工作负载"]
   worker1 --> mw["business / middleware / monitoring"]

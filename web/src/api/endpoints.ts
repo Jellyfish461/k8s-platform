@@ -36,6 +36,7 @@ import type {
   Setting,
   SignalPage,
   Target,
+  TargetAlertIngress,
   TargetConnectionResult,
   TargetPage,
   TargetStatus,
@@ -266,6 +267,14 @@ export const api = {
   testTargetConnection(targetId: string) {
     return requestOperation<TargetConnectionResult>(
       "testTargetConnection",
+      {},
+      { targetId },
+    );
+  },
+
+  rotateTargetAlertIngress(targetId: string) {
+    return requestOperation<TargetAlertIngress>(
+      "rotateTargetAlertIngress",
       {},
       { targetId },
     );

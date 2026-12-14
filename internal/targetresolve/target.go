@@ -14,6 +14,14 @@ type Provider interface {
 	ListTargets(ctx context.Context, filter store.TargetFilter) (store.TargetPage, error)
 }
 
+type AmbiguousError struct {
+	Candidates []store.Target
+}
+
+func (e *AmbiguousError) Error() string {
+	return "cluster 数量不唯一，必须指定 target_id"
+}
+
 func Cluster(ctx context.Context, provider Provider, targetID string) (store.Target, error) {
 	if provider == nil {
 		return store.Target{}, errors.New("目标服务未配置")
@@ -32,7 +40,7 @@ func Cluster(ctx context.Context, provider Provider, targetID string) (store.Tar
 		}
 		return target, nil
 	}
-	page, err := provider.ListTargets(ctx, store.TargetFilter{Kind: "cluster", Page: 1, PageSize: 2})
+	page, err := provider.ListTargets(ctx, store.TargetFilter{Kind: "cluster", Page: 1, PageSize: 20})
 	if err != nil {
 		return store.Target{}, errors.New("读取 cluster 目标失败")
 	}
@@ -40,8 +48,28 @@ func Cluster(ctx context.Context, provider Provider, targetID string) (store.Tar
 	case len(page.Items) == 0:
 		return store.Target{}, errors.New("未配置 cluster 目标")
 	case page.Total != 1 || len(page.Items) != 1:
-		return store.Target{}, errors.New("cluster 数量不唯一，必须指定 target_id")
+		return store.Target{}, &AmbiguousError{Candidates: page.Items}
 	default:
 		return page.Items[0], nil
 	}
+}
+
+func CandidateTargets(err error) ([]store.Target, bool) {
+	var ambiguous *AmbiguousError
+	if errors.As(err, &ambiguous) {
+		return ambiguous.Candidates, true
+	}
+	return nil, false
+}
+
+func CandidateMessage(err error) (string, bool) {
+	candidates, ok := CandidateTargets(err)
+	if !ok {
+		return "", false
+	}
+	parts := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		parts = append(parts, fmt.Sprintf("%s（%s）", candidate.ID, candidate.Name))
+	}
+	return "作用域不唯一，请选择目标：" + strings.Join(parts, "、"), true
 }

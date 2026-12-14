@@ -13,12 +13,19 @@ type PageContext struct {
 	Summary    string `json:"summary,omitempty"`
 }
 
+type Scope struct {
+	TargetID   string `json:"target_id,omitempty"`
+	Namespace  string `json:"namespace,omitempty"`
+	IncidentID string `json:"incident_id,omitempty"`
+}
+
 type Conversation struct {
 	ID            string       `json:"id"`
 	Title         string       `json:"title"`
 	UserID        string       `json:"user_id"`
 	Mode          string       `json:"mode"`
 	PageContext   *PageContext `json:"page_context,omitempty"`
+	Scope         *Scope       `json:"scope,omitempty"`
 	Status        string       `json:"status"`
 	CreatedAt     time.Time    `json:"created_at"`
 	UpdatedAt     time.Time    `json:"updated_at"`
@@ -39,6 +46,7 @@ type ConversationInput struct {
 	Title       string       `json:"title"`
 	Mode        string       `json:"mode"`
 	PageContext *PageContext `json:"page_context"`
+	Scope       *Scope       `json:"scope"`
 }
 
 type ToolCall struct {

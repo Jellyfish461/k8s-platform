@@ -10,9 +10,10 @@ func CheckCluster(
 	ctx context.Context,
 	provider ClientProvider,
 	kubeconfigPath string,
+	contextName ...string,
 ) (status string, latencyMS int, message string, err error) {
 	start := time.Now()
-	client, err := provider.Client(kubeconfigPath)
+	client, err := provider.Client(kubeconfigPath, contextName...)
 	if err != nil {
 		return "unreachable", int(time.Since(start).Milliseconds()), "无法加载 kubeconfig", err
 	}

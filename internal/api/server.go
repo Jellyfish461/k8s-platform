@@ -100,6 +100,7 @@ func NewServer(repo *store.Postgres, signer *auth.Signer, opts Options) *gin.Eng
 	api.POST("/auth/register", s.register)
 	api.GET("/auth/bootstrap", s.authBootstrap)
 	api.POST("/webhooks/alertmanager", s.alertmanagerWebhook)
+	api.POST("/webhooks/alertmanager/:targetId", s.targetAlertmanagerWebhook)
 
 	internal := api.Group("/internal")
 	internal.Use(auth.RequireInternalToken(opts.InternalToken))
@@ -132,6 +133,7 @@ func NewServer(repo *store.Postgres, signer *auth.Signer, opts Options) *gin.Eng
 	authenticated.DELETE("/knowledge/:entryId", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.deleteKnowledge)
 	authenticated.POST("/incidents/:id/case-draft", auth.RequireRoles(auth.RoleAdmin, auth.RoleApprover), s.createIncidentCaseDraft)
 	authenticated.POST("/targets/:targetId/test-connection", s.testTargetConnection)
+	authenticated.POST("/targets/:targetId/alert-ingress", auth.RequireRoles(auth.RoleAdmin), s.rotateTargetAlertIngress)
 	authenticated.POST("/targets", auth.RequireRoles(auth.RoleAdmin), s.createTarget)
 	authenticated.PATCH("/targets/:targetId", auth.RequireRoles(auth.RoleAdmin), s.updateTarget)
 	authenticated.DELETE("/targets/:targetId", auth.RequireRoles(auth.RoleAdmin), s.deleteTarget)

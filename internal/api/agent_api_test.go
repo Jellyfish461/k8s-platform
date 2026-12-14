@@ -124,7 +124,14 @@ func TestAgentRunPersistsEventsMessagesAndReplaysSSE(t *testing.T) {
 	if sessionIdentity.UserID != harness.users.viewer.ID || sessionIdentity.Mode != auth.SessionModeChat || sessionIdentity.ConversationID == "" {
 		t.Fatalf("unexpected MCP token identity: %+v", sessionIdentity)
 	}
-	if agentRequest.Context == nil || len(agentRequest.Context.Targets) != 1 || agentRequest.Context.Targets[0] != "business" {
+	if sessionIdentity.Scope.TargetID != "tgt-business" || sessionIdentity.Scope.Namespace != "business" || sessionIdentity.Scope.IncidentID != incident.ID {
+		t.Fatalf("unexpected MCP token scope: %+v", sessionIdentity.Scope)
+	}
+	if agentRequest.Scope == nil || agentRequest.Scope.TargetID != "tgt-business" || agentRequest.Scope.Namespace != "business" {
+		t.Fatalf("unexpected run scope: %+v", agentRequest.Scope)
+	}
+	if agentRequest.Context == nil || len(agentRequest.Context.Targets) != 1 ||
+		agentRequest.Context.Targets[0].ID != "tgt-business" || agentRequest.Context.Targets[0].Name != "business" {
 		t.Fatalf("unexpected target context: %+v", agentRequest.Context)
 	}
 	if len(agentRequest.Context.Namespaces) != 1 || agentRequest.Context.Namespaces[0] != "business" {

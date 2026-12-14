@@ -30,7 +30,7 @@ func (f *fakeExecutor) Execute(_ context.Context, request kube.ExecutionRequest)
 func newWriteMCP(t *testing.T) (http.Handler, *mcpFixture, *fakeExecutor, *auth.SessionSigner) {
 	t.Helper()
 	repository := teststore.Repository(t)
-	if err := repository.EnsureBusinessTarget(context.Background(), "/tmp/business-kubeconfig", "", ""); err != nil {
+	if err := repository.EnsureClusterTarget(context.Background(), store.BootstrapClusterTarget{ID: "tgt-business", Name: "business", KubeconfigPath: "/tmp/business-kubeconfig"}); err != nil {
 		t.Fatalf("ensure business target: %v", err)
 	}
 	repo := &mcpFixture{Postgres: repository}

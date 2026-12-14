@@ -28,8 +28,16 @@ type fixedClientProvider struct {
 	client kubernetes.Interface
 }
 
-func (p fixedClientProvider) Client(string) (kubernetes.Interface, error) {
+func (p fixedClientProvider) Client(string, ...string) (kubernetes.Interface, error) {
 	return p.client, nil
+}
+
+type fixedTargetLookup struct {
+	target store.Target
+}
+
+func (p fixedTargetLookup) GetTarget(context.Context, string) (store.Target, error) {
+	return p.target, nil
 }
 
 type stubCollector struct {
@@ -82,7 +90,11 @@ func (r *statusTargetRepository) UpdateTarget(context.Context, string, store.Tar
 func (r *statusTargetRepository) DeleteTarget(context.Context, string) error {
 	return nil
 }
-func (r *statusTargetRepository) EnsureBusinessTarget(context.Context, string, string, string) error {
+func (r *statusTargetRepository) EnsureClusterTarget(context.Context, store.BootstrapClusterTarget) error {
+	return nil
+}
+
+func (r *statusTargetRepository) UpdateTargetAlertTokenHash(context.Context, string, string) error {
 	return nil
 }
 
@@ -102,6 +114,7 @@ func TestTargetServiceMiddlewareStatuses(t *testing.T) {
 				ID:        "tgt-" + middlewareType,
 				Name:      middlewareType,
 				Kind:      "middleware",
+				ClusterID: "tgt-business",
 				Type:      middlewareType,
 				Address:   "127.0.0.1",
 				Port:      1000,
@@ -134,7 +147,7 @@ func TestTargetServiceSanitizesCredentialErrors(t *testing.T) {
 	manager := middleware.NewManager(stubCredentialProvider{credentials: middleware.Credentials{"key": secret}}, collector)
 	now := time.Now().UTC()
 	repo := &statusTargetRepository{target: store.Target{
-		ID: "tgt-redis", Kind: "middleware", Type: "redis", Address: "127.0.0.1", Port: 6379,
+		ID: "tgt-redis", Kind: "middleware", ClusterID: "tgt-business", Type: "redis", Address: "127.0.0.1", Port: 6379,
 		SecretRef: &store.TargetSecretRef{Namespace: "middleware", Name: "middleware-credentials", Keys: []string{"key"}},
 		Labels:    map[string]string{}, CreatedAt: now, UpdatedAt: now,
 	}}
@@ -155,12 +168,18 @@ func TestTargetServiceMissingSecretStatusIsReadable(t *testing.T) {
 	client := k8sfake.NewSimpleClientset()
 	collector := &stubCollector{name: "redis"}
 	manager := middleware.NewManager(
-		middleware.NewSecretCredentialProvider(fixedClientProvider{client: client}, "/tmp/kubeconfig", time.Minute),
+		middleware.NewSecretCredentialProvider(
+			fixedClientProvider{client: client},
+			fixedTargetLookup{target: store.Target{
+				ID: "tgt-cluster", Kind: "cluster", KubeconfigPath: "/tmp/kubeconfig",
+			}},
+			time.Minute,
+		),
 		collector,
 	)
 	now := time.Now().UTC()
 	repo := &statusTargetRepository{target: store.Target{
-		ID: "tgt-redis", Kind: "middleware", Type: "redis", Address: "127.0.0.1", Port: 6379,
+		ID: "tgt-redis", Kind: "middleware", ClusterID: "tgt-cluster", Type: "redis", Address: "127.0.0.1", Port: 6379,
 		SecretRef: &store.TargetSecretRef{Namespace: "middleware", Name: "missing-secret", Keys: []string{"redis-password"}},
 		Labels:    map[string]string{}, CreatedAt: now, UpdatedAt: now,
 	}}

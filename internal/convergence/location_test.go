@@ -16,6 +16,7 @@ func TestEnrichAlertLocationResolvesPodNode(t *testing.T) {
 		WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
 	)
 	alert := service.enrichAlertLocation(context.Background(), store.AlertInput{
+		TargetID:  "tgt-a",
 		Name:      "KubePodNotReady",
 		Namespace: "business",
 		Pod:       "checkout-api-1",
@@ -23,8 +24,8 @@ func TestEnrichAlertLocationResolvesPodNode(t *testing.T) {
 	if alert.Node != "worker1" || alert.Workload != "checkout-api" {
 		t.Fatalf("unexpected location: %+v", alert)
 	}
-	if alert.GroupKey != "business/checkout-api" {
-		t.Fatalf("group key = %q, want business/checkout-api", alert.GroupKey)
+	if alert.GroupKey != "tgt-a|business/checkout-api" {
+		t.Fatalf("group key = %q, want tgt-a|business/checkout-api", alert.GroupKey)
 	}
 }
 
@@ -34,14 +35,15 @@ func TestEnrichAlertLocationKeepsExistingNode(t *testing.T) {
 		WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
 	)
 	alert := service.enrichAlertLocation(context.Background(), store.AlertInput{
+		TargetID:  "tgt-a",
 		Name:      "KubePodNotReady",
 		Namespace: "business",
 		Pod:       "checkout-api-1",
 		Node:      "worker2",
 		Workload:  "checkout-api",
-		GroupKey:  "business/checkout-api",
+		GroupKey:  "tgt-a|business/checkout-api",
 	})
-	if alert.Node != "worker2" || alert.GroupKey != "business/checkout-api" {
+	if alert.Node != "worker2" || alert.GroupKey != "tgt-a|business/checkout-api" {
 		t.Fatalf("unexpected location: %+v", alert)
 	}
 }

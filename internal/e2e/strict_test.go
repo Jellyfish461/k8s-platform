@@ -176,7 +176,7 @@ func TestStrictPlatformMCPAgentSuite(t *testing.T) {
 	if _, _, err := bootstrap.SeedRulesWithServices(ctx, assembled.Rules, assembled.Suppression, "", ""); err != nil {
 		t.Fatalf("seed strict rules: %v", err)
 	}
-	if err := repository.EnsureBusinessTarget(ctx, "/run/secrets/kubeconfig", "", ""); err != nil {
+	if err := repository.EnsureClusterTarget(ctx, store.BootstrapClusterTarget{ID: businessTargetID, Name: "business", KubeconfigPath: "/run/secrets/kubeconfig"}); err != nil {
 		t.Fatalf("ensure business target: %v", err)
 	}
 	adminID, adminToken, viewerID, viewerToken, approverID, approverToken, secondaryApproverToken :=
@@ -259,6 +259,7 @@ func TestStrictPlatformMCPAgentSuite(t *testing.T) {
 	environment.verifyAutoExecution(t)
 	environment.verifyProtectedNamespaceGuardrail(t)
 	environment.verifySignalLifecycle(t)
+	environment.verifyScopeCandidates(t)
 	environment.assertAgentHealthy(t)
 }
 
@@ -397,6 +398,14 @@ func newStrictLLM() *llmServer {
 		}
 		if strings.Contains(prompt, "strict-chat-probe") && !strings.Contains(prompt, `"role":"tool"`) {
 			writeStrictLLMToolCall(w, requestID, "get_incident", `{"incident_id":"`+result.incidentID+`"}`)
+			return
+		}
+		if strings.Contains(prompt, "strict-scope-probe") {
+			if !strings.Contains(prompt, `"role":"tool"`) {
+				writeStrictLLMToolCall(w, requestID, "get_resource", `{"namespace":"business","kind":"pod","name":"checkout-api-1"}`)
+				return
+			}
+			writeStrictLLMText(w, requestID, "strict scope candidates observed")
 			return
 		}
 		content := "strict chat completed"
@@ -1049,7 +1058,7 @@ func (e *strictEnvironment) verifySignalLifecycle(t *testing.T) {
 		t.Fatalf("strict event did not diagnose incident: detail=%+v err=%v", eventDetail, err)
 	}
 	middlewareTarget, err := e.repository.CreateTarget(context.Background(), store.TargetInput{
-		Name: "strict-middleware", Kind: "middleware", Type: "redis",
+		Name: "strict-middleware", Kind: "middleware", ClusterID: "tgt-business", Type: "redis",
 		Address: "strict.invalid", Port: 6379,
 	})
 	if err != nil {
@@ -1128,6 +1137,26 @@ func (e *strictEnvironment) verifySignalLifecycle(t *testing.T) {
 	}
 	e.clock.Advance(3 * time.Second)
 	e.waitForStrictAutomaticClose(t, mixed.Incident.ID)
+}
+
+func (e *strictEnvironment) verifyScopeCandidates(t *testing.T) {
+	t.Helper()
+	err := e.repository.EnsureClusterTarget(context.Background(), store.BootstrapClusterTarget{
+		ID: "tgt-strict-scope", Name: "strict-scope", KubeconfigPath: "/tmp/strict-scope-kubeconfig",
+	})
+	if err != nil {
+		t.Fatalf("create second strict cluster target: %v", err)
+	}
+	run, events := e.startRunAndCollect(t, e.viewerToken, "chat", "strict-scope-probe", "")
+	if run["status"] != "completed" {
+		t.Fatalf("strict scope run failed: %+v; events %+v; agent logs %s", run, events, e.agent.logs.String())
+	}
+	if e.llm.requestsCount("needs_target") == 0 {
+		t.Fatalf("LLM did not receive candidate list for ambiguous scope: %d requests", e.llm.requestsMade)
+	}
+	if e.llm.requestsCount("tgt-strict-scope") == 0 {
+		t.Fatalf("LLM prompt did not include the candidate target id")
+	}
 }
 
 func (e *strictEnvironment) waitForStrictAutomaticClose(t *testing.T, incidentID string) map[string]any {

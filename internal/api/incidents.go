@@ -17,6 +17,7 @@ import (
 	"k8s-platform/internal/incidents"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/store"
+	"k8s-platform/internal/targets"
 )
 
 type alertmanagerPayload struct {
@@ -40,13 +41,61 @@ type alertmanagerAlert struct {
 }
 
 func (s *server) alertmanagerWebhook(c *gin.Context) {
+	service, ok := s.targetService()
+	if !ok {
+		writeError(c, http.StatusServiceUnavailable, "not_configured", "目标服务未配置")
+		return
+	}
+	target, err := service.DefaultAlertIngressTarget(c.Request.Context())
+	if errors.Is(err, targets.ErrAlertIngressTargetAmbiguous) {
+		writeError(c, http.StatusConflict, "target_required", "存在多个 cluster 目标，请使用目标专属告警入站路径")
+		return
+	}
+	if err != nil {
+		writeError(c, http.StatusServiceUnavailable, "target_unavailable", "没有可用的 cluster 目标")
+		return
+	}
+	s.ingestAlertmanagerWebhook(c, target.ID)
+}
+
+func (s *server) targetAlertmanagerWebhook(c *gin.Context) {
+	service, ok := s.targetService()
+	if !ok {
+		writeError(c, http.StatusServiceUnavailable, "not_configured", "目标服务未配置")
+		return
+	}
+	token := bearerTokenFromRequest(c.Request)
+	if token == "" {
+		token = strings.TrimSpace(c.GetHeader("X-Alert-Webhook-Token"))
+	}
+	target, err := service.AuthenticateAlertIngress(c.Request.Context(), c.Param("targetId"), token)
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, targets.ErrInvalidAlertIngress) {
+		writeError(c, http.StatusUnauthorized, "invalid_ingress", "告警入站路径或凭据无效")
+		return
+	}
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, "ingress_failed", "校验告警入站凭据失败")
+		return
+	}
+	s.ingestAlertmanagerWebhook(c, target.ID)
+}
+
+func bearerTokenFromRequest(request *http.Request) string {
+	header := strings.TrimSpace(request.Header.Get("Authorization"))
+	if len(header) < 7 || !strings.EqualFold(header[:7], "Bearer ") {
+		return ""
+	}
+	return strings.TrimSpace(header[7:])
+}
+
+func (s *server) ingestAlertmanagerWebhook(c *gin.Context, targetID string) {
 	var payload alertmanagerPayload
 	if err := c.ShouldBindJSON(&payload); err != nil {
 		writeError(c, http.StatusBadRequest, "invalid_request", "Alertmanager payload 格式不正确")
 		return
 	}
 	if len(payload.Alerts) == 0 {
-		c.JSON(http.StatusOK, gin.H{"status": "ok", "alerts": 0, "incidents": []string{}, "resolved": 0})
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "target_id": targetID, "alerts": 0, "incidents": []string{}, "resolved": 0})
 		return
 	}
 
@@ -54,7 +103,7 @@ func (s *server) alertmanagerWebhook(c *gin.Context) {
 	resolved := 0
 	cfg := s.convergenceConfig()
 	for _, alert := range payload.Alerts {
-		input := alertInput(alert, cfg)
+		input := alertInput(alert, cfg, targetID)
 		result, err := s.ingestAlert(c.Request.Context(), input)
 		if err != nil {
 			writeError(c, http.StatusInternalServerError, "ingest_failed", "告警写入失败")
@@ -71,6 +120,7 @@ func (s *server) alertmanagerWebhook(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"status":    "ok",
+		"target_id": targetID,
 		"alerts":    len(payload.Alerts),
 		"incidents": incidentIDs,
 		"resolved":  resolved,
@@ -91,7 +141,7 @@ func (s *server) ingestAlert(ctx context.Context, alert store.AlertInput) (store
 	return store.AlertIngest{}, errors.New("convergence service is required")
 }
 
-func alertInput(alert alertmanagerAlert, cfg convergence.Config) store.AlertInput {
+func alertInput(alert alertmanagerAlert, cfg convergence.Config, targetID string) store.AlertInput {
 	labels := alert.Labels
 	if labels == nil {
 		labels = map[string]string{}
@@ -122,7 +172,7 @@ func alertInput(alert alertmanagerAlert, cfg convergence.Config) store.AlertInpu
 	workload := firstLabel(labels, "workload", "app.kubernetes.io/name", "app", "service", "job")
 	node := firstLabel(labels, "node", "kubernetes_node", "instance")
 	pod := strings.TrimSpace(labels["pod"])
-	targetID := firstLabel(labels, "target_id", "cluster_id")
+	targetID = strings.TrimSpace(targetID)
 
 	status := strings.ToLower(strings.TrimSpace(alert.Status))
 	if status != "resolved" {
@@ -140,7 +190,7 @@ func alertInput(alert alertmanagerAlert, cfg convergence.Config) store.AlertInpu
 		Summary:     summary,
 		Severity:    severity,
 		Status:      status,
-		GroupKey:    convergence.GroupKey(namespace, workload, node, name),
+		GroupKey:    convergence.GroupKey(targetID, namespace, workload, node, name),
 		Namespace:   namespace,
 		Workload:    workload,
 		Node:        node,

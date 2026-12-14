@@ -157,12 +157,21 @@ func (c Config) severityRanks() map[string]int {
 	return rank
 }
 
-func GroupKey(namespace, workload, node, fallback string) string {
+func GroupKey(targetID, namespace, workload, node, fallback string) string {
+	targetID = strings.TrimSpace(targetID)
 	namespace = strings.TrimSpace(namespace)
 	workload = strings.TrimSpace(workload)
 	node = strings.TrimSpace(node)
 	fallback = strings.TrimSpace(fallback)
 
+	scope := unscopedGroupKey(namespace, workload, node, fallback)
+	if targetID == "" {
+		return "unscoped|" + scope
+	}
+	return targetID + "|" + scope
+}
+
+func unscopedGroupKey(namespace, workload, node, fallback string) string {
 	switch {
 	case namespace != "" && workload != "":
 		return namespace + "/" + workload
@@ -177,8 +186,17 @@ func GroupKey(namespace, workload, node, fallback string) string {
 	case fallback != "":
 		return fallback
 	default:
-		return "unscoped"
+		return "scope"
 	}
+}
+
+func ScopedFingerprint(targetID, fingerprint string) string {
+	fingerprint = strings.TrimSpace(fingerprint)
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		return fingerprint
+	}
+	return targetID + ":" + fingerprint
 }
 
 func isCanonicalSeverity(value string) bool {

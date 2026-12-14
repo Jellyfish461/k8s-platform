@@ -44,21 +44,24 @@ func incidentGroupMatchSQL(start int) string {
 	namespace := fmt.Sprintf("$%d", start+1)
 	workload := fmt.Sprintf("$%d", start+2)
 	node := fmt.Sprintf("$%d", start+3)
+	target := fmt.Sprintf("$%d", start+4)
 	return fmt.Sprintf(`(
 	(%[1]s <> '' AND i.group_key = %[1]s)
-	OR (%[2]s <> '' AND EXISTS (
-		SELECT 1 FROM signals group_signal
-		WHERE group_signal.incident_id = i.id AND group_signal.namespace = %[2]s
+	OR (i.target_id = %[5]s AND (
+		(%[2]s <> '' AND EXISTS (
+			SELECT 1 FROM signals group_signal
+			WHERE group_signal.incident_id = i.id AND group_signal.namespace = %[2]s
+		))
+		OR (%[3]s <> '' AND EXISTS (
+			SELECT 1 FROM signals group_signal
+			WHERE group_signal.incident_id = i.id AND group_signal.workload = %[3]s
+		))
+		OR (%[4]s <> '' AND EXISTS (
+			SELECT 1 FROM signals group_signal
+			WHERE group_signal.incident_id = i.id AND group_signal.node = %[4]s
+		))
 	))
-	OR (%[3]s <> '' AND EXISTS (
-		SELECT 1 FROM signals group_signal
-		WHERE group_signal.incident_id = i.id AND group_signal.workload = %[3]s
-	))
-	OR (%[4]s <> '' AND EXISTS (
-		SELECT 1 FROM signals group_signal
-		WHERE group_signal.incident_id = i.id AND group_signal.node = %[4]s
-	))
-)`, groupKey, namespace, workload, node)
+)`, groupKey, namespace, workload, node, target)
 }
 
 func newID(prefix string) string {
@@ -448,7 +451,7 @@ func (p *Postgres) FindGroupIncident(ctx context.Context, alert AlertInput, grou
 			AND `+incidentGroupMatchSQL(2)+`
 		ORDER BY i.last_signal_at DESC, i.opened_at DESC, i.id DESC
 		LIMIT 1
-	`, since, groupKey, alert.Namespace, alert.Workload, alert.Node))
+	`, since, groupKey, alert.Namespace, alert.Workload, alert.Node, alert.TargetID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Incident{}, ErrNotFound
 	}
@@ -464,7 +467,7 @@ func (p *Postgres) FindPreviousIncident(ctx context.Context, alert AlertInput, g
 			AND (i.sealed_at IS NOT NULL OR i.closed_at IS NOT NULL)
 		ORDER BY COALESCE(i.closed_at, i.sealed_at, i.last_signal_at) DESC, i.id DESC
 		LIMIT 1
-	`, groupKey, alert.Namespace, alert.Workload, alert.Node))
+	`, groupKey, alert.Namespace, alert.Workload, alert.Node, alert.TargetID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Incident{}, ErrNotFound
 	}

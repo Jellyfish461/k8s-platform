@@ -20,7 +20,14 @@ func (r podLocationResolver) ResolvePod(
 ) (string, string, error) {
 	targetID = strings.TrimSpace(targetID)
 	if targetID == "" {
-		targetID = "tgt-business"
+		page, err := r.targets.ListTargets(ctx, store.TargetFilter{Kind: "cluster", Page: 1, PageSize: 2})
+		if err != nil {
+			return "", "", fmt.Errorf("list cluster targets: %w", err)
+		}
+		if len(page.Items) != 1 || page.Total != 1 {
+			return "", "", fmt.Errorf("cluster target is ambiguous; target_id is required")
+		}
+		targetID = page.Items[0].ID
 	}
 	target, err := r.targets.GetTarget(ctx, targetID)
 	if err != nil {
@@ -32,7 +39,7 @@ func (r podLocationResolver) ResolvePod(
 	if strings.TrimSpace(target.KubeconfigPath) == "" {
 		return "", "", fmt.Errorf("target %s has no kubeconfig path", targetID)
 	}
-	metadata, err := r.pods.Resolve(ctx, target.KubeconfigPath, namespace, pod)
+	metadata, err := r.pods.Resolve(ctx, target.KubeconfigPath, namespace, pod, target.KubeContext)
 	if err != nil {
 		return "", "", err
 	}

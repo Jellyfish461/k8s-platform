@@ -11,6 +11,7 @@ import (
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/operations"
+	"k8s-platform/internal/store"
 	"k8s-platform/internal/teststore"
 )
 
@@ -20,13 +21,13 @@ type fakeResourceProvider struct {
 	kubeconfig     string
 }
 
-func (f *fakeResourceProvider) GetResource(_ context.Context, kubeconfigPath, _, _, _ string) (kube.ResourceResult, error) {
+func (f *fakeResourceProvider) GetResource(_ context.Context, kubeconfigPath, _, _, _ string, _ ...string) (kube.ResourceResult, error) {
 	f.getCalled = true
 	f.kubeconfig = kubeconfigPath
 	return kube.ResourceResult{APIVersion: "v1", Kind: "Pod", Metadata: map[string]any{"name": "checkout-api-1"}}, nil
 }
 
-func (f *fakeResourceProvider) DescribeResource(_ context.Context, kubeconfigPath, _, _, _ string) (kube.ResourceDescription, error) {
+func (f *fakeResourceProvider) DescribeResource(_ context.Context, kubeconfigPath, _, _, _ string, _ ...string) (kube.ResourceDescription, error) {
 	f.describeCalled = true
 	f.kubeconfig = kubeconfigPath
 	return kube.ResourceDescription{
@@ -39,7 +40,7 @@ func (f *fakeResourceProvider) DescribeResource(_ context.Context, kubeconfigPat
 func newResourceMCP(t *testing.T) (http.Handler, *mcpFixture, *fakeResourceProvider, *auth.SessionSigner) {
 	t.Helper()
 	repository := teststore.Repository(t)
-	if err := repository.EnsureBusinessTarget(context.Background(), "/tmp/business-kubeconfig", "", ""); err != nil {
+	if err := repository.EnsureClusterTarget(context.Background(), store.BootstrapClusterTarget{ID: "tgt-business", Name: "business", KubeconfigPath: "/tmp/business-kubeconfig"}); err != nil {
 		t.Fatalf("ensure business target: %v", err)
 	}
 	repo := &mcpFixture{Postgres: repository}
@@ -146,6 +147,77 @@ func TestMCPDiagnoseModeRejectsWriteTool(t *testing.T) {
 	if operation.Tool != "delete_pod" || operation.Status != "failed" || operation.Initiator != "agent:conv-diagnose" ||
 		operation.GuardrailStatus != operations.GuardrailRejected || operation.GuardrailReason == "" {
 		t.Fatalf("rejected write audit mismatch: %+v", operation)
+	}
+}
+
+func TestMCPResourceToolUsesSessionScopeWhenTargetOmitted(t *testing.T) {
+	handler, _, resources, signer := newResourceMCP(t)
+	token, _, err := signer.Sign(auth.SessionIdentity{
+		ConversationID: "conv-scoped",
+		UserID:         "viewer-1",
+		Mode:           auth.SessionModeChat,
+		Scope:          auth.SessionScope{TargetID: "tgt-business", Namespace: "business"},
+	})
+	if err != nil {
+		t.Fatalf("sign scoped token: %v", err)
+	}
+
+	call := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"get_resource","arguments":{"kind":"pod","name":"checkout-api-1","namespace":"business"}}}`)
+	if call.Code != http.StatusOK {
+		t.Fatalf("get_resource status = %d", call.Code)
+	}
+	var result toolResult
+	if err := json.Unmarshal(decodeRPC(t, call).Result, &result); err != nil {
+		t.Fatalf("decode scoped tool result: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("scoped get_resource failed: %+v", result.Content)
+	}
+	if !resources.getCalled || resources.kubeconfig != "/tmp/business-kubeconfig" {
+		t.Fatalf("scope target was not used: %+v", resources)
+	}
+}
+
+func TestMCPResourceToolReturnsCandidatesWhenScopeIsAmbiguous(t *testing.T) {
+	handler, repo, _, signer := newResourceMCP(t)
+	if _, err := repo.CreateTarget(context.Background(), store.TargetInput{
+		Name: "second", Kind: "cluster", KubeconfigPath: "/tmp/second-kubeconfig",
+	}); err != nil {
+		t.Fatalf("create second target: %v", err)
+	}
+	token, _, err := signer.Sign(auth.SessionIdentity{
+		ConversationID: "conv-unscoped", UserID: "viewer-1", Mode: auth.SessionModeChat,
+	})
+	if err != nil {
+		t.Fatalf("sign unscoped token: %v", err)
+	}
+
+	call := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"get_resource","arguments":{"kind":"pod","name":"checkout-api-1","namespace":"business"}}}`)
+	var result toolResult
+	if err := json.Unmarshal(decodeRPC(t, call).Result, &result); err != nil {
+		t.Fatalf("decode ambiguous result: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("candidate result should not be an error: %+v", result.Content)
+	}
+	var scoped struct {
+		Data struct {
+			Status     string              `json:"status"`
+			Candidates []map[string]string `json:"candidates"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(mustRawJSON(t, result.StructuredContent), &scoped); err != nil {
+		t.Fatalf("decode candidate data: %v", err)
+	}
+	if scoped.Data.Status != "needs_target" || len(scoped.Data.Candidates) != 2 {
+		t.Fatalf("unexpected candidate result: %+v", scoped)
+	}
+	ids := map[string]bool{}
+	for _, candidate := range scoped.Data.Candidates {
+		ids[candidate["id"]] = true
+	}
+	if !ids["tgt-business"] {
+		t.Fatalf("candidate list missing scoped target: %+v", scoped.Data.Candidates)
 	}
 }
 

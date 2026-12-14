@@ -123,6 +123,7 @@ func (s *Service) ingestAlert(ctx context.Context, alert store.AlertInput) (stor
 	if strings.TrimSpace(alert.Fingerprint) == "" {
 		return store.AlertIngest{}, errors.New("alert fingerprint is required")
 	}
+	alert.Fingerprint = ScopedFingerprint(alert.TargetID, alert.Fingerprint)
 	if alert.Status == "resolved" {
 		result, err := s.repo.IngestAlert(ctx, alert)
 		if err == nil {
@@ -141,7 +142,7 @@ func (s *Service) ingestAlert(ctx context.Context, alert store.AlertInput) (stor
 	alert.Status = "firing"
 	alert.Severity = s.cfg.NormalizeSeverity(alert.Severity)
 	if strings.TrimSpace(alert.GroupKey) == "" {
-		alert.GroupKey = GroupKey(alert.Namespace, alert.Workload, alert.Node, alert.Name)
+		alert.GroupKey = GroupKey(alert.TargetID, alert.Namespace, alert.Workload, alert.Node, alert.Name)
 	}
 
 	if result, ok, err := s.ingestFromWindow(ctx, alert, now); err != nil {
@@ -200,11 +201,12 @@ func (s *Service) ingestEvent(ctx context.Context, event store.AlertInput) (stor
 	if strings.TrimSpace(event.Fingerprint) == "" {
 		return store.AlertIngest{}, errors.New("event fingerprint is required")
 	}
+	event.Fingerprint = ScopedFingerprint(event.TargetID, event.Fingerprint)
 	event = s.enrichAlertLocation(ctx, event)
 	event.Kind = "event"
 	event.Source = "kubernetes"
 	if strings.TrimSpace(event.GroupKey) == "" {
-		event.GroupKey = GroupKey(event.Namespace, event.Workload, event.Node, event.Name)
+		event.GroupKey = GroupKey(event.TargetID, event.Namespace, event.Workload, event.Node, event.Name)
 	}
 	if event.Count < 1 {
 		event.Count = 1
@@ -220,7 +222,7 @@ func (s *Service) ingestEvent(ctx context.Context, event store.AlertInput) (stor
 	}
 	event.Severity = s.cfg.NormalizeSeverity(event.Severity)
 	if strings.TrimSpace(event.GroupKey) == "" {
-		event.GroupKey = GroupKey(event.Namespace, event.Workload, event.Node, event.Name)
+		event.GroupKey = GroupKey(event.TargetID, event.Namespace, event.Workload, event.Node, event.Name)
 	}
 
 	active, err := s.repo.FindActiveSignal(ctx, event.Fingerprint)
@@ -521,7 +523,7 @@ func (s *Service) enrichAlertLocation(ctx context.Context, alert store.AlertInpu
 		changed = true
 	}
 	if changed {
-		alert.GroupKey = GroupKey(alert.Namespace, alert.Workload, alert.Node, alert.Name)
+		alert.GroupKey = GroupKey(alert.TargetID, alert.Namespace, alert.Workload, alert.Node, alert.Name)
 	}
 	return alert
 }

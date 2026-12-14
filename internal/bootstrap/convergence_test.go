@@ -21,7 +21,7 @@ type fixedBootstrapClients struct {
 	client kubernetes.Interface
 }
 
-func (p fixedBootstrapClients) Client(string) (kubernetes.Interface, error) {
+func (p fixedBootstrapClients) Client(string, ...string) (kubernetes.Interface, error) {
 	return p.client, nil
 }
 
@@ -54,7 +54,7 @@ func TestConvergenceAssemblyAndBuiltInSuppression(t *testing.T) {
 	if diagnosisCount == 0 || suppressionCount != 2 {
 		t.Fatalf("seeded rules = diagnosis %d, suppression %d", diagnosisCount, suppressionCount)
 	}
-	if err := repository.EnsureBusinessTarget(ctx, "/tmp/fake-kubeconfig", "", ""); err != nil {
+	if err := repository.EnsureClusterTarget(ctx, store.BootstrapClusterTarget{ID: "tgt-business", Name: "business", KubeconfigPath: "/tmp/fake-kubeconfig"}); err != nil {
 		t.Fatalf("ensure business target: %v", err)
 	}
 

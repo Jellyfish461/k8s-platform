@@ -17,6 +17,10 @@ type CredentialProvider interface {
 	Credentials(ctx context.Context, target store.Target) (Credentials, error)
 }
 
+type TargetLookup interface {
+	GetTarget(ctx context.Context, id string) (store.Target, error)
+}
+
 type Collector interface {
 	Name() string
 	Collect(ctx context.Context, target store.Target, credentials Credentials) ([]store.TargetCheck, map[string]any, error)

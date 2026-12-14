@@ -250,7 +250,7 @@ func TestAlertmanagerWebhookCreatesIncidentAndSignal(t *testing.T) {
 	if len(detail.Signals) != 1 {
 		t.Fatalf("detail signals = %d, want 1", len(detail.Signals))
 	}
-	if detail.Signals[0].Kind != "alert" || detail.Signals[0].Fingerprint != "fp-crashloop" {
+	if detail.Signals[0].Kind != "alert" || detail.Signals[0].Fingerprint != "tgt-business:fp-crashloop" {
 		t.Fatalf("unexpected signal: %+v", detail.Signals[0])
 	}
 	if detail.Signals[0].Labels["severity"] != "critical" {
@@ -339,7 +339,7 @@ func TestAlertmanagerConvergenceScenarios(t *testing.T) {
 	if detail.Incident.Severity != "critical" {
 		t.Fatalf("derived incident severity = %q, want critical", detail.Incident.Severity)
 	}
-	if detail.Incident.GroupKey != "business/checkout-api" {
+	if detail.Incident.GroupKey != "tgt-business|business/checkout-api" {
 		t.Fatalf("group key = %q", detail.Incident.GroupKey)
 	}
 
@@ -482,6 +482,7 @@ func TestKubernetesWarningEventGroupsWithAlertAndSyncsCount(t *testing.T) {
 		Namespace:   "business",
 		Workload:    "checkout-api",
 		Pod:         "checkout-api-1",
+		TargetID:    "tgt-business",
 		StartsAt:    start.Add(time.Second),
 		LastSeen:    start.Add(2 * time.Second),
 		Labels:      map[string]string{"event_reason": "BackOff"},
@@ -789,6 +790,7 @@ kb_refs:
 		InternalToken: harness.internalToken,
 		SessionSigner: harness.sessionSigner,
 		Converger:     converger,
+		Targets:       targets.NewService(harness.repo, fixedTargetProvider{client: fake.NewSimpleClientset()}, nil),
 	})
 
 	response := postAlertFixture(t, router, alertFixture{
@@ -1074,7 +1076,7 @@ func newTestHarness(t *testing.T, tokenTTL time.Duration, initialTime time.Time)
 		t.Fatalf("assemble convergence: %v", err)
 	}
 	converger := convergenceAssembly.Service
-	if err := repository.EnsureBusinessTarget(context.Background(), "/run/secrets/kubeconfig", "", ""); err != nil {
+	if err := repository.EnsureClusterTarget(context.Background(), store.BootstrapClusterTarget{ID: "tgt-business", Name: "business", KubeconfigPath: "/run/secrets/kubeconfig"}); err != nil {
 		t.Fatalf("ensure business target: %v", err)
 	}
 	targetService := targets.NewService(repository, fixedTargetProvider{client: kubeClient}, nil)

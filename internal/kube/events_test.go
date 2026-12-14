@@ -19,7 +19,7 @@ type fixedProvider struct {
 	client kubernetes.Interface
 }
 
-func (p fixedProvider) Client(string) (kubernetes.Interface, error) {
+func (p fixedProvider) Client(string, ...string) (kubernetes.Interface, error) {
 	return p.client, nil
 }
 

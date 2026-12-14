@@ -7,21 +7,32 @@ import (
 	"testing"
 )
 
-func TestLoadRESTConfigUsesBusinessContext(t *testing.T) {
+func TestLoadRESTConfigUsesCurrentContext(t *testing.T) {
 	path := writeKubeconfig(t, "other", true)
 	config, err := loadRESTConfig(path)
 	if err != nil {
 		t.Fatalf("load REST config: %v", err)
 	}
-	if config.Host != "https://business.example.invalid:6443" {
-		t.Fatalf("host = %q, want business cluster", config.Host)
+	if config.Host != "https://other.example.invalid:6443" {
+		t.Fatalf("host = %q, want current context", config.Host)
 	}
 }
 
-func TestLoadRESTConfigRequiresBusinessContext(t *testing.T) {
+func TestLoadRESTConfigUsesExplicitContext(t *testing.T) {
+	path := writeKubeconfig(t, "other", true)
+	config, err := loadRESTConfig(path, "k8s-business")
+	if err != nil {
+		t.Fatalf("load REST config: %v", err)
+	}
+	if config.Host != "https://business.example.invalid:6443" {
+		t.Fatalf("host = %q, want explicit context", config.Host)
+	}
+}
+
+func TestLoadRESTConfigReportsMissingExplicitContext(t *testing.T) {
 	path := writeKubeconfig(t, "other", false)
-	if _, err := loadRESTConfig(path); err == nil || !strings.Contains(err.Error(), BusinessContext) {
-		t.Fatalf("error = %v, want missing context %s", err, BusinessContext)
+	if _, err := loadRESTConfig(path, "missing"); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("error = %v, want missing context name", err)
 	}
 }
 

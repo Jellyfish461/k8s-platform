@@ -188,7 +188,7 @@ func operationResponse(operation store.Operation, message string, requiresApprov
 }
 
 func (s *Server) resolveWriteTarget(ctx context.Context, targetID string) (store.Target, error) {
-	return resolveClusterTarget(ctx, s.opts.Targets, targetID)
+	return resolveClusterTarget(ctx, s.opts.Targets, s.effectiveTargetID(ctx, targetID))
 }
 
 func (s *Server) handleInternalExecute(w http.ResponseWriter, r *http.Request) {
@@ -293,8 +293,9 @@ func (s *Server) prepareExecution(ctx context.Context, operation store.Operation
 		return nil, err
 	}
 	return &kube.ExecutionRequest{
-		Tool:       operation.Tool,
-		Kubeconfig: target.KubeconfigPath,
-		Params:     operation.Params,
+		Tool:        operation.Tool,
+		Kubeconfig:  target.KubeconfigPath,
+		KubeContext: target.KubeContext,
+		Params:      operation.Params,
 	}, nil
 }

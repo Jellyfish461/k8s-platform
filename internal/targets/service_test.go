@@ -66,11 +66,12 @@ func TestValidateInput(t *testing.T) {
 		{
 			name: "valid middleware",
 			input: store.TargetInput{
-				Name:    "cache",
-				Kind:    "middleware",
-				Type:    "redis",
-				Address: "redis.middleware.svc",
-				Port:    6379,
+				Name:      "cache",
+				Kind:      "middleware",
+				ClusterID: "tgt-business",
+				Type:      "redis",
+				Address:   "redis.middleware.svc",
+				Port:      6379,
 				SecretRef: &store.TargetSecretRef{
 					Namespace: "middleware",
 					Name:      "redis-auth",

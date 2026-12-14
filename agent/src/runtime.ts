@@ -65,6 +65,12 @@ const IDLE_SESSION_MS = Number.parseInt(process.env.AGENT_SESSION_IDLE_TIMEOUT ?
 const RUN_TIMEOUT_MS = Number.parseInt(process.env.AGENT_RUN_TIMEOUT ?? "180000", 10);
 const MAX_TOOL_CALLS = Number.parseInt(process.env.AGENT_MAX_TOOL_CALLS ?? "20", 10);
 
+export const COMPACTION_SETTINGS = {
+  enabled: true,
+  reserveTokens: 16_384,
+  keepRecentTokens: 20_000,
+};
+
 const sessions = new Map<string, ConversationSession>();
 const runs = new Map<string, AgentRun>();
 
@@ -163,7 +169,7 @@ async function createSession(request: RunRequest): Promise<ConversationSession> 
   const resourceLoader = new DefaultResourceLoader({
     cwd: workspace,
     agentDir,
-    settingsManager: SettingsManager.inMemory({ compaction: { enabled: false } }, { projectTrusted: false }),
+    settingsManager: SettingsManager.inMemory({ compaction: COMPACTION_SETTINGS }, { projectTrusted: false }),
     extensionFactories: [
       async (pi) => {
         pi.registerMcpServer("platform", {
@@ -194,7 +200,7 @@ async function createSession(request: RunRequest): Promise<ConversationSession> 
     noTools: "builtin",
     resourceLoader,
     sessionManager,
-    settingsManager: SettingsManager.inMemory({ compaction: { enabled: false } }, { projectTrusted: false }),
+    settingsManager: SettingsManager.inMemory({ compaction: COMPACTION_SETTINGS }, { projectTrusted: false }),
   });
   await session.bindExtensions({});
   const nonMcpTool = session.getActiveToolNames().find((name) => !name.startsWith("mcp__platform__"));
@@ -243,9 +249,19 @@ function systemPrompt(request: RunRequest): string {
     `- ${knowledge.ref}: ${knowledge.body ?? "SOP 正文暂不可用"}`,
   );
   const page = context.page_context as Record<string, unknown> | undefined;
+  const scope = request.scope ?? context.scope;
+  const scopeLines = scope ? [
+    `当前作用域: 目标 ${scope.target_id ?? "未指定"} / 命名空间 ${scope.namespace ?? "未指定"}${scope.incident_id ? ` / 故障 ${scope.incident_id}` : ""}`,
+    "调用工具省略 target_id 时，平台会落在当前作用域目标；若作用域不唯一，工具会返回候选列表，应先向用户确认一次。",
+  ] : [];
+  const targetLines = (context.targets ?? []).map((target) =>
+    `- ${target.id} ${target.name}（${target.kind}${target.type ? `/${target.type}` : ""}，${target.status}）`,
+  );
   const contextLines = [
-    `目标清单: ${context.targets?.length ? context.targets.join("、") : "暂无"}`,
+    `目标清单: ${targetLines.length ? "" : "暂无"}`,
+    ...targetLines,
     `近期命名空间: ${context.namespaces?.length ? context.namespaces.join("、") : "暂无"}`,
+    ...scopeLines,
     `页面: ${page?.page_title ?? "全局工作台"}${page?.route ? ` (${page.route})` : ""}`,
     ...(page?.summary ? [`页面摘要: ${String(page.summary)}`] : []),
     ...(incidentLines.length ? [`当前故障:`, ...incidentLines] : []),

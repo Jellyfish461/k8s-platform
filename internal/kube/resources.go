@@ -47,7 +47,7 @@ var clusterScopedKinds = map[string]struct{}{
 	"clusterrolebindings": {},
 }
 
-func (f *ClientFactory) DynamicClient(kubeconfigPath string) (dynamic.Interface, error) {
+func (f *ClientFactory) DynamicClient(kubeconfigPath string, contextName ...string) (dynamic.Interface, error) {
 	path := strings.TrimSpace(kubeconfigPath)
 	if path == "" {
 		return nil, fmt.Errorf("kubeconfig path is empty")
@@ -57,12 +57,13 @@ func (f *ClientFactory) DynamicClient(kubeconfigPath string) (dynamic.Interface,
 		return nil, err
 	}
 
+	key := kubeconfigCacheKey(path, contextName...)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if cached, ok := f.dynamics[path]; ok && cached.modTime.Equal(info.modTime) && cached.size == info.size {
+	if cached, ok := f.dynamics[key]; ok && cached.modTime.Equal(info.modTime) && cached.size == info.size {
 		return cached.client, nil
 	}
-	config, err := loadRESTConfig(path)
+	config, err := loadRESTConfig(path, contextName...)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +71,7 @@ func (f *ClientFactory) DynamicClient(kubeconfigPath string) (dynamic.Interface,
 	if err != nil {
 		return nil, fmt.Errorf("create dynamic Kubernetes client: %w", err)
 	}
-	f.dynamics[path] = cachedDynamicClient{client: client, modTime: info.modTime, size: info.size}
+	f.dynamics[key] = cachedDynamicClient{client: client, modTime: info.modTime, size: info.size}
 	return client, nil
 }
 
@@ -83,10 +84,14 @@ func kubeconfigStat(path string) (kubeconfigInfo, error) {
 }
 
 type ResourceService struct {
-	clients *ClientFactory
+	clients DynamicClientProvider
 }
 
-func NewResourceService(clients *ClientFactory) *ResourceService {
+type DynamicClientProvider interface {
+	DynamicClient(kubeconfigPath string, contextName ...string) (dynamic.Interface, error)
+}
+
+func NewResourceService(clients DynamicClientProvider) *ResourceService {
 	return &ResourceService{clients: clients}
 }
 
@@ -104,16 +109,16 @@ type ResourceDescription struct {
 	Events      []ResourceResult `json:"events,omitempty"`
 }
 
-func (s *ResourceService) GetResource(ctx context.Context, kubeconfigPath, namespace, kind, name string) (ResourceResult, error) {
-	object, err := s.getObject(ctx, kubeconfigPath, namespace, kind, name)
+func (s *ResourceService) GetResource(ctx context.Context, kubeconfigPath, namespace, kind, name string, contextName ...string) (ResourceResult, error) {
+	object, err := s.getObject(ctx, kubeconfigPath, namespace, kind, name, contextName...)
 	if err != nil {
 		return ResourceResult{}, err
 	}
 	return resourceResult(object)
 }
 
-func (s *ResourceService) DescribeResource(ctx context.Context, kubeconfigPath, namespace, kind, name string) (ResourceDescription, error) {
-	object, err := s.getObject(ctx, kubeconfigPath, namespace, kind, name)
+func (s *ResourceService) DescribeResource(ctx context.Context, kubeconfigPath, namespace, kind, name string, contextName ...string) (ResourceDescription, error) {
+	object, err := s.getObject(ctx, kubeconfigPath, namespace, kind, name, contextName...)
 	if err != nil {
 		return ResourceDescription{}, err
 	}
@@ -122,7 +127,7 @@ func (s *ResourceService) DescribeResource(ctx context.Context, kubeconfigPath, 
 		return ResourceDescription{}, err
 	}
 	description := ResourceDescription{Resource: resource, RelatedPods: []ResourceResult{}, Events: []ResourceResult{}}
-	client, err := s.clients.DynamicClient(kubeconfigPath)
+	client, err := s.clients.DynamicClient(kubeconfigPath, contextName...)
 	if err != nil {
 		return description, nil
 	}
@@ -138,7 +143,7 @@ func (s *ResourceService) DescribeResource(ctx context.Context, kubeconfigPath, 
 	return description, nil
 }
 
-func (s *ResourceService) getObject(ctx context.Context, kubeconfigPath, namespace, kind, name string) (map[string]any, error) {
+func (s *ResourceService) getObject(ctx context.Context, kubeconfigPath, namespace, kind, name string, contextName ...string) (map[string]any, error) {
 	ctx, cancel := context.WithTimeout(ctx, resourceTimeout)
 	defer cancel()
 
@@ -149,7 +154,7 @@ func (s *ResourceService) getObject(ctx context.Context, kubeconfigPath, namespa
 	if err := validateResourceTarget(namespace, clusterScoped); err != nil {
 		return nil, err
 	}
-	client, err := s.clients.DynamicClient(kubeconfigPath)
+	client, err := s.clients.DynamicClient(kubeconfigPath, contextName...)
 	if err != nil {
 		return nil, err
 	}

@@ -17,9 +17,10 @@ import (
 )
 
 type ExecutionRequest struct {
-	Tool       string          `json:"tool"`
-	Kubeconfig string          `json:"kubeconfig"`
-	Params     json.RawMessage `json:"params"`
+	Tool        string          `json:"tool"`
+	Kubeconfig  string          `json:"kubeconfig"`
+	KubeContext string          `json:"kube_context"`
+	Params      json.RawMessage `json:"params"`
 }
 
 type ExecutionResult struct {
@@ -63,7 +64,7 @@ func (e *KubernetesOperationExecutor) Execute(ctx context.Context, request Execu
 	if definition.Executor == nil {
 		return ExecutionResult{}, fmt.Errorf("工具 %s 没有执行器", request.Tool)
 	}
-	outcome, execErr := definition.Executor(ctx, e, request.Kubeconfig, request.Params)
+	outcome, execErr := definition.Executor(ctx, e, request.Kubeconfig, request.KubeContext, request.Params)
 	if execErr != nil {
 		return ExecutionResult{}, execErr
 	}
@@ -231,6 +232,7 @@ func (e *KubernetesOperationExecutor) exec(
 	ctx context.Context,
 	client kubernetes.Interface,
 	kubeconfig string,
+	kubeContext string,
 	params executionParams,
 ) (ExecutionResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -246,7 +248,7 @@ func (e *KubernetesOperationExecutor) exec(
 		}
 		container = pod.Spec.Containers[0].Name
 	}
-	output, err := executePodCommand(ctx, e.clients, client, kubeconfig, params.Namespace, params.Pod, container, params.Command)
+	output, err := executePodCommand(ctx, e.clients, client, kubeconfig, kubeContext, params.Namespace, params.Pod, container, params.Command)
 	if err != nil {
 		return ExecutionResult{}, err
 	}

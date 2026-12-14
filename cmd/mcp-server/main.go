@@ -89,7 +89,6 @@ func run() error {
 
 	observability := obs.NewService(repository, repository)
 	kubeClients := kube.NewClientFactory()
-	businessKubeconfig := env("PLATFORM_BUSINESS_KUBECONFIG", "/run/secrets/kubeconfig")
 	secretCacheTTL, err := time.ParseDuration(env("MIDDLEWARE_SECRET_CACHE_TTL", "30s"))
 	if err != nil {
 		return fmt.Errorf("parse MIDDLEWARE_SECRET_CACHE_TTL: %w", err)
@@ -98,11 +97,11 @@ func run() error {
 		return fmt.Errorf("MIDDLEWARE_SECRET_CACHE_TTL must be positive")
 	}
 	middlewareManager := middleware.NewManager(
-		middleware.NewSecretCredentialProvider(kubeClients, businessKubeconfig, secretCacheTTL),
+		middleware.NewSecretCredentialProvider(kubeClients, repository, secretCacheTTL),
 		middleware.NewRedisCollector(),
 		middleware.NewKafkaCollector(),
 		middleware.NewMySQLCollector(),
-		middleware.NewNginxCollector(kube.NewNginxConfigTestService(kubeClients), businessKubeconfig),
+		middleware.NewNginxCollector(kube.NewNginxConfigTestService(kubeClients), repository),
 	)
 	targetService := targets.NewService(repository, kubeClients, slog.Default(), targets.WithMiddleware(middlewareManager))
 	var embedder knowledge.Embedder

@@ -371,6 +371,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/targets/{targetId}/alert-ingress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                targetId: components["parameters"]["TargetId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 轮换目标专属告警入站凭据（仅 admin） */
+        post: operations["rotateTargetAlertIngress"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/targets/{targetId}/status": {
         parameters: {
             query?: never;
@@ -937,6 +956,17 @@ export interface components {
             /** @example /run/secrets/kubeconfig */
             kubeconfig_path?: string;
             /**
+             * @description 留空时使用 kubeconfig 的 current-context。
+             * @example k8s-business
+             */
+            kube_context?: string;
+            /** @description middleware 目标所属的 cluster 目标。 */
+            cluster_id?: string;
+            /** @description cluster 目标专属的告警入站路径；仅 cluster 目标返回。 */
+            alert_ingress_path?: string;
+            /** @description 是否已配置告警入站凭据；不返回凭据本身。 */
+            alert_ingress_configured?: boolean;
+            /**
              * Format: uri
              * @example https://prometheus.example.com
              */
@@ -967,6 +997,8 @@ export interface components {
             port?: number;
             secret_ref?: components["schemas"]["TargetSecretRef"];
             kubeconfig_path?: string;
+            kube_context?: string;
+            cluster_id?: string;
             /** Format: uri */
             prometheus_url?: string;
             /** Format: uri */
@@ -980,6 +1012,13 @@ export interface components {
             total: number;
             page: number;
             page_size: number;
+        };
+        TargetAlertIngress: {
+            target_id: string;
+            alert_ingress_path: string;
+            /** @description 明文凭据只在此响应中出现一次。 */
+            alert_ingress_token: string;
+            alert_ingress_configured: boolean;
         };
         TargetCheck: {
             /** @example memory_used_ratio */
@@ -1528,6 +1567,12 @@ export interface components {
             /** @example 当前针对故障 inc-20261208-0042 */
             summary?: string;
         };
+        /** @description 会话或运行的作用域。目标必须是 cluster 目标；未显式指定时由页面上下文、会话与唯一候选依次补齐。 */
+        Scope: {
+            target_id?: string;
+            namespace?: string;
+            incident_id?: string;
+        };
         Conversation: {
             /** @example conv-20261208-03 */
             id: string;
@@ -1536,6 +1581,7 @@ export interface components {
             user_id: string;
             mode: components["schemas"]["RunMode"];
             page_context?: components["schemas"]["PageContext"];
+            scope?: components["schemas"]["Scope"];
             status: components["schemas"]["ConversationStatus"];
             /** Format: date-time */
             created_at: string;
@@ -1556,6 +1602,7 @@ export interface components {
             title?: string;
             mode?: components["schemas"]["RunMode"];
             page_context?: components["schemas"]["PageContext"];
+            scope?: components["schemas"]["Scope"];
         };
         ToolCall: {
             /** @example tc-001 */
@@ -1620,6 +1667,7 @@ export interface components {
             mode: components["schemas"]["RunMode"];
             prompt: string;
             page_context?: components["schemas"]["PageContext"];
+            scope?: components["schemas"]["Scope"];
             /** @description diagnose 模式必填；chat 模式在故障页打开时自动带上。 */
             incident_id?: string;
         };
@@ -1632,6 +1680,7 @@ export interface components {
             user_role?: string;
             incident_id?: string;
             page_context?: components["schemas"]["PageContext"];
+            scope?: components["schemas"]["Scope"];
             context?: components["schemas"]["AgentRunContext"];
             mcp_token: string;
             /** Format: date-time */
@@ -1639,10 +1688,18 @@ export interface components {
             previous?: components["schemas"]["AgentPreviousTurn"][];
         };
         AgentRunContext: {
-            targets?: string[];
+            targets?: components["schemas"]["AgentTargetPrompt"][];
             namespaces?: string[];
             incident?: components["schemas"]["AgentIncidentPrompt"];
             page_context?: unknown;
+            scope?: components["schemas"]["Scope"];
+        };
+        AgentTargetPrompt: {
+            id: string;
+            name: string;
+            kind: string;
+            type?: string;
+            status: string;
         };
         AgentIncidentPrompt: {
             id: string;
@@ -2615,6 +2672,31 @@ export interface operations {
                     "application/json": components["schemas"]["TargetConnectionResult"];
                 };
             };
+        };
+    };
+    rotateTargetAlertIngress: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                targetId: components["parameters"]["TargetId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 新凭据只返回一次 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetAlertIngress"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
     getTargetStatus: {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 
 import { validateAgentRunRequest } from "../src/api/generated/contracts.js";
-import { jsonContract, normalizeLLMBaseURL } from "../src/runtime.js";
+import { COMPACTION_SETTINGS, jsonContract, normalizeLLMBaseURL } from "../src/runtime.js";
 
 const validRequest = {
   run_id: "run-contract",
@@ -13,7 +13,7 @@ const validRequest = {
   incident_id: "inc-1",
   page_context: { route: "/incidents/inc-1", page_title: "故障详情" },
   context: {
-    targets: ["business"],
+    targets: [{ id: "tgt-business", name: "business", kind: "cluster", status: "connected" }],
     namespaces: ["business"],
     incident: {
       id: "inc-1",
@@ -37,6 +37,11 @@ const validRequest = {
 };
 
 assert.equal(validateAgentRunRequest(validRequest).ok, true);
+assert.deepEqual(COMPACTION_SETTINGS, {
+  enabled: true,
+  reserveTokens: 16_384,
+  keepRecentTokens: 20_000,
+});
 
 assert.equal(normalizeLLMBaseURL(), "https://api.deepseek.com/v1");
 assert.equal(normalizeLLMBaseURL("https://llm.example.invalid"), "https://llm.example.invalid/v1");

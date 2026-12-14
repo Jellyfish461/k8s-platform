@@ -19,8 +19,44 @@ type fixedClientProvider struct {
 	client kubernetes.Interface
 }
 
-func (p fixedClientProvider) Client(string) (kubernetes.Interface, error) {
+func (p fixedClientProvider) Client(string, ...string) (kubernetes.Interface, error) {
 	return p.client, nil
+}
+
+type fixedTargetLookup struct {
+	target store.Target
+}
+
+func (p fixedTargetLookup) GetTarget(context.Context, string) (store.Target, error) {
+	return p.target, nil
+}
+
+type mapClientProvider struct {
+	clients map[string]kubernetes.Interface
+}
+
+func (p mapClientProvider) Client(path string, contextName ...string) (kubernetes.Interface, error) {
+	contextValue := ""
+	if len(contextName) > 0 {
+		contextValue = strings.TrimSpace(contextName[0])
+	}
+	client, ok := p.clients[path+"|"+contextValue]
+	if !ok {
+		return nil, errors.New("missing fake client")
+	}
+	return client, nil
+}
+
+type mapTargetLookup struct {
+	targets map[string]store.Target
+}
+
+func (p mapTargetLookup) GetTarget(_ context.Context, id string) (store.Target, error) {
+	target, ok := p.targets[id]
+	if !ok {
+		return store.Target{}, store.ErrNotFound
+	}
+	return target, nil
 }
 
 type recordedCollector struct {
@@ -50,7 +86,7 @@ var (
 	_ Module = NewRedisCollector()
 	_ Module = NewKafkaCollector()
 	_ Module = NewMySQLCollector()
-	_ Module = NewNginxCollector(nil, "")
+	_ Module = NewNginxCollector(nil, nil)
 )
 
 func TestManagerCollectsFourMiddlewareTypes(t *testing.T) {
@@ -109,9 +145,15 @@ func TestSecretCredentialProviderCachesAndReportsReadableErrors(t *testing.T) {
 		Data:       map[string][]byte{"redis-password": []byte(secret)},
 	})
 	current := time.Now()
-	provider := NewSecretCredentialProvider(fixedClientProvider{client: client}, "/tmp/kubeconfig", time.Minute)
+	provider := NewSecretCredentialProvider(
+		fixedClientProvider{client: client},
+		fixedTargetLookup{target: store.Target{
+			ID: "tgt-cluster", Kind: "cluster", KubeconfigPath: "/tmp/kubeconfig",
+		}},
+		time.Minute,
+	)
 	provider.now = func() time.Time { return current }
-	target := store.Target{SecretRef: &store.TargetSecretRef{
+	target := store.Target{ClusterID: "tgt-cluster", SecretRef: &store.TargetSecretRef{
 		Namespace: "middleware", Name: "middleware-credentials", Keys: []string{"redis-password"},
 	}}
 
@@ -145,5 +187,39 @@ func TestSecretCredentialProviderCachesAndReportsReadableErrors(t *testing.T) {
 	_, err = provider.Credentials(context.Background(), missingSecret)
 	if err == nil || !strings.Contains(err.Error(), "middleware/does-not-exist") {
 		t.Fatalf("missing secret error not readable: %v", err)
+	}
+}
+
+func TestSecretCredentialProviderReadsFromOwningCluster(t *testing.T) {
+	clusterA := k8sfake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "middleware", Name: "shared"},
+		Data:       map[string][]byte{"password": []byte("cluster-a-secret")},
+	})
+	clusterB := k8sfake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "middleware", Name: "shared"},
+		Data:       map[string][]byte{"password": []byte("cluster-b-secret")},
+	})
+	provider := NewSecretCredentialProvider(
+		mapClientProvider{clients: map[string]kubernetes.Interface{
+			"/tmp/a|ctx-a": clusterA,
+			"/tmp/b|ctx-b": clusterB,
+		}},
+		mapTargetLookup{targets: map[string]store.Target{
+			"tgt-a": {ID: "tgt-a", Kind: "cluster", KubeconfigPath: "/tmp/a", KubeContext: "ctx-a"},
+			"tgt-b": {ID: "tgt-b", Kind: "cluster", KubeconfigPath: "/tmp/b", KubeContext: "ctx-b"},
+		}},
+		time.Minute,
+	)
+	for clusterID, expected := range map[string]string{"tgt-a": "cluster-a-secret", "tgt-b": "cluster-b-secret"} {
+		target := store.Target{ID: "mw-" + clusterID, ClusterID: clusterID, SecretRef: &store.TargetSecretRef{
+			Namespace: "middleware", Name: "shared", Keys: []string{"password"},
+		}}
+		credentials, err := provider.Credentials(context.Background(), target)
+		if err != nil {
+			t.Fatalf("credentials for %s: %v", clusterID, err)
+		}
+		if credentials["password"] != expected {
+			t.Fatalf("credentials for %s = %q, want %q", clusterID, credentials["password"], expected)
+		}
 	}
 }

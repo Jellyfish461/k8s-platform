@@ -7,6 +7,7 @@ import (
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/store"
 	"strings"
+	"time"
 )
 
 func (s *Server) getOperation(ctx context.Context, args getOperationArguments, _ string) (any, string, error) {
@@ -122,6 +123,31 @@ type targetStatusArguments struct {
 	TargetID string `json:"target_id"`
 }
 
+type listTargetsArguments struct {
+	Kind     string `json:"kind"`
+	Type     string `json:"type"`
+	Status   string `json:"status"`
+	Page     int    `json:"page"`
+	PageSize int    `json:"page_size"`
+}
+
+type targetSummary struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Kind          string `json:"kind"`
+	Type          string `json:"type,omitempty"`
+	Status        string `json:"status"`
+	LastCheckedAt string `json:"last_checked_at,omitempty"`
+	LastError     string `json:"last_error,omitempty"`
+}
+
+type targetSummaryPage struct {
+	Items    []targetSummary `json:"items"`
+	Total    int             `json:"total"`
+	Page     int             `json:"page"`
+	PageSize int             `json:"page_size"`
+}
+
 type resourceToolArguments struct {
 	TargetID   string `json:"target_id"`
 	IncidentID string `json:"incident_id"`
@@ -194,6 +220,43 @@ func (s *Server) getTargetStatusToolCall(ctx context.Context, args targetStatusA
 		return nil, "", err
 	}
 	return status, summary, nil
+}
+
+func (s *Server) listTargetsToolCall(ctx context.Context, args listTargetsArguments, _ string) (any, string, error) {
+	if s.opts.Targets == nil {
+		return nil, "", fmt.Errorf("目标服务未配置")
+	}
+	page, err := s.opts.Targets.ListTargets(ctx, store.TargetFilter{
+		Kind:     strings.TrimSpace(args.Kind),
+		Type:     strings.TrimSpace(args.Type),
+		Status:   strings.TrimSpace(args.Status),
+		Page:     args.Page,
+		PageSize: args.PageSize,
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("读取目标列表失败")
+	}
+	result := targetSummaryPage{
+		Items:    make([]targetSummary, 0, len(page.Items)),
+		Total:    page.Total,
+		Page:     page.Page,
+		PageSize: page.PageSize,
+	}
+	for _, target := range page.Items {
+		summary := targetSummary{
+			ID:        target.ID,
+			Name:      target.Name,
+			Kind:      target.Kind,
+			Type:      target.Type,
+			Status:    target.Status,
+			LastError: target.LastError,
+		}
+		if target.LastCheckedAt != nil {
+			summary.LastCheckedAt = target.LastCheckedAt.UTC().Format(time.RFC3339)
+		}
+		result.Items = append(result.Items, summary)
+	}
+	return result, fmt.Sprintf("返回 %d 个目标（共 %d 个）", len(result.Items), result.Total), nil
 }
 
 func (s *Server) readResource(ctx context.Context, name string, args resourceToolArguments, operationID string) (any, string, error) {

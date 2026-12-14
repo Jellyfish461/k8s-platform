@@ -71,7 +71,7 @@ func (w *EventWatcher) Run(ctx context.Context, target store.Target) error {
 	if target.Kind != "cluster" || strings.TrimSpace(target.KubeconfigPath) == "" {
 		return nil
 	}
-	client, err := w.clients.Client(target.KubeconfigPath)
+	client, err := w.clients.Client(target.KubeconfigPath, target.KubeContext)
 	if err != nil {
 		return err
 	}
@@ -159,7 +159,7 @@ func eventInput(
 
 	var metadata PodMetadata
 	if involved.Kind == "Pod" && resolver != nil {
-		resolved, err := resolver.Resolve(ctx, target.KubeconfigPath, namespace, involved.Name)
+		resolved, err := resolver.Resolve(ctx, target.KubeconfigPath, namespace, involved.Name, target.KubeContext)
 		if err != nil && logger != nil {
 			logger.Warn("resolve event pod location failed",
 				"target", target.Name,

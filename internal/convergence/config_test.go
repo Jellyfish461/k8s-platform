@@ -71,26 +71,38 @@ func TestSeverityMapping(t *testing.T) {
 func TestGroupKey(t *testing.T) {
 	tests := []struct {
 		name      string
+		target    string
 		namespace string
 		workload  string
 		node      string
 		fallback  string
 		want      string
 	}{
-		{"namespace and workload", "business", "checkout-api", "worker1", "PodCrashLoop", "business/checkout-api"},
-		{"namespace and node", "business", "", "worker1", "PodCrashLoop", "business/node:worker1"},
-		{"namespace only", "business", "", "", "PodCrashLoop", "business"},
-		{"workload only", "", "checkout-api", "", "PodCrashLoop", "workload:checkout-api"},
-		{"node only", "", "", "worker1", "PodCrashLoop", "node:worker1"},
-		{"fallback", "", "", "", "PodCrashLoop", "PodCrashLoop"},
-		{"unscoped", "", "", "", "", "unscoped"},
+		{"namespace and workload", "tgt-a", "business", "checkout-api", "worker1", "PodCrashLoop", "tgt-a|business/checkout-api"},
+		{"namespace and node", "tgt-a", "business", "", "worker1", "PodCrashLoop", "tgt-a|business/node:worker1"},
+		{"namespace only", "tgt-a", "business", "", "", "PodCrashLoop", "tgt-a|business"},
+		{"workload only", "tgt-a", "", "checkout-api", "", "PodCrashLoop", "tgt-a|workload:checkout-api"},
+		{"node only", "tgt-a", "", "", "worker1", "PodCrashLoop", "tgt-a|node:worker1"},
+		{"fallback", "tgt-a", "", "", "", "PodCrashLoop", "tgt-a|PodCrashLoop"},
+		{"unscoped", "", "", "", "", "", "unscoped|scope"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := GroupKey(test.namespace, test.workload, test.node, test.fallback); got != test.want {
+			if got := GroupKey(test.target, test.namespace, test.workload, test.node, test.fallback); got != test.want {
 				t.Fatalf("GroupKey = %q, want %q", got, test.want)
 			}
 		})
+	}
+}
+
+func TestGroupKeySeparatesClusters(t *testing.T) {
+	left := GroupKey("tgt-a", "business", "checkout-api", "worker1", "PodCrashLoop")
+	right := GroupKey("tgt-b", "business", "checkout-api", "worker1", "PodCrashLoop")
+	if left == right {
+		t.Fatalf("group keys collide across clusters: %q", left)
+	}
+	if ScopedFingerprint("tgt-a", "fp-1") == ScopedFingerprint("tgt-b", "fp-1") {
+		t.Fatal("fingerprints collide across clusters")
 	}
 }
 

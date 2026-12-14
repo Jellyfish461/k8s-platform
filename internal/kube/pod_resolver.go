@@ -50,8 +50,12 @@ func NewPodResolver(clients ClientProvider, options ...PodResolverOption) *PodRe
 	return resolver
 }
 
-func (r *PodResolver) Resolve(ctx context.Context, kubeconfigPath, namespace, name string) (PodMetadata, error) {
-	key := kubeconfigPath + "|" + namespace + "/" + name
+func (r *PodResolver) Resolve(ctx context.Context, kubeconfigPath, namespace, name string, contextName ...string) (PodMetadata, error) {
+	context := ""
+	if len(contextName) > 0 {
+		context = strings.TrimSpace(contextName[0])
+	}
+	key := kubeconfigPath + "|" + context + "|" + namespace + "/" + name
 	now := time.Now()
 	r.mu.Lock()
 	if cached, ok := r.cache[key]; ok {
@@ -63,7 +67,7 @@ func (r *PodResolver) Resolve(ctx context.Context, kubeconfigPath, namespace, na
 	}
 	r.mu.Unlock()
 
-	client, err := r.clients.Client(kubeconfigPath)
+	client, err := r.clients.Client(kubeconfigPath, context)
 	if err != nil {
 		return PodMetadata{}, err
 	}
@@ -99,8 +103,12 @@ func (r *PodResolver) Resolve(ctx context.Context, kubeconfigPath, namespace, na
 	return metadata, nil
 }
 
-func (r *PodResolver) Invalidate(kubeconfigPath, namespace, name string) {
-	key := kubeconfigPath + "|" + namespace + "/" + name
+func (r *PodResolver) Invalidate(kubeconfigPath, namespace, name string, contextName ...string) {
+	context := ""
+	if len(contextName) > 0 {
+		context = strings.TrimSpace(contextName[0])
+	}
+	key := kubeconfigPath + "|" + context + "|" + namespace + "/" + name
 	r.mu.Lock()
 	delete(r.cache, key)
 	r.mu.Unlock()

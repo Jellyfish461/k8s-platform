@@ -22,6 +22,7 @@ type Manager struct {
 
 type watcherRun struct {
 	kubeconfigPath string
+	kubeContext    string
 	cancel         context.CancelFunc
 }
 
@@ -72,7 +73,7 @@ func (m *Manager) reconcile(ctx context.Context) {
 	m.mu.Lock()
 	for id, run := range m.active {
 		target, ok := desired[id]
-		if !ok || strings.TrimSpace(target.KubeconfigPath) != run.kubeconfigPath {
+		if !ok || strings.TrimSpace(target.KubeconfigPath) != run.kubeconfigPath || strings.TrimSpace(target.KubeContext) != run.kubeContext {
 			run.cancel()
 			delete(m.active, id)
 		}
@@ -86,6 +87,7 @@ func (m *Manager) reconcile(ctx context.Context) {
 			targetCtx, cancel := context.WithCancel(ctx)
 			run := &watcherRun{
 				kubeconfigPath: strings.TrimSpace(target.KubeconfigPath),
+				kubeContext:    strings.TrimSpace(target.KubeContext),
 				cancel:         cancel,
 			}
 			m.active[id] = run
@@ -104,7 +106,7 @@ func (m *Manager) runTarget(ctx context.Context, target store.Target, run *watch
 		m.mu.Unlock()
 	}()
 
-	status, latencyMS, message, err := kube.CheckCluster(ctx, m.watcher.Clients(), target.KubeconfigPath)
+	status, latencyMS, message, err := kube.CheckCluster(ctx, m.watcher.Clients(), target.KubeconfigPath, target.KubeContext)
 	if updateErr := m.targets.UpdateTargetStatus(ctx, target.ID, status, errorString(err, message), latencyMS, time.Now().UTC()); updateErr != nil {
 		m.logger.Warn("update target status failed", "target", target.ID, "error", updateErr)
 	}

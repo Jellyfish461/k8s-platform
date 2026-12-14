@@ -96,7 +96,7 @@ func TestMySQLModuleReadsAndJudgesTypedMetrics(t *testing.T) {
 
 type passingNginxTester struct{}
 
-func (passingNginxTester) TestConfig(context.Context, string, string) (string, error) {
+func (passingNginxTester) TestConfig(context.Context, string, string, ...string) (string, error) {
 	return "syntax is ok", nil
 }
 
@@ -107,8 +107,10 @@ func TestNginxModuleReadsAndJudgesConfigTest(t *testing.T) {
 	t.Cleanup(server.Close)
 	host, portText, _ := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
 	port, _ := strconv.Atoi(portText)
-	target := store.Target{ID: "tgt-nginx", Type: "nginx", Address: host, Port: port, SecretRef: &store.TargetSecretRef{Namespace: "middleware", Name: "nginx"}}
-	collector := NewNginxCollector(passingNginxTester{}, "/tmp/kubeconfig")
+	target := store.Target{ID: "tgt-nginx", ClusterID: "tgt-cluster", Type: "nginx", Address: host, Port: port, SecretRef: &store.TargetSecretRef{Namespace: "middleware", Name: "nginx"}}
+	collector := NewNginxCollector(passingNginxTester{}, fixedTargetLookup{target: store.Target{
+		ID: "tgt-cluster", Kind: "cluster", KubeconfigPath: "/tmp/kubeconfig",
+	}})
 	checks, details, err := collector.Inspect(context.Background(), target, Credentials{}, staticThresholds(nil))
 	if err != nil {
 		t.Fatalf("inspect nginx: %v", err)
