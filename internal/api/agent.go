@@ -789,19 +789,19 @@ func (s *server) buildAgentDiagnosis(
 	}
 	var contract diagnosisContract
 	if err := json.Unmarshal(stripJSONFence(raw), &contract); err != nil {
-		return nil, errors.New("Agent 输出不是合法 JSON")
+		return nil, errors.New("agent 输出不是合法 JSON")
 	}
 	if contract.Summary == "" || contract.RootCauses == nil || contract.StepsTaken == nil || contract.Remediation == nil {
-		return nil, errors.New("Agent 诊断缺少 root_causes、steps_taken、remediation 或 summary")
+		return nil, errors.New("agent 诊断缺少 root_causes、steps_taken、remediation 或 summary")
 	}
 	toolCalls := map[string]struct{}{}
 	steps := make([]store.DiagnosisStep, 0, len(contract.StepsTaken))
 	for index, step := range contract.StepsTaken {
 		if step.ToolCallID == "" || step.Tool == "" || step.Status == "" {
-			return nil, errors.New("Agent 诊断步骤缺少 tool_call_id、tool 或 status")
+			return nil, errors.New("agent 诊断步骤缺少 tool_call_id、tool 或 status")
 		}
 		if _, exists := toolCalls[step.ToolCallID]; exists {
-			return nil, fmt.Errorf("Agent 诊断步骤重复：%s", step.ToolCallID)
+			return nil, fmt.Errorf("agent 诊断步骤重复：%s", step.ToolCallID)
 		}
 		toolCalls[step.ToolCallID] = struct{}{}
 		if step.OperationID == "" {

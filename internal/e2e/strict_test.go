@@ -462,9 +462,9 @@ func writeStrictLLMChunk(w http.ResponseWriter, requestID int, delta map[string]
 		"model": "strict-model", "choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}},
 	}
 	payload, _ := json.Marshal(chunk)
-	fmt.Fprintf(w, "data: %s\n\n", payload)
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
 	if done {
-		fmt.Fprint(w, "data: [DONE]\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 	}
 	if flusher, ok := w.(http.Flusher); ok {
 		flusher.Flush()
@@ -873,7 +873,7 @@ func (e *strictEnvironment) assertOperationUpdates(t *testing.T, runID, operatio
 	if err != nil {
 		t.Fatalf("connect strict operation SSE: %v", err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	scanner := bufio.NewScanner(response.Body)
 	scanner.Buffer(make([]byte, 1024), 1024*1024)
 	for scanner.Scan() {
@@ -1223,7 +1223,7 @@ func (e *strictEnvironment) collectRunEvents(t *testing.T, token, runID string) 
 	if err != nil {
 		t.Fatalf("connect strict SSE: %v", err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		payload, _ := io.ReadAll(response.Body)
 		t.Fatalf("strict SSE status %d body %s", response.StatusCode, payload)
@@ -1365,7 +1365,7 @@ func (e *strictEnvironment) doJSON(t *testing.T, method, url, token, body string
 	if err != nil {
 		t.Fatalf("perform strict request: %v", err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	payload, err := io.ReadAll(response.Body)
 	if err != nil {
 		t.Fatalf("read strict response: %v", err)
