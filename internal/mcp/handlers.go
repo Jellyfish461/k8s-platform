@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/store"
+	"k8s-platform/internal/targetresolve"
 	"strings"
 	"time"
 )
@@ -125,6 +126,10 @@ type targetStatusArguments struct {
 	TargetID string `json:"target_id"`
 }
 
+type targetProfileArguments struct {
+	TargetID string `json:"target_id"`
+}
+
 type listTargetsArguments struct {
 	Kind     string `json:"kind"`
 	Type     string `json:"type"`
@@ -231,6 +236,35 @@ func (s *Server) getTargetStatusToolCall(ctx context.Context, args targetStatusA
 		return nil, "", err
 	}
 	return status, summary, nil
+}
+
+func (s *Server) getTargetProfileToolCall(ctx context.Context, args targetProfileArguments, _ string) (any, string, error) {
+	if s.opts.Targets == nil {
+		return nil, "", fmt.Errorf("目标服务未配置")
+	}
+	if result, summary, needsTarget := s.unresolvedTarget(ctx, args.TargetID); needsTarget {
+		return result, summary, nil
+	}
+	target, err := resolveClusterTarget(ctx, s.opts.Targets, s.effectiveTargetID(ctx, args.TargetID))
+	if err != nil {
+		if message, ambiguous := targetresolve.CandidateMessage(err); ambiguous {
+			return needsTargetResult{
+				Status:     "needs_target",
+				Message:    message,
+				Candidates: targetresolveCandidates(err),
+			}, message, nil
+		}
+		return nil, "", err
+	}
+	summary := "目标 " + target.Name + " 未配置集群档案"
+	if target.Profile != nil {
+		summary = "读取目标 " + target.Name + " 的集群档案"
+	}
+	return map[string]any{
+		"target_id": target.ID,
+		"name":      target.Name,
+		"profile":   target.Profile,
+	}, summary, nil
 }
 
 func (s *Server) listTargetsToolCall(ctx context.Context, args listTargetsArguments, _ string) (any, string, error) {

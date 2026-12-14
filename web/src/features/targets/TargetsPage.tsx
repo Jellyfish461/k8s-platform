@@ -72,6 +72,14 @@ interface TargetFormValues {
   secret_keys?: string;
   secret_description?: string;
   labels_text?: string;
+  profile_purpose?: string;
+  profile_environment?: string;
+  profile_owner?: string;
+  profile_oncall?: string;
+  profile_key_workloads?: string;
+  profile_dependencies?: string;
+  profile_known_quirks?: string;
+  profile_maintenance_plan?: string;
 }
 
 const connectionMeta: Record<
@@ -170,6 +178,15 @@ function labelsToText(labels?: Record<string, string>): string {
   return Object.entries(labels)
     .map(([key, value]) => `${key}=${value}`)
     .join("\n");
+}
+
+function linesToList(value?: string): string[] | undefined {
+  if (!value?.trim()) return undefined;
+  const items = value
+    .split(/\r?\n/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return items.length ? items : undefined;
 }
 
 export function TargetsPage() {
@@ -315,12 +332,33 @@ export function TargetsPage() {
       secret_keys: target.secret_ref?.keys.join(", "),
       secret_description: target.secret_ref?.description,
       labels_text: labelsToText(target.labels),
+      profile_purpose: target.profile?.purpose,
+      profile_environment: target.profile?.environment,
+      profile_owner: target.profile?.owner,
+      profile_oncall: target.profile?.oncall,
+      profile_key_workloads: target.profile?.key_workloads?.join("\n"),
+      profile_dependencies: target.profile?.dependencies?.join("\n"),
+      profile_known_quirks: target.profile?.known_quirks?.join("\n"),
+      profile_maintenance_plan: target.profile?.maintenance_plan,
     });
     setEditorOpen(true);
   };
 
   const save = (values: TargetFormValues) => {
     const isMiddleware = values.kind === "middleware";
+    const profile = isMiddleware
+      ? undefined
+      : {
+          purpose: values.profile_purpose?.trim() || undefined,
+          environment: values.profile_environment?.trim() || undefined,
+          owner: values.profile_owner?.trim() || undefined,
+          oncall: values.profile_oncall?.trim() || undefined,
+          key_workloads: linesToList(values.profile_key_workloads),
+          dependencies: linesToList(values.profile_dependencies),
+          known_quirks: linesToList(values.profile_known_quirks),
+          maintenance_plan:
+            values.profile_maintenance_plan?.trim() || undefined,
+        };
     const body: TargetWrite = {
       name: values.name.trim(),
       kind: values.kind,
@@ -350,6 +388,7 @@ export function TargetsPage() {
           }
         : undefined,
       labels: parseLabels(values.labels_text),
+      profile,
     };
     saveMutation.mutate({ targetId: editing?.id, body });
   };
@@ -778,6 +817,55 @@ export function TargetsPage() {
                 ))}
               </div>
             ) : null}
+
+            {selected.profile ? (
+              <section className="target-status-section">
+                <div className="target-status-head">
+                  <h3>集群档案</h3>
+                  <span className="mono-meta">逐轮注入 Agent 上下文</span>
+                </div>
+                <div className="target-detail-grid">
+                  <div>
+                    <span className="micro-label">用途</span>
+                    <span>{selected.profile.purpose ?? "—"}</span>
+                  </div>
+                  <div>
+                    <span className="micro-label">环境</span>
+                    <span>{selected.profile.environment ?? "—"}</span>
+                  </div>
+                  <div>
+                    <span className="micro-label">负责人</span>
+                    <span>{selected.profile.owner ?? "—"}</span>
+                  </div>
+                  <div>
+                    <span className="micro-label">值班联系</span>
+                    <span>{selected.profile.oncall ?? "—"}</span>
+                  </div>
+                  <div>
+                    <span className="micro-label">关键业务</span>
+                    <span>
+                      {selected.profile.key_workloads?.join("、") || "—"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="micro-label">依赖中间件</span>
+                    <span>
+                      {selected.profile.dependencies?.join("、") || "—"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="micro-label">已知怪癖</span>
+                    <span>
+                      {selected.profile.known_quirks?.join("；") || "—"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="micro-label">维护计划</span>
+                    <span>{selected.profile.maintenance_plan ?? "—"}</span>
+                  </div>
+                </div>
+              </section>
+            ) : null}
           </div>
         ) : null}
       </Drawer>
@@ -910,6 +998,48 @@ export function TargetsPage() {
                       <Input placeholder="https://loki.example.com" />
                     </Form.Item>
                   </div>
+                  <div className="target-form-section-title">
+                    <ClusterOutlined />
+                    集群档案
+                    <span>档案逐轮注入 Agent；不保存任何凭据</span>
+                  </div>
+                  <div className="target-form-grid">
+                    <Form.Item name="profile_purpose" label="用途">
+                      <Input placeholder="例如：订单与支付主业务集群" />
+                    </Form.Item>
+                    <Form.Item name="profile_environment" label="环境">
+                      <Input placeholder="production / staging" />
+                    </Form.Item>
+                    <Form.Item name="profile_owner" label="负责人">
+                      <Input placeholder="团队或负责人" />
+                    </Form.Item>
+                    <Form.Item name="profile_oncall" label="值班联系">
+                      <Input placeholder="值班群 / 电话 / 邮箱" />
+                    </Form.Item>
+                  </div>
+                  <div className="target-form-grid">
+                    <Form.Item
+                      name="profile_key_workloads"
+                      label="关键业务（每行一项）"
+                    >
+                      <Input.TextArea rows={3} placeholder={"checkout-api\norder-worker"} />
+                    </Form.Item>
+                    <Form.Item
+                      name="profile_dependencies"
+                      label="依赖中间件（每行一项）"
+                    >
+                      <Input.TextArea rows={3} placeholder={"Redis 订单缓存\nKafka 订单事件"} />
+                    </Form.Item>
+                  </div>
+                  <Form.Item
+                    name="profile_known_quirks"
+                    label="已知怪癖（每行一项）"
+                  >
+                    <Input.TextArea rows={3} placeholder={"发布后需等待 2 分钟预热\n节点 node-2 磁盘偶发慢"} />
+                  </Form.Item>
+                  <Form.Item name="profile_maintenance_plan" label="维护计划">
+                    <Input.TextArea rows={2} placeholder="每周日 02:00-04:00 维护窗口" />
+                  </Form.Item>
                 </>
               )
             }

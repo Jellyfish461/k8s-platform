@@ -14,7 +14,7 @@ const targetSelect = `
 	SELECT
 		id, name, kind, COALESCE(type, ''), address, COALESCE(port, 0),
 		secret_ref, kubeconfig_path, kube_context, COALESCE(cluster_id, ''), prometheus_url, loki_url, status,
-		last_checked_at, COALESCE(last_latency_ms, 0), last_error, labels, alert_token_hash,
+		last_checked_at, COALESCE(last_latency_ms, 0), last_error, labels, profile, alert_token_hash,
 		created_at, updated_at
 	FROM targets
 `
@@ -119,17 +119,17 @@ func (p *Postgres) CreateTarget(ctx context.Context, input TargetInput) (Target,
 	target, err := scanTarget(p.db.QueryRowContext(ctx, `
 		INSERT INTO targets (
 			id, name, kind, type, address, port, secret_ref, kubeconfig_path,
-			kube_context, cluster_id, prometheus_url, loki_url, labels
+			kube_context, cluster_id, prometheus_url, loki_url, labels, profile
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		RETURNING
 			id, name, kind, COALESCE(type, ''), address, COALESCE(port, 0),
 			secret_ref, kubeconfig_path, kube_context, COALESCE(cluster_id, ''), prometheus_url, loki_url, status,
-			last_checked_at, COALESCE(last_latency_ms, 0), last_error, labels, alert_token_hash,
+			last_checked_at, COALESCE(last_latency_ms, 0), last_error, labels, profile, alert_token_hash,
 			created_at, updated_at
 	`, id, strings.TrimSpace(input.Name), strings.TrimSpace(input.Kind), nullString(input.Type),
 		input.Address, nullPort(input.Port), encodeJSON(input.SecretRef), input.KubeconfigPath, input.KubeContext, nullString(input.ClusterID),
-		input.PrometheusURL, input.LokiURL, encodeJSON(input.Labels),
+		input.PrometheusURL, input.LokiURL, encodeJSON(input.Labels), encodeProfile(input.Profile),
 	))
 	if err != nil {
 		return Target{}, fmt.Errorf("create target: %w", err)
@@ -155,16 +155,17 @@ func (p *Postgres) UpdateTarget(ctx context.Context, id string, input TargetInpu
 			prometheus_url = $11,
 			loki_url = $12,
 			labels = $13,
+			profile = $14,
 			updated_at = now()
 		WHERE id = $1
 		RETURNING
 			id, name, kind, COALESCE(type, ''), address, COALESCE(port, 0),
 			secret_ref, kubeconfig_path, kube_context, COALESCE(cluster_id, ''), prometheus_url, loki_url, status,
-			last_checked_at, COALESCE(last_latency_ms, 0), last_error, labels, alert_token_hash,
+			last_checked_at, COALESCE(last_latency_ms, 0), last_error, labels, profile, alert_token_hash,
 			created_at, updated_at
 	`, id, strings.TrimSpace(input.Name), strings.TrimSpace(input.Kind), nullString(input.Type),
 		input.Address, nullPort(input.Port), encodeJSON(input.SecretRef), input.KubeconfigPath, input.KubeContext, nullString(input.ClusterID),
-		input.PrometheusURL, input.LokiURL, encodeJSON(input.Labels),
+		input.PrometheusURL, input.LokiURL, encodeJSON(input.Labels), encodeProfile(input.Profile),
 	))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Target{}, ErrNotFound
@@ -283,13 +284,13 @@ func (p *Postgres) EnsureClusterTarget(ctx context.Context, input BootstrapClust
 func scanTarget(row rowScanner) (Target, error) {
 	var target Target
 	var targetType sql.NullString
-	var secretRef, labels []byte
+	var secretRef, labels, profile []byte
 	var lastCheckedAt sql.NullTime
 	if err := row.Scan(
 		&target.ID, &target.Name, &target.Kind, &targetType, &target.Address, &target.Port,
 		&secretRef, &target.KubeconfigPath, &target.KubeContext, &target.ClusterID,
 		&target.PrometheusURL, &target.LokiURL, &target.Status,
-		&lastCheckedAt, &target.LastLatencyMS, &target.LastError, &labels, &target.AlertTokenHash,
+		&lastCheckedAt, &target.LastLatencyMS, &target.LastError, &labels, &profile, &target.AlertTokenHash,
 		&target.CreatedAt, &target.UpdatedAt,
 	); err != nil {
 		return Target{}, fmt.Errorf("scan target: %w", err)
@@ -315,6 +316,13 @@ func scanTarget(row rowScanner) (Target, error) {
 	if target.Labels == nil {
 		target.Labels = map[string]string{}
 	}
+	if trimmed := strings.TrimSpace(string(profile)); trimmed != "" && trimmed != "{}" && trimmed != "null" {
+		var value ClusterProfile
+		if err := json.Unmarshal(profile, &value); err != nil {
+			return Target{}, fmt.Errorf("decode target profile: %w", err)
+		}
+		target.Profile = &value
+	}
 	target.CreatedAt = target.CreatedAt.UTC()
 	target.UpdatedAt = target.UpdatedAt.UTC()
 	if target.LastCheckedAt != nil {
@@ -336,6 +344,13 @@ func encodeJSON(value any) []byte {
 		return []byte("null")
 	}
 	return encoded
+}
+
+func encodeProfile(value *ClusterProfile) []byte {
+	if value == nil {
+		return []byte("{}")
+	}
+	return encodeJSON(value)
 }
 
 func nullString(value string) any {

@@ -568,6 +568,55 @@ const document = {
           }
         }
       },
+      "ClusterProfile": {
+        "type": "object",
+        "properties": {
+          "purpose": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "environment": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "owner": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "oncall": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "key_workloads": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          "dependencies": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          "known_quirks": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          "maintenance_plan": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        }
+      },
       "Target": {
         "type": "object",
         "required": [
@@ -670,6 +719,9 @@ const document = {
               "type": "string"
             }
           },
+          "profile": {
+            "$ref": "#/components/schemas/ClusterProfile"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -733,6 +785,9 @@ const document = {
             "additionalProperties": {
               "type": "string"
             }
+          },
+          "profile": {
+            "$ref": "#/components/schemas/ClusterProfile"
           }
         }
       },
@@ -3339,6 +3394,9 @@ const document = {
           },
           "status": {
             "type": "string"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/ClusterProfile"
           }
         }
       },

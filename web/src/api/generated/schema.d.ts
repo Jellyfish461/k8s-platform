@@ -1028,6 +1028,16 @@ export interface components {
             /** @description 仅记录引用，不包含任何凭据值。 */
             description?: string;
         };
+        ClusterProfile: {
+            purpose?: string;
+            environment?: string;
+            owner?: string;
+            oncall?: string;
+            key_workloads?: string[];
+            dependencies?: string[];
+            known_quirks?: string[];
+            maintenance_plan?: string;
+        };
         Target: {
             /** @example tgt-redis-prod */
             id: string;
@@ -1073,6 +1083,7 @@ export interface components {
             labels?: {
                 [key: string]: string;
             };
+            profile?: components["schemas"]["ClusterProfile"];
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -1096,6 +1107,7 @@ export interface components {
             labels?: {
                 [key: string]: string;
             };
+            profile?: components["schemas"]["ClusterProfile"];
         };
         TargetPage: {
             items: components["schemas"]["Target"][];
@@ -1870,6 +1882,7 @@ export interface components {
             kind: string;
             type?: string;
             status: string;
+            profile?: components["schemas"]["ClusterProfile"];
         };
         AgentIncidentPrompt: {
             id: string;

@@ -39,11 +39,12 @@ type RunContext struct {
 }
 
 type TargetPrompt struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Kind   string `json:"kind"`
-	Type   string `json:"type,omitempty"`
-	Status string `json:"status"`
+	ID      string                `json:"id"`
+	Name    string                `json:"name"`
+	Kind    string                `json:"kind"`
+	Type    string                `json:"type,omitempty"`
+	Status  string                `json:"status"`
+	Profile *store.ClusterProfile `json:"profile,omitempty"`
 }
 
 type IncidentPrompt struct {

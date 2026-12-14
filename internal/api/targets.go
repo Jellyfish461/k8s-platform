@@ -25,6 +25,7 @@ type targetWriteRequest struct {
 	PrometheusURL  string                 `json:"prometheus_url"`
 	LokiURL        string                 `json:"loki_url"`
 	Labels         map[string]string      `json:"labels"`
+	Profile        *store.ClusterProfile  `json:"profile"`
 }
 
 func (r targetWriteRequest) input() store.TargetInput {
@@ -41,6 +42,7 @@ func (r targetWriteRequest) input() store.TargetInput {
 		PrometheusURL:  strings.TrimSpace(r.PrometheusURL),
 		LokiURL:        strings.TrimSpace(r.LokiURL),
 		Labels:         r.Labels,
+		Profile:        r.Profile,
 	}
 }
 

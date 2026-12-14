@@ -303,6 +303,42 @@ function systemPrompt(request: RunRequest): string {
   ].filter(Boolean).join("\n");
 }
 
+export function liveContextText(request: RunRequest): string {
+  const targets = (request.context?.targets ?? []).filter((target) =>
+    Boolean(target.profile),
+  );
+  if (targets.length === 0) return "";
+  const lines = ["<live_context>", "当前作用域目标的集群档案（每轮刷新）："];
+  for (const target of targets) {
+    const profile = target.profile;
+    if (!profile) continue;
+    lines.push(`- 目标：${target.name}（${target.id}，${target.status}）`);
+    if (profile.purpose) lines.push(`  用途：${profile.purpose}`);
+    if (profile.environment) lines.push(`  环境：${profile.environment}`);
+    if (profile.owner) lines.push(`  负责人：${profile.owner}`);
+    if (profile.oncall) lines.push(`  值班联系：${profile.oncall}`);
+    if (profile.key_workloads?.length) {
+      lines.push(`  关键业务：${profile.key_workloads.join("、")}`);
+    }
+    if (profile.dependencies?.length) {
+      lines.push(`  依赖中间件：${profile.dependencies.join("、")}`);
+    }
+    if (profile.known_quirks?.length) {
+      lines.push(`  已知怪癖：${profile.known_quirks.join("、")}`);
+    }
+    if (profile.maintenance_plan) {
+      lines.push(`  维护计划：${profile.maintenance_plan}`);
+    }
+  }
+  lines.push("</live_context>");
+  return lines.join("\n");
+}
+
+function promptWithLiveContext(request: RunRequest, prompt: string): string {
+  const context = liveContextText(request);
+  return context ? `${context}\n\n${prompt}` : prompt;
+}
+
 export function jsonContract(text: string): DiagnosisOutput | undefined {
   const trimmed = text.trim();
   const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]+?)\s*```$/i);
@@ -627,10 +663,10 @@ export async function startRun(request: RunRequest): Promise<void> {
               if (terminal) return;
               const retryText = "上一次最终回答不是合法的诊断 JSON，或缺少 root_causes/steps_taken/remediation/summary。请重新输出且只输出符合契约的 JSON。";
               return session.isStreaming
-                ? session.followUp(retryText).catch((error: unknown) => {
+                ? session.followUp(promptWithLiveContext(request, retryText)).catch((error: unknown) => {
                     logError("diagnosis_retry", error);
                   })
-                : session.prompt(retryText, { streamingBehavior: "followUp" }).catch((error: unknown) => {
+                : session.prompt(promptWithLiveContext(request, retryText), { streamingBehavior: "followUp" }).catch((error: unknown) => {
                     logError("diagnosis_retry", error);
                   });
             });
@@ -662,7 +698,7 @@ export async function startRun(request: RunRequest): Promise<void> {
 
     const promptFor = (retryText?: string, canComplete = true): Promise<void> => {
       const promptOptions = session.isStreaming ? { streamingBehavior: "followUp" as const } : undefined;
-      const promise = session.prompt(retryText ?? request.prompt, promptOptions).then(() => {
+      const promise = session.prompt(promptWithLiveContext(request, retryText ?? request.prompt), promptOptions).then(() => {
         if (terminal) {
           unsubscribe();
         } else if (canComplete && !retryRequested && !run.abortRequested) {

@@ -2032,6 +2032,43 @@ components:
           type: string
           description: 仅记录引用，不包含任何凭据值。
 
+    ClusterProfile:
+      type: object
+      properties:
+        purpose:
+          type: string
+          maxLength: 1000
+        environment:
+          type: string
+          maxLength: 1000
+        owner:
+          type: string
+          maxLength: 1000
+        oncall:
+          type: string
+          maxLength: 1000
+        key_workloads:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 200
+        dependencies:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 200
+        known_quirks:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 200
+        maintenance_plan:
+          type: string
+          maxLength: 1000
+
     Target:
       type: object
       required: [id, name, kind, status, created_at, updated_at]
@@ -2092,6 +2129,8 @@ components:
           type: object
           additionalProperties:
             type: string
+        profile:
+          $ref: "#/components/schemas/ClusterProfile"
         created_at:
           type: string
           format: date-time
@@ -2135,6 +2174,8 @@ components:
           type: object
           additionalProperties:
             type: string
+        profile:
+          $ref: "#/components/schemas/ClusterProfile"
 
     TargetPage:
       type: object
@@ -3733,6 +3774,8 @@ components:
           type: string
         status:
           type: string
+        profile:
+          $ref: "#/components/schemas/ClusterProfile"
 
     AgentIncidentPrompt:
       type: object

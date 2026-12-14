@@ -451,6 +451,7 @@ func init() {
 	registerToolHandler("query_metrics", (*Server).queryMetricsToolCall)
 	registerToolHandler("query_logs", (*Server).queryLogsToolCall)
 	registerToolHandler("get_target_status", (*Server).getTargetStatusToolCall)
+	registerToolHandler("get_target_profile", (*Server).getTargetProfileToolCall)
 	registerToolHandler("list_targets", (*Server).listTargetsToolCall)
 	registerToolHandler("list_remediation_definitions", func(s *Server, ctx context.Context, _ struct{}, operationID string) (any, string, error) {
 		return s.listRemediationDefinitions(ctx, operationID)

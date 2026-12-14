@@ -114,13 +114,17 @@ func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequ
 	if err == nil {
 		runContext.Targets = make([]agentclient.TargetPrompt, 0, len(targets.Items))
 		for _, target := range targets.Items {
-			runContext.Targets = append(runContext.Targets, agentclient.TargetPrompt{
+			prompt := agentclient.TargetPrompt{
 				ID:     target.ID,
 				Name:   target.Name,
 				Kind:   target.Kind,
 				Type:   target.Type,
 				Status: target.Status,
-			})
+			}
+			if request.Scope != nil && request.Scope.TargetID == target.ID {
+				prompt.Profile = target.Profile
+			}
+			runContext.Targets = append(runContext.Targets, prompt)
 		}
 	}
 

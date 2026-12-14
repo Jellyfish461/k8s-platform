@@ -9,6 +9,17 @@ type TargetSecretRef struct {
 	Description string   `json:"description,omitempty"`
 }
 
+type ClusterProfile struct {
+	Purpose         string   `json:"purpose,omitempty"`
+	Environment     string   `json:"environment,omitempty"`
+	Owner           string   `json:"owner,omitempty"`
+	OnCall          string   `json:"oncall,omitempty"`
+	KeyWorkloads    []string `json:"key_workloads,omitempty"`
+	Dependencies    []string `json:"dependencies,omitempty"`
+	KnownQuirks     []string `json:"known_quirks,omitempty"`
+	MaintenancePlan string   `json:"maintenance_plan,omitempty"`
+}
+
 type Target struct {
 	ID                     string            `json:"id"`
 	Name                   string            `json:"name"`
@@ -30,6 +41,7 @@ type Target struct {
 	LastLatencyMS          int               `json:"-"`
 	LastError              string            `json:"last_error,omitempty"`
 	Labels                 map[string]string `json:"labels"`
+	Profile                *ClusterProfile   `json:"profile,omitempty"`
 	CreatedAt              time.Time         `json:"created_at"`
 	UpdatedAt              time.Time         `json:"updated_at"`
 }
@@ -47,6 +59,7 @@ type TargetInput struct {
 	PrometheusURL  string
 	LokiURL        string
 	Labels         map[string]string
+	Profile        *ClusterProfile
 }
 
 type BootstrapClusterTarget struct {

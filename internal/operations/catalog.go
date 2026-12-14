@@ -376,6 +376,11 @@ var toolCatalog = []ToolDefinition{
 		Parameters:  []Parameter{},
 	},
 	{
+		Name:        "get_target_profile",
+		Description: "用途：读取当前作用域目标（或指定 cluster 目标）的结构化集群档案，包括用途、负责人、关键业务、依赖与已知怪癖。不用于：修改档案或读取凭据。示例：{\"target_id\":\"tgt-business\"}。",
+		Parameters:  []Parameter{{Name: "target_id", Type: "string", Description: "cluster 目标；省略时使用会话作用域"}},
+	},
+	{
 		Name:        "list_inspection_reports",
 		Description: "用途：按目标、状态和时间范围分页查询巡检报告。不用于：触发巡检或读取单个检查项的原始日志。示例：{\"status\":[\"warn\",\"crit\"],\"page\":1}。",
 		Parameters: append([]Parameter{

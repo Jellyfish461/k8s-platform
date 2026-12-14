@@ -54,6 +54,7 @@ func (s *Service) Get(ctx context.Context, id string) (store.Target, error) {
 }
 
 func (s *Service) Create(ctx context.Context, input store.TargetInput) (store.Target, error) {
+	input.Profile = normalizeClusterProfile(input.Profile)
 	if err := validateInput(input); err != nil {
 		return store.Target{}, err
 	}
@@ -64,6 +65,7 @@ func (s *Service) Create(ctx context.Context, input store.TargetInput) (store.Ta
 }
 
 func (s *Service) Update(ctx context.Context, id string, input store.TargetInput) (store.Target, error) {
+	input.Profile = normalizeClusterProfile(input.Profile)
 	if err := validateInput(input); err != nil {
 		return store.Target{}, err
 	}
@@ -293,6 +295,9 @@ func validateInput(input store.TargetInput) error {
 		if err := validateEndpointURL("loki_url", input.LokiURL); err != nil {
 			return err
 		}
+		if err := validateClusterProfile(input.Profile); err != nil {
+			return err
+		}
 	case "middleware":
 		if strings.TrimSpace(input.Name) == "" {
 			return errors.New("目标名称不能为空")
@@ -339,8 +344,80 @@ func validateInput(input store.TargetInput) error {
 		if requiredKey != "" && !containsString(input.SecretRef.Keys, requiredKey) {
 			return fmt.Errorf("%s 目标需要 secret_ref key %s", input.Type, requiredKey)
 		}
+		if input.Profile != nil {
+			return errors.New("只有 cluster 目标可以设置集群档案")
+		}
 	default:
 		return fmt.Errorf("不支持的目标类型 %q", input.Kind)
+	}
+	return nil
+}
+
+func normalizeClusterProfile(profile *store.ClusterProfile) *store.ClusterProfile {
+	if profile == nil {
+		return nil
+	}
+	profile.Purpose = strings.TrimSpace(profile.Purpose)
+	profile.Environment = strings.TrimSpace(profile.Environment)
+	profile.Owner = strings.TrimSpace(profile.Owner)
+	profile.OnCall = strings.TrimSpace(profile.OnCall)
+	profile.MaintenancePlan = strings.TrimSpace(profile.MaintenancePlan)
+	profile.KeyWorkloads = normalizeStringList(profile.KeyWorkloads)
+	profile.Dependencies = normalizeStringList(profile.Dependencies)
+	profile.KnownQuirks = normalizeStringList(profile.KnownQuirks)
+	if profile.Purpose == "" && profile.Environment == "" && profile.Owner == "" &&
+		profile.OnCall == "" && profile.MaintenancePlan == "" &&
+		len(profile.KeyWorkloads) == 0 && len(profile.Dependencies) == 0 && len(profile.KnownQuirks) == 0 {
+		return nil
+	}
+	return profile
+}
+
+func normalizeStringList(values []string) []string {
+	result := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, exists := seen[value]; exists {
+			continue
+		}
+		seen[value] = struct{}{}
+		result = append(result, value)
+	}
+	return result
+}
+
+func validateClusterProfile(profile *store.ClusterProfile) error {
+	if profile == nil {
+		return nil
+	}
+	for field, value := range map[string]string{
+		"purpose":          profile.Purpose,
+		"environment":      profile.Environment,
+		"owner":            profile.Owner,
+		"oncall":           profile.OnCall,
+		"maintenance_plan": profile.MaintenancePlan,
+	} {
+		if len([]rune(value)) > 1000 {
+			return fmt.Errorf("集群档案 %s 超过 1000 字", field)
+		}
+	}
+	for field, values := range map[string][]string{
+		"key_workloads": profile.KeyWorkloads,
+		"dependencies":  profile.Dependencies,
+		"known_quirks":  profile.KnownQuirks,
+	} {
+		if len(values) > 20 {
+			return fmt.Errorf("集群档案 %s 最多 20 项", field)
+		}
+		for _, value := range values {
+			if len([]rune(value)) > 200 {
+				return fmt.Errorf("集群档案 %s 单项超过 200 字", field)
+			}
+		}
 	}
 	return nil
 }

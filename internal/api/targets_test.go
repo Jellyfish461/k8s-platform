@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,7 +65,7 @@ func TestTargetAPIRoleAndCRUD(t *testing.T) {
 
 	admin := loginToken(t, harness.router, "admin@example.invalid", "correct-password")
 	created := performRequest(harness.router, http.MethodPost, "/api/v1/targets", admin,
-		`{"name":"second-cluster","kind":"cluster","kubeconfig_path":"/tmp/fake","port":6443}`)
+		`{"name":"second-cluster","kind":"cluster","kubeconfig_path":"/tmp/fake","port":6443,"profile":{"purpose":"订单主集群","environment":"production","owner":"SRE","oncall":"sre@example.invalid","key_workloads":["checkout-api"],"dependencies":["Redis 订单缓存"],"known_quirks":["发布后需预热"],"maintenance_plan":"周日 02:00"}}`)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create target status = %d, body = %s", created.Code, created.Body.String())
 	}
@@ -72,11 +73,27 @@ func TestTargetAPIRoleAndCRUD(t *testing.T) {
 	if err := json.Unmarshal(created.Body.Bytes(), &target); err != nil {
 		t.Fatalf("decode created target: %v", err)
 	}
+	if target.Profile == nil || target.Profile.Purpose != "订单主集群" ||
+		len(target.Profile.KeyWorkloads) != 1 || target.Profile.KeyWorkloads[0] != "checkout-api" {
+		t.Fatalf("created target profile = %+v", target.Profile)
+	}
 
 	updated := performRequest(harness.router, http.MethodPatch, "/api/v1/targets/"+target.ID, admin,
-		`{"name":"renamed","kind":"cluster","kubeconfig_path":"/tmp/fake-2","port":6443}`)
+		`{"name":"renamed","kind":"cluster","kubeconfig_path":"/tmp/fake-2","port":6443,"profile":{"purpose":"更新后的用途"}}`)
 	if updated.Code != http.StatusOK {
 		t.Fatalf("update target status = %d, body = %s", updated.Code, updated.Body.String())
+	}
+	var renamed store.Target
+	if err := json.Unmarshal(updated.Body.Bytes(), &renamed); err != nil {
+		t.Fatalf("decode updated target: %v", err)
+	}
+	if renamed.Profile == nil || renamed.Profile.Purpose != "更新后的用途" {
+		t.Fatalf("updated target profile = %+v", renamed.Profile)
+	}
+	invalid := performRequest(harness.router, http.MethodPost, "/api/v1/targets", admin,
+		`{"name":"invalid-profile","kind":"cluster","kubeconfig_path":"/tmp/fake","profile":{"purpose":"`+strings.Repeat("长", 1001)+`"}}`)
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("oversized profile status = %d, body = %s", invalid.Code, invalid.Body.String())
 	}
 	deleted := performRequest(harness.router, http.MethodDelete, "/api/v1/targets/"+target.ID, admin, "")
 	if deleted.Code != http.StatusNoContent {

@@ -187,6 +187,9 @@ func TestStrictPlatformMCPAgentSuite(t *testing.T) {
 	if err := repository.EnsureClusterTarget(ctx, store.BootstrapClusterTarget{ID: businessTargetID, Name: "business", KubeconfigPath: "/run/secrets/kubeconfig"}); err != nil {
 		t.Fatalf("ensure business target: %v", err)
 	}
+	if err := setStrictClusterProfile(ctx, repository); err != nil {
+		t.Fatalf("set strict cluster profile: %v", err)
+	}
 	adminID, adminToken, viewerID, viewerToken, approverID, approverToken, secondaryApproverToken :=
 		seedStrictUsers(t, repository)
 	signer := strictSigner(t)
@@ -268,7 +271,39 @@ func TestStrictPlatformMCPAgentSuite(t *testing.T) {
 	environment.verifyProtectedNamespaceGuardrail(t)
 	environment.verifySignalLifecycle(t)
 	environment.verifyScopeCandidates(t)
+	environment.verifyClusterAwareness(t)
 	environment.assertAgentHealthy(t)
+}
+
+func setStrictClusterProfile(ctx context.Context, repository *store.Postgres) error {
+	target, err := repository.GetTarget(ctx, businessTargetID)
+	if err != nil {
+		return err
+	}
+	_, err = repository.UpdateTarget(ctx, businessTargetID, store.TargetInput{
+		Name:           target.Name,
+		Kind:           target.Kind,
+		Type:           target.Type,
+		Address:        target.Address,
+		Port:           target.Port,
+		SecretRef:      target.SecretRef,
+		KubeconfigPath: target.KubeconfigPath,
+		KubeContext:    target.KubeContext,
+		ClusterID:      target.ClusterID,
+		PrometheusURL:  target.PrometheusURL,
+		LokiURL:        target.LokiURL,
+		Labels:         target.Labels,
+		Profile: &store.ClusterProfile{
+			Purpose:      "strict-profile-purpose 订单主业务",
+			Environment:  "production",
+			Owner:        "strict-profile-owner",
+			OnCall:       "strict-profile-oncall",
+			KeyWorkloads: []string{"checkout-api"},
+			Dependencies: []string{"Redis 订单缓存"},
+			KnownQuirks:  []string{"strict-profile-quirk 发布后预热"},
+		},
+	})
+	return err
 }
 
 func seedStrictUsers(t *testing.T, repository *store.Postgres) (string, string, string, string, string, string, string) {
@@ -1164,6 +1199,27 @@ func (e *strictEnvironment) verifyScopeCandidates(t *testing.T) {
 	}
 	if e.llm.requestsCount("tgt-strict-scope") == 0 {
 		t.Fatalf("LLM prompt did not include the candidate target id")
+	}
+}
+
+func (e *strictEnvironment) verifyClusterAwareness(t *testing.T) {
+	t.Helper()
+	for _, marker := range []string{
+		"strict-profile-purpose",
+		"strict-profile-owner",
+		"strict-profile-oncall",
+		"strict-profile-quirk",
+	} {
+		if e.llm.requestsCount(marker) == 0 {
+			t.Fatalf("LLM prompt did not include cluster profile marker %s", marker)
+		}
+	}
+	result := e.mcpToolCall(t, strictInternalToken, "get_target_profile", map[string]any{
+		"target_id": businessTargetID,
+	})
+	encoded, _ := json.Marshal(result)
+	if !strings.Contains(string(encoded), "strict-profile-purpose") {
+		t.Fatalf("get_target_profile did not return cluster profile: %s", encoded)
 	}
 }
 
