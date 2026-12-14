@@ -25,6 +25,9 @@ export type Operation = Schemas["Operation"];
 export type OperationPage = Schemas["OperationPage"];
 export type Approval = Schemas["Approval"];
 export type ApprovalDecisionRequest = Schemas["ApprovalDecisionRequest"];
+export type NotificationSettings = Schemas["NotificationSettings"];
+export type ChangePolicy = Schemas["ChangePolicy"];
+export type FreezeWindow = Schemas["FreezeWindow"];
 
 export type Target = Schemas["Target"];
 export type TargetPage = Schemas["TargetPage"];

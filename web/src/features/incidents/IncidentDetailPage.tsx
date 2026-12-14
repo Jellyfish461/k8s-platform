@@ -92,10 +92,29 @@ const operationStatus: Record<string, { label: string; tone: Tone }> = {
   pending_approval: { label: "等待审批", tone: "warning" },
   approved: { label: "已批准", tone: "info" },
   rejected: { label: "已拒绝", tone: "neutral" },
-  executing: { label: "执行中", tone: "info" },
+  executing: { label: "收敛中", tone: "info" },
   succeeded: { label: "已执行", tone: "ok" },
   failed: { label: "执行失败", tone: "critical" },
 };
+
+const writeTools = new Set([
+  "scale_workload",
+  "restart_workload",
+  "delete_pod",
+  "rollback_workload",
+  "exec_in_pod",
+]);
+
+function operationStatusFor(operation: { status: string; tool: string }) {
+  const base = operationStatus[operation.status] ?? {
+    label: operation.status,
+    tone: "neutral" as Tone,
+  };
+  if (!writeTools.has(operation.tool)) return base;
+  if (operation.status === "succeeded") return { label: "已收敛", tone: "ok" as Tone };
+  if (operation.status === "failed") return { label: "卡住 / 失败", tone: "critical" as Tone };
+  return base;
+}
 
 const remediationStatus: Record<string, { label: string; tone: Tone }> = {
   proposed: { label: "建议", tone: "neutral" },
@@ -604,11 +623,19 @@ function OperationsSection({
       {operations.length ? (
         <div className="operation-list">
           {operations.map((operation) => {
-            const status =
-              operationStatus[operation.status] ?? {
-                label: operation.status,
-                tone: "neutral" as Tone,
-              };
+            const status = operationStatusFor(operation);
+            const effectiveness =
+              operation.effectiveness === "effective"
+                ? { label: "有效", tone: "ok" as Tone }
+                : operation.effectiveness === "ineffective"
+                  ? { label: "无效", tone: "critical" as Tone }
+                  : operation.effectiveness === "unknown"
+                    ? { label: "无法判断", tone: "warning" as Tone }
+                    : null;
+            const suggestion =
+              typeof operation.effectiveness_detail?.suggestion === "string"
+                ? operation.effectiveness_detail.suggestion
+                : "";
             return (
               <div className="operation-card" key={operation.id}>
                 <div className="operation-head">
@@ -619,6 +646,14 @@ function OperationsSection({
                   </StatusPill>
                   {operation.risk === "high_risk" ? (
                     <span className="operation-risk">HIGH RISK</span>
+                  ) : null}
+                  {effectiveness ? (
+                    <StatusPill tone={effectiveness.tone} dot>
+                      {effectiveness.label}
+                    </StatusPill>
+                  ) : null}
+                  {operation.policy_note ? (
+                    <span className="operation-risk">{operation.policy_note}</span>
                   ) : null}
                 </div>
                 <div className="operation-meta">
@@ -658,6 +693,9 @@ function OperationsSection({
                   <div className="operation-error">
                     {operation.result.error}
                   </div>
+                ) : null}
+                {suggestion ? (
+                  <div className="operation-error">{suggestion}</div>
                 ) : null}
                 <div className="operation-foot">
                   {canOpenApprovals ? (

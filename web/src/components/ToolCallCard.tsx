@@ -36,11 +36,27 @@ const statusMeta: Record<
     icon: ClockCircleOutlined,
   },
   executed: { label: "已执行", tone: "executed", icon: CheckCircleOutlined },
-  executing: { label: "执行中", tone: "running", icon: LoadingOutlined },
+  executing: { label: "收敛中", tone: "running", icon: LoadingOutlined },
   succeeded: { label: "已执行", tone: "executed", icon: CheckCircleOutlined },
   rejected: { label: "已拒绝", tone: "rejected", icon: StopOutlined },
   failed: { label: "失败", tone: "failed", icon: CloseCircleOutlined },
 };
+
+const writeTools = new Set([
+  "scale_workload",
+  "restart_workload",
+  "delete_pod",
+  "rollback_workload",
+  "exec_in_pod",
+]);
+
+function statusLabel(tool: string, status: ToolCallStatus): string {
+  const base = statusMeta[status].label;
+  if (!writeTools.has(tool)) return base;
+  if (status === "succeeded") return "已收敛";
+  if (status === "failed") return "卡住 / 失败";
+  return base;
+}
 
 function elapsed(startedAt?: string, finishedAt?: string): number | undefined {
   if (!startedAt || !finishedAt) return undefined;
@@ -76,7 +92,7 @@ export function ToolCallCard({
         ) : null}
         <span className="tool-status" data-tone={meta.tone}>
           <Icon spin={call.status === "running" || call.status === "executing"} />
-          {meta.label}
+          {statusLabel(call.tool, call.status)}
         </span>
       </div>
 

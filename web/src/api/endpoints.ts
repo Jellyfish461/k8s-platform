@@ -9,6 +9,7 @@ import type {
   ApprovalDecisionRequest,
   AuthBootstrap,
   AutoExecutionSettingRequest,
+  ChangePolicy,
   CloseIncidentRequest,
   CreateDiagnosisRequest,
   CreateOperationRequest,
@@ -25,6 +26,7 @@ import type {
   KnowledgeEntry,
   KnowledgeEntryPage,
   KnowledgeEntryWrite,
+  NotificationSettings,
   MessagePage,
   Operation,
   OperationPage,
@@ -336,6 +338,36 @@ export const api = {
     return requestOperation<Setting>(
       "updateAutoExecutionSetting",
       { body: JSON.stringify(body) },
+    );
+  },
+
+  getNotificationSettings() {
+    return requestOperation<NotificationSettings>("getNotificationSettings");
+  },
+
+  updateNotificationSettings(body: NotificationSettings) {
+    return requestOperation<NotificationSettings>(
+      "updateNotificationSettings",
+      { body: JSON.stringify(body) },
+    );
+  },
+
+  getChangePolicy() {
+    return requestOperation<ChangePolicy>("getChangePolicy");
+  },
+
+  updateChangePolicy(body: ChangePolicy) {
+    return requestOperation<ChangePolicy>(
+      "updateChangePolicy",
+      { body: JSON.stringify(body) },
+    );
+  },
+
+  notificationAction(token: string, body?: { reason?: string }) {
+    return requestOperation<Operation>(
+      "notificationAction",
+      body ? { body: JSON.stringify(body) } : {},
+      { token },
     );
   },
 

@@ -56,11 +56,27 @@ const statusMeta: Record<
   pending_approval: { label: "待审批", tone: "warning" },
   approved: { label: "已批准", tone: "info" },
   rejected: { label: "已拒绝", tone: "neutral" },
-  executing: { label: "执行中", tone: "info" },
+  executing: { label: "收敛中", tone: "info" },
   succeeded: { label: "已执行", tone: "ok" },
   failed: { label: "执行失败", tone: "critical" },
   cancelled: { label: "已取消", tone: "neutral" },
 };
+
+const writeTools = new Set([
+  "scale_workload",
+  "restart_workload",
+  "delete_pod",
+  "rollback_workload",
+  "exec_in_pod",
+]);
+
+function operationStatusFor(operation: Operation) {
+  const base = statusMeta[operation.status];
+  if (!writeTools.has(operation.tool)) return base;
+  if (operation.status === "succeeded") return { label: "已收敛", tone: "ok" as Tone };
+  if (operation.status === "failed") return { label: "卡住 / 失败", tone: "critical" as Tone };
+  return base;
+}
 
 const decisionLabels: Record<string, string> = {
   pending: "等待决定",
@@ -365,7 +381,7 @@ export function ApprovalQueuePage() {
             </div>
             <div className="approval-history">
               {recent.slice(0, 6).map((operation) => {
-                const meta = statusMeta[operation.status];
+                const meta = operationStatusFor(operation);
                 return (
                   <button
                     key={operation.id}
@@ -511,7 +527,7 @@ function OperationDetail({
   onApprove: () => void;
   onReject: () => void;
 }) {
-  const meta = statusMeta[operation.status];
+  const meta = operationStatusFor(operation);
   const pending = operation.status === "pending_approval";
   const approval = operation.approval;
   const canDecide = pending && !ownOperation && Boolean(currentUser);
@@ -539,6 +555,18 @@ function OperationDetail({
               <span className="approval-risk" data-risk={operation.risk}>
                 {riskLabel(operation.risk)}
               </span>
+              {operation.effectiveness ? (
+                <span className="meta-chip">
+                  {operation.effectiveness === "effective"
+                    ? "有效"
+                    : operation.effectiveness === "ineffective"
+                      ? "无效"
+                      : "无法判断"}
+                </span>
+              ) : null}
+              {operation.policy_note ? (
+                <span className="meta-chip">{operation.policy_note}</span>
+              ) : null}
             </div>
           </div>
           <div className="approval-detail-actions">

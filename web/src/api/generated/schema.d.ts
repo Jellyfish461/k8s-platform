@@ -570,6 +570,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取通知与升级设置（仅 admin） */
+        get: operations["getNotificationSettings"];
+        /** 更新通知与升级设置（仅 admin） */
+        put: operations["updateNotificationSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/change-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取冻结窗口与并发上限（仅 admin） */
+        get: operations["getChangePolicy"];
+        /** 更新冻结窗口与并发上限（仅 admin） */
+        put: operations["updateChangePolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notification-actions/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 通过一次性签名令牌批准或拒绝操作 */
+        post: operations["notificationAction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/inspection-reports": {
         parameters: {
             query?: never;
@@ -829,6 +882,8 @@ export interface components {
         TargetConnectionStatus: "connected" | "degraded" | "unreachable" | "unknown";
         /** @enum {string} */
         OperationStatus: "pending_approval" | "approved" | "rejected" | "executing" | "succeeded" | "failed" | "cancelled";
+        /** @enum {string} */
+        EffectivenessStatus: "effective" | "ineffective" | "unknown";
         /** @enum {string} */
         ToolRisk: "read" | "write" | "high_risk";
         /** @enum {string} */
@@ -1275,6 +1330,18 @@ export interface components {
             guardrail_reason?: string;
             diagnosis_id?: string;
             remediation_index?: number;
+            /** @example restart-and-verify */
+            remediation_id?: string;
+            effectiveness?: components["schemas"]["EffectivenessStatus"];
+            effectiveness_detail?: {
+                [key: string]: unknown;
+            };
+            /** @example 冻结期：季度封板 */
+            policy_note?: string;
+            /** Format: date-time */
+            approval_notified_at?: string;
+            /** Format: date-time */
+            escalated_at?: string;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -1630,6 +1697,35 @@ export interface components {
         AutoExecutionSettingRequest: {
             auto_execution_enabled: boolean;
             whitelist?: components["schemas"]["WhitelistEntry"][];
+        };
+        NotificationSettings: {
+            enabled: boolean;
+            /** Format: uri */
+            webhook_url: string;
+            timeout_seconds: number;
+            escalation_after_minutes: number;
+            reminder_interval_minutes: number;
+            approver_id?: string;
+            approver_name?: string;
+            /** Format: date-time */
+            updated_at: string;
+            updated_by?: components["schemas"]["UserSummary"];
+        };
+        FreezeWindow: {
+            id?: string;
+            target_id?: string;
+            namespace?: string;
+            /** Format: date-time */
+            starts_at: string;
+            /** Format: date-time */
+            ends_at: string;
+            reason?: string;
+        };
+        ChangePolicy: {
+            namespace_concurrency: number;
+            freeze_windows: components["schemas"]["FreezeWindow"][];
+            /** Format: date-time */
+            updated_at: string;
         };
         PageContext: {
             /** @example /incidents/inc-20261208-0042 */
@@ -2000,6 +2096,15 @@ export interface components {
         };
         /** @description 资源不存在 */
         NotFound: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description 资源状态冲突或一次性动作已使用 */
+        Conflict: {
             headers: {
                 [name: string]: unknown;
             };
@@ -3137,6 +3242,137 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             403: components["responses"]["Forbidden"];
+        };
+    };
+    getNotificationSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 通知设置 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationSettings"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    updateNotificationSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationSettings"];
+            };
+        };
+        responses: {
+            /** @description 更新后的通知设置 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    getChangePolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 变更策略 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangePolicy"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    updateChangePolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangePolicy"];
+            };
+        };
+        responses: {
+            /** @description 更新后的变更策略 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangePolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    notificationAction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    reason?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 处理后的操作 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Operation"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["Conflict"];
+            /** @description 通知动作已过期 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     listInspectionReports: {

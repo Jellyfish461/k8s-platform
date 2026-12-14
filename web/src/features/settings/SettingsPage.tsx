@@ -46,6 +46,8 @@ import {
   relativeTime,
 } from "@/components/Primitives";
 import { hasRole, useAuth } from "@/auth/AuthProvider";
+import { ChangePolicyCard } from "./ChangePolicyCard";
+import { NotificationSettingsCard } from "./NotificationSettingsCard";
 
 type WhitelistEntry = Setting["whitelist"][number];
 
@@ -497,6 +499,9 @@ export function SettingsPage() {
                 />
               )}
             </section>
+
+            <NotificationSettingsCard />
+            <ChangePolicyCard />
 
             <section className="surface settings-whitelist">
               <div className="section-head">
