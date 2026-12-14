@@ -787,6 +787,32 @@ func (p *Postgres) ListIncidents(ctx context.Context, filter IncidentFilter) (In
 	}, nil
 }
 
+func (p *Postgres) CountOpenIncidentsBySeverity(ctx context.Context, targetID string) (map[string]int, error) {
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT severity, count(*)
+		FROM incidents
+		WHERE status <> 'closed' AND target_id = $1
+		GROUP BY severity
+	`, strings.TrimSpace(targetID))
+	if err != nil {
+		return nil, fmt.Errorf("count open incidents: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	counts := map[string]int{"critical": 0, "warning": 0, "info": 0}
+	for rows.Next() {
+		var severity string
+		var count int
+		if err := rows.Scan(&severity, &count); err != nil {
+			return nil, fmt.Errorf("scan open incident count: %w", err)
+		}
+		counts[severity] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("count open incidents: %w", err)
+	}
+	return counts, nil
+}
+
 func buildIncidentWhere(filter IncidentFilter) (string, []any) {
 	clauses := make([]string, 0)
 	args := make([]any, 0)

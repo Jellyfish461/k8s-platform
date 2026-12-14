@@ -931,6 +931,113 @@ const document = {
           }
         }
       },
+      "SituationalIncidentCounts": {
+        "type": "object",
+        "required": [
+          "critical",
+          "warning",
+          "info",
+          "total"
+        ],
+        "properties": {
+          "critical": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "warning": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "info": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "SituationalLastInspection": {
+        "type": "object",
+        "required": [
+          "status",
+          "finished_at"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "SituationalCard": {
+        "type": "object",
+        "required": [
+          "target_id",
+          "target_name",
+          "status",
+          "latency_ms",
+          "open_incidents",
+          "summary",
+          "generated_at"
+        ],
+        "properties": {
+          "target_id": {
+            "type": "string"
+          },
+          "target_name": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TargetConnectionStatus"
+          },
+          "latency_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "open_incidents": {
+            "$ref": "#/components/schemas/SituationalIncidentCounts"
+          },
+          "last_inspection": {
+            "$ref": "#/components/schemas/SituationalLastInspection"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "SituationalCardPage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SituationalCard"
+            }
+          }
+        }
+      },
       "TargetConnectionResult": {
         "type": "object",
         "required": [
@@ -3397,6 +3504,9 @@ const document = {
           },
           "profile": {
             "$ref": "#/components/schemas/ClusterProfile"
+          },
+          "situational_card": {
+            "$ref": "#/components/schemas/SituationalCard"
           }
         }
       },

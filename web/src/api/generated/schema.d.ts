@@ -409,6 +409,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/situational-cards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出每个 cluster 目标的态势卡 */
+        get: operations["listSituationalCards"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/targets/{targetId}/situational-card": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                targetId: components["parameters"]["TargetId"];
+            };
+            cookie?: never;
+        };
+        /** 读取单个 cluster 目标的态势卡 */
+        get: operations["getSituationalCard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/releases": {
         parameters: {
             query?: never;
@@ -1149,6 +1185,35 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        SituationalIncidentCounts: {
+            critical: number;
+            warning: number;
+            info: number;
+            total: number;
+        };
+        SituationalLastInspection: {
+            status: string;
+            summary?: string;
+            /** Format: date-time */
+            finished_at: string;
+        };
+        SituationalCard: {
+            target_id: string;
+            target_name: string;
+            status: components["schemas"]["TargetConnectionStatus"];
+            latency_ms: number;
+            /** Format: date-time */
+            checked_at?: string;
+            last_error?: string;
+            open_incidents: components["schemas"]["SituationalIncidentCounts"];
+            last_inspection?: components["schemas"]["SituationalLastInspection"];
+            summary: string;
+            /** Format: date-time */
+            generated_at: string;
+        };
+        SituationalCardPage: {
+            items: components["schemas"]["SituationalCard"][];
+        };
         TargetConnectionResult: {
             target_id: string;
             ok: boolean;
@@ -1883,6 +1948,7 @@ export interface components {
             type?: string;
             status: string;
             profile?: components["schemas"]["ClusterProfile"];
+            situational_card?: components["schemas"]["SituationalCard"];
         };
         AgentIncidentPrompt: {
             id: string;
@@ -2931,6 +2997,50 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+        };
+    };
+    listSituationalCards: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 态势卡列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SituationalCardPage"];
+                };
+            };
+        };
+    };
+    getSituationalCard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                targetId: components["parameters"]["TargetId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 态势卡 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SituationalCard"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
         };
     };
     listReleases: {

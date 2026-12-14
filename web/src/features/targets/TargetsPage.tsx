@@ -205,9 +205,18 @@ export function TargetsPage() {
     queryKey: ["targets"],
     queryFn: () => api.listTargets({ page: 1, page_size: 100 }),
   });
+  const cardsQuery = useQuery({
+    queryKey: ["situational-cards"],
+    queryFn: () => api.listSituationalCards(),
+  });
 
   const targets = targetsQuery.data?.items ?? [];
   const selected = targets.find((target) => target.id === selectedId) ?? null;
+  const cards = useMemo(() => {
+    const result = new Map<string, NonNullable<typeof cardsQuery.data>["items"][number]>();
+    for (const card of cardsQuery.data?.items ?? []) result.set(card.target_id, card);
+    return result;
+  }, [cardsQuery.data]);
 
   useEffect(() => {
     if (!selected) return;
@@ -443,6 +452,11 @@ export function TargetsPage() {
             <LinkOutlined />
           </span>
         </div>
+        {target.kind === "cluster" && cards.get(target.id) ? (
+          <div className="target-card-error" data-tone="muted">
+            {cards.get(target.id)?.summary}
+          </div>
+        ) : null}
         {target.last_error ? (
           <div className="target-card-error">{target.last_error}</div>
         ) : null}
@@ -807,6 +821,25 @@ export function TargetsPage() {
                 </>
               ) : null}
             </section>
+
+            {selected.kind === "cluster" && cards.get(selected.id) ? (
+              <section className="target-status-section">
+                <div className="target-status-head">
+                  <h3>态势卡</h3>
+                  <span className="mono-meta">
+                    {exactTime(cards.get(selected.id)!.generated_at)}
+                  </span>
+                </div>
+                <div className="target-status-summary">
+                  <span>{cards.get(selected.id)?.summary}</span>
+                </div>
+                {cards.get(selected.id)?.last_error ? (
+                  <div className="target-status-error">
+                    {cards.get(selected.id)?.last_error}
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
 
             {selected.labels && Object.keys(selected.labels).length ? (
               <div className="target-detail-labels">

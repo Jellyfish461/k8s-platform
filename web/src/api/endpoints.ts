@@ -37,6 +37,8 @@ import type {
   Role,
   Setting,
   SignalPage,
+  SituationalCard,
+  SituationalCardPage,
   Target,
   TargetAlertIngress,
   TargetConnectionResult,
@@ -290,6 +292,18 @@ export const api = {
   getTargetStatus(targetId: string) {
     return requestOperation<TargetStatus>(
       "getTargetStatus",
+      {},
+      { targetId },
+    );
+  },
+
+  listSituationalCards() {
+    return requestOperation<SituationalCardPage>("listSituationalCards");
+  },
+
+  getSituationalCard(targetId: string) {
+    return requestOperation<SituationalCard>(
+      "getSituationalCard",
       {},
       { targetId },
     );

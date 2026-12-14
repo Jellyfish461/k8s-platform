@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"k8s-platform/internal/situational"
 	"k8s-platform/internal/store"
 )
 
@@ -45,6 +46,7 @@ type TargetPrompt struct {
 	Type    string                `json:"type,omitempty"`
 	Status  string                `json:"status"`
 	Profile *store.ClusterProfile `json:"profile,omitempty"`
+	Card    *situational.Card     `json:"situational_card,omitempty"`
 }
 
 type IncidentPrompt struct {

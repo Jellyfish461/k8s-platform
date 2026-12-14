@@ -123,6 +123,11 @@ func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequ
 			}
 			if request.Scope != nil && request.Scope.TargetID == target.ID {
 				prompt.Profile = target.Profile
+				if s.opts.Situational != nil {
+					if card, cardErr := s.opts.Situational.Card(ctx, target.ID); cardErr == nil {
+						prompt.Card = &card
+					}
+				}
 			}
 			runContext.Targets = append(runContext.Targets, prompt)
 		}

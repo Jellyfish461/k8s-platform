@@ -22,6 +22,7 @@ import (
 	"k8s-platform/internal/notify"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/operations"
+	"k8s-platform/internal/situational"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/targets"
 )
@@ -47,6 +48,7 @@ type Options struct {
 	Observability           IncidentObservability
 	Inspections             store.InspectionRepository
 	Knowledge               *knowledge.Service
+	Situational             *situational.Service
 	InspectionRun           inspection.Runner
 	Executor                OperationExecutor
 	OperationEvents         func() <-chan string
@@ -136,6 +138,8 @@ func NewServer(repo *store.Postgres, signer *auth.Signer, opts Options) *gin.Eng
 	authenticated.GET("/targets", s.listTargets)
 	authenticated.GET("/targets/:targetId", s.getTarget)
 	authenticated.GET("/targets/:targetId/status", s.getTargetStatus)
+	authenticated.GET("/situational-cards", s.listSituationalCards)
+	authenticated.GET("/targets/:targetId/situational-card", s.getSituationalCard)
 	authenticated.GET("/inspection-reports", s.listInspectionReports)
 	authenticated.GET("/inspection-reports/:reportId", s.getInspectionReport)
 	authenticated.GET("/knowledge", s.listKnowledge)

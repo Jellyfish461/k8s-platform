@@ -31,6 +31,7 @@ import (
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/operationexecutor"
 	"k8s-platform/internal/rules"
+	"k8s-platform/internal/situational"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/suppression"
 	"k8s-platform/internal/targets"
@@ -339,6 +340,7 @@ func run() error {
 		Observability:           observability,
 		Inspections:             repository,
 		Knowledge:               knowledgeService,
+		Situational:             situational.NewService(repository, repository, repository, situational.WithTTL(15*time.Second)),
 		InspectionRun:           inspectionScheduler,
 		Executor:                operationexecutor.NewClient(mcpURL, internalToken),
 		OperationEvents:         repository.OperationEvents,

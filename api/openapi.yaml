@@ -829,6 +829,40 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/situational-cards:
+    get:
+      tags: [Targets]
+      operationId: listSituationalCards
+      x-real-slice: true
+      summary: 列出每个 cluster 目标的态势卡
+      responses:
+        "200":
+          description: 态势卡列表
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SituationalCardPage"
+
+  /api/v1/targets/{targetId}/situational-card:
+    parameters:
+      - $ref: "#/components/parameters/TargetId"
+    get:
+      tags: [Targets]
+      operationId: getSituationalCard
+      x-real-slice: true
+      summary: 读取单个 cluster 目标的态势卡
+      responses:
+        "200":
+          description: 态势卡
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SituationalCard"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /api/v1/releases:
     get:
       tags: [Releases]
@@ -2257,6 +2291,72 @@ components:
         details:
           type: object
           additionalProperties: true
+
+    SituationalIncidentCounts:
+      type: object
+      required: [critical, warning, info, total]
+      properties:
+        critical:
+          type: integer
+          minimum: 0
+        warning:
+          type: integer
+          minimum: 0
+        info:
+          type: integer
+          minimum: 0
+        total:
+          type: integer
+          minimum: 0
+
+    SituationalLastInspection:
+      type: object
+      required: [status, finished_at]
+      properties:
+        status:
+          type: string
+        summary:
+          type: string
+        finished_at:
+          type: string
+          format: date-time
+
+    SituationalCard:
+      type: object
+      required: [target_id, target_name, status, latency_ms, open_incidents, summary, generated_at]
+      properties:
+        target_id:
+          type: string
+        target_name:
+          type: string
+        status:
+          $ref: "#/components/schemas/TargetConnectionStatus"
+        latency_ms:
+          type: integer
+          minimum: 0
+        checked_at:
+          type: string
+          format: date-time
+        last_error:
+          type: string
+        open_incidents:
+          $ref: "#/components/schemas/SituationalIncidentCounts"
+        last_inspection:
+          $ref: "#/components/schemas/SituationalLastInspection"
+        summary:
+          type: string
+        generated_at:
+          type: string
+          format: date-time
+
+    SituationalCardPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SituationalCard"
 
     TargetConnectionResult:
       type: object
@@ -3776,6 +3876,8 @@ components:
           type: string
         profile:
           $ref: "#/components/schemas/ClusterProfile"
+        situational_card:
+          $ref: "#/components/schemas/SituationalCard"
 
     AgentIncidentPrompt:
       type: object

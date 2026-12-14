@@ -73,6 +73,7 @@ vi.mock("@/api/endpoints", () => ({
   api: {
     listTargets: vi.fn(() => Promise.resolve(targetPage)),
     getTargetStatus: vi.fn(() => Promise.resolve(targetStatus)),
+    listSituationalCards: vi.fn(() => Promise.resolve({ items: [] })),
     testTargetConnection: vi.fn(),
     createTarget: vi.fn(),
     updateTarget: vi.fn(),

@@ -40,6 +40,7 @@ import (
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/operationexecutor"
 	"k8s-platform/internal/operations"
+	"k8s-platform/internal/situational"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/targets"
 	"k8s-platform/internal/teststore"
@@ -228,6 +229,7 @@ func TestStrictPlatformMCPAgentSuite(t *testing.T) {
 		Observability:           observability,
 		Inspections:             repository,
 		Knowledge:               knowledgeService,
+		Situational:             situational.NewService(repository, repository, repository),
 		Executor:                operationexecutor.NewClient(mcpServer.URL, strictInternalToken),
 		OperationEvents:         repository.OperationEvents,
 		OperationToolCards:      repository.ListOperationToolCards,
@@ -1213,6 +1215,16 @@ func (e *strictEnvironment) verifyClusterAwareness(t *testing.T) {
 		if e.llm.requestsCount(marker) == 0 {
 			t.Fatalf("LLM prompt did not include cluster profile marker %s", marker)
 		}
+	}
+	if e.llm.requestsCount("态势：未关闭 critical=") == 0 {
+		t.Fatal("LLM prompt did not include the situational card")
+	}
+	var cards struct {
+		Items []situational.Card `json:"items"`
+	}
+	e.getStrictJSON(t, "/api/v1/situational-cards", e.adminToken, &cards, http.StatusOK)
+	if len(cards.Items) == 0 || cards.Items[0].TargetID == "" || cards.Items[0].Summary == "" {
+		t.Fatalf("situational cards API returned %+v", cards)
 	}
 	result := e.mcpToolCall(t, strictInternalToken, "get_target_profile", map[string]any{
 		"target_id": businessTargetID,
