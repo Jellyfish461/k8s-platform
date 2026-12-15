@@ -12,6 +12,7 @@ let unauditedCalls = 0;
 let mcpInitializes = 0;
 let lastMcpAuthorization = "";
 let lastLlmMessages = [];
+let invalidBoundaryPhase = 0;
 
 function messageContent(message) {
   return JSON.stringify(message?.content ?? "");
@@ -76,7 +77,11 @@ async function startFakeMcp() {
           tools: [{
             name: "slow_probe",
             description: "Always succeeds; used by the boundary test.",
-            inputSchema: { type: "object", properties: {} },
+            inputSchema: {
+              type: "object",
+              properties: { probe: { type: "string" } },
+              required: ["probe"],
+            },
           }],
         },
       }));
@@ -154,21 +159,25 @@ async function startFakeLlm() {
       return;
     }
     const wantsToolCall = hasTools && (prompt.includes("boundary-probe") || prompt.includes("parallel-boundary-probe") ||
+      prompt.includes("invalid-boundary-probe") ||
       prompt.includes("diagnose-limit-probe") ||
       prompt.includes("timeout-probe") ||
       prompt.includes("context-scope-change") ||
       (prompt.includes("diagnose-probe") && !prompt.includes('"role":"tool"')) ||
       (isResearch && !prompt.includes('"role":"tool"')));
     const parallelToolCalls = prompt.includes("parallel-boundary-probe");
+    const invalidBoundaryProbe = prompt.includes("invalid-boundary-probe") && invalidBoundaryPhase === 0;
+    if (invalidBoundaryProbe) invalidBoundaryPhase += 1;
     const toolCalls = Array.from({ length: parallelToolCalls ? 3 : 1 }, (_, index) => ({
       index,
       id: `call_${llmRequests}_${index}`,
       type: "function",
       function: {
         name: "mcp__platform__slow_probe",
-        arguments: prompt.includes("diagnose-probe")
-          ? JSON.stringify({ incident_id: "inc-diagnose" })
-          : "{}",
+        arguments: JSON.stringify({
+          ...(prompt.includes("diagnose-probe") ? { incident_id: "inc-diagnose" } : {}),
+          ...(invalidBoundaryProbe ? {} : { probe: "ok" }),
+        }),
       },
     }));
     if (wantsToolCall) {
@@ -532,6 +541,23 @@ try {
   assert.equal(parallelLimit.terminal.type, "run.completed");
   assert.equal(parallelLimit.events.filter((event) => event.type === "tool.started").length, 20);
   assert.equal(mcpCalls - parallelMcpBefore, 20);
+
+  const invalidMcpBefore = mcpCalls;
+  const invalidLimitRun = {
+    run_id: "run-invalid-limit",
+    conversation_id: "conv-invalid-limit",
+    mode: "chat",
+    prompt: "invalid-boundary-probe",
+    user_id: "user-1",
+    mcp_token: "session-token",
+  };
+  await runtime.startRun(invalidLimitRun);
+  const invalidLimitSubscription = collectEvents();
+  runtime.subscribeRunEvents(invalidLimitRun.run_id, invalidLimitSubscription.client);
+  const invalidLimit = await waitForTerminal(invalidLimitSubscription, "invalid argument limit run");
+  assert.equal(invalidLimit.terminal.type, "run.completed");
+  assert.equal(invalidLimit.events.filter((event) => event.type === "tool.started").length, 20);
+  assert.ok(mcpCalls - invalidMcpBefore <= 20);
 
   console.log("runtime fake-LLM boundary tests passed");
 } finally {

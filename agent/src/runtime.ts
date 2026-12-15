@@ -44,7 +44,7 @@ interface ConversationSession {
   session: AgentSession;
   writeTools: Set<string>;
   activeToolNames: string[];
-  toolBudget: { max: number; count: number };
+  toolBudget: { max: number; seen: number };
   lastUsed: number;
   tokenExpiresAt?: number | undefined;
   modeKey: string;
@@ -232,7 +232,7 @@ async function createSession(request: RunRequest): Promise<ConversationSession> 
   }
   const writeTools = await fetchWriteToolNames(request.mcp_token);
   const readOnly = request.mode === "diagnose" || request.mode === "research";
-  const toolBudget = { max: 0, count: 0 };
+  const toolBudget = { max: 0, seen: 0 };
   let refreshMcpServer: ((next: RunRequest) => void) | undefined;
 
   const workspace = mkdtempSync(join(tmpdir(), "k8s-agent-work-"));
@@ -252,14 +252,13 @@ async function createSession(request: RunRequest): Promise<ConversationSession> 
       async (pi) => {
         pi.on("tool_call", (event) => {
           if (event.parentToolCallId || toolBudget.max <= 0) return;
-          if (toolBudget.count >= toolBudget.max) {
+          if (toolBudget.seen > toolBudget.max) {
             return {
               block: true,
               terminate: true,
               reason: `工具调用已达 ${toolBudget.max} 次上限`,
             };
           }
-          toolBudget.count += 1;
         });
         refreshMcpServer = (next: RunRequest) => {
           pi.registerMcpServer("platform", {
@@ -786,7 +785,7 @@ export async function startRun(request: RunRequest): Promise<void> {
     const writeTools = conversationSession.writeTools;
     const maxToolCalls = request.mode === "research" ? RESEARCH_MAX_TOOL_CALLS : MAX_TOOL_CALLS;
     conversationSession.toolBudget.max = maxToolCalls;
-    conversationSession.toolBudget.count = 0;
+    conversationSession.toolBudget.seen = 0;
     const unsubscribe = session.subscribe((event: unknown) => {
       const typed = event as Record<string, any>;
       if (typed.type === "message_update" && typed.assistantMessageEvent?.type === "text_delta") {
@@ -797,7 +796,8 @@ export async function startRun(request: RunRequest): Promise<void> {
       }
       if (typed.type === "tool_execution_start") {
         const toolCallID = String(typed.toolCallId);
-        if (conversationSession.toolBudget.count >= maxToolCalls) {
+        conversationSession.toolBudget.seen += 1;
+        if (conversationSession.toolBudget.seen > maxToolCalls) {
           suppressedToolCalls.add(toolCallID);
           return;
         }
@@ -845,7 +845,7 @@ export async function startRun(request: RunRequest): Promise<void> {
             requires_approval: isWriteTool(toolName(String(typed.toolName)), writeTools),
           },
         });
-        if (conversationSession.toolBudget.count >= maxToolCalls && !toolLimitReached) {
+        if (conversationSession.toolBudget.seen >= maxToolCalls && !toolLimitReached) {
           toolLimitReached = true;
           if (request.mode === "research") {
             run.abortRequested = true;
