@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -257,10 +258,43 @@ func (s *Scheduler) findingAlert(
 	groupKey := convergence.GroupKey(report.TargetID, "middleware", report.TargetType, "", "")
 	namespace := "middleware"
 	workload := report.TargetType
+	pod := ""
+	node := ""
+	objectKey := ""
 	if target.Kind == "cluster" {
-		groupKey = convergence.GroupKey(report.TargetID, "cluster", check.Key, "", "")
-		namespace = ""
-		workload = ""
+		namespace = detailString(check.Details, "namespace")
+		workload = detailString(check.Details, "workload")
+		pod = detailString(check.Details, "pod")
+		node = detailString(check.Details, "node")
+		objectKey = detailString(check.Details, "object_key")
+		fallback := check.Key
+		if objectKey != "" {
+			fallback += "/" + objectKey
+		}
+		groupKey = convergence.GroupKey(report.TargetID, "", "", "", fallback)
+	}
+	labels := map[string]string{
+		"check":       check.Key,
+		"check_item":  check.Key,
+		"target_id":   report.TargetID,
+		"target_type": report.TargetType,
+		"target_kind": target.Kind,
+		"severity":    severity,
+	}
+	if namespace != "" {
+		labels["namespace"] = namespace
+	}
+	if workload != "" {
+		labels["workload"] = workload
+	}
+	if pod != "" {
+		labels["pod"] = pod
+	}
+	if node != "" {
+		labels["node"] = node
+	}
+	if objectKey != "" {
+		labels["object"] = objectKey
 	}
 	return store.AlertInput{
 		Fingerprint: fingerprint,
@@ -274,15 +308,10 @@ func (s *Scheduler) findingAlert(
 		GroupKey:    groupKey,
 		Namespace:   namespace,
 		Workload:    workload,
+		Node:        node,
+		Pod:         pod,
 		TargetID:    report.TargetID,
-		Labels: map[string]string{
-			"check":       check.Key,
-			"check_item":  check.Key,
-			"target_id":   report.TargetID,
-			"target_type": report.TargetType,
-			"target_kind": target.Kind,
-			"severity":    severity,
-		},
+		Labels:      labels,
 		Annotations: map[string]string{
 			"report_id": report.ID,
 			"check_id":  check.ID,
@@ -291,6 +320,17 @@ func (s *Scheduler) findingAlert(
 		StartsAt: now,
 		LastSeen: now,
 	}
+}
+
+func detailString(details map[string]any, key string) string {
+	if details == nil {
+		return ""
+	}
+	value, ok := details[key].(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(value)
 }
 
 func reportTargetType(target store.Target) string {

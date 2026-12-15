@@ -66,7 +66,9 @@ func TestClusterInspectorBuildsHealthChecks(t *testing.T) {
 			Data:       map[string][]byte{"tls.crt": certificate},
 		},
 	)
-	prometheus := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	promQL := make(chan string, 1)
+	prometheus := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		promQL <- request.URL.Query().Get("query")
 		_, _ = writer.Write([]byte(`{"status":"success","data":{"result":[{"metric":{"namespace":"business","persistentvolumeclaim":"data"},"value":[1,"85.5"]}]}}`))
 	}))
 	defer prometheus.Close()
@@ -97,8 +99,20 @@ func TestClusterInspectorBuildsHealthChecks(t *testing.T) {
 	if status := byKey["cluster.crashloop_workloads"].Status; status != "warn" {
 		t.Fatalf("crashloop status = %q", status)
 	}
+	crashloop := byKey["cluster.crashloop_workloads"]
+	if crashloop.Details["namespace"] != "business" || crashloop.Details["workload"] != "order-api" {
+		t.Fatalf("crashloop object identity = %+v", crashloop.Details)
+	}
 	if status := byKey["cluster.pvc_used_percent"].Status; status != "warn" {
 		t.Fatalf("pvc status = %q", status)
+	}
+	pvc := byKey["cluster.pvc_used_percent"]
+	if !strings.Contains(pvc.Summary, "business/data") ||
+		pvc.Details["namespace"] != "business" || pvc.Details["object_key"] != "business/data" {
+		t.Fatalf("pvc object identity = summary %q details %+v", pvc.Summary, pvc.Details)
+	}
+	if query := <-promQL; !strings.Contains(query, "by (namespace, persistentvolumeclaim)") {
+		t.Fatalf("pvc query lost object labels: %s", query)
 	}
 	if status := byKey["cluster.certificate_expiry_days"].Status; status != "crit" {
 		t.Fatalf("certificate status = %q", status)

@@ -124,6 +124,41 @@ func TestSchedulerInspectsClusterTargetsAndGroupsByCheck(t *testing.T) {
 	}
 }
 
+func TestSchedulerClusterFindingCarriesObjectAndGroupsByObject(t *testing.T) {
+	repo := newFakeInspectionRepository()
+	repo.targets = append(repo.targets, store.Target{
+		ID: "tgt-business", Name: "business", Kind: "cluster", Status: "connected", Labels: map[string]string{},
+	})
+	scheduler := newTestScheduler(t, repo, &fakeInspector{}, &fakeIngestor{}, nil)
+	report := store.InspectionReport{
+		ID: "rep-pvc", TargetID: "tgt-business", TargetName: "business", TargetType: "cluster",
+	}
+	target := store.Target{ID: "tgt-business", Name: "business", Kind: "cluster"}
+	firstCheck := inspectionFinding("cluster.pvc_used_percent", "warn", 88)
+	firstCheck.Details = map[string]any{
+		"namespace": "middleware", "pvc": "data-mysql-0", "object_key": "middleware/data-mysql-0",
+	}
+	secondCheck := inspectionFinding("cluster.pvc_used_percent", "warn", 86)
+	secondCheck.Details = map[string]any{
+		"namespace": "business", "pvc": "data-order", "object_key": "business/data-order",
+	}
+	now := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
+	first := scheduler.findingAlert(report, target, firstCheck, "warning", now)
+	second := scheduler.findingAlert(report, target, secondCheck, "warning", now)
+
+	if first.Namespace != "middleware" || first.Labels["namespace"] != "middleware" ||
+		first.Labels["object"] != "middleware/data-mysql-0" {
+		t.Fatalf("pvc finding lost object location: %+v", first)
+	}
+	if !strings.Contains(first.GroupKey, "cluster.pvc_used_percent") ||
+		!strings.Contains(first.GroupKey, "middleware/data-mysql-0") {
+		t.Fatalf("pvc finding group key = %q", first.GroupKey)
+	}
+	if first.GroupKey == second.GroupKey {
+		t.Fatalf("different objects shared group key %q", first.GroupKey)
+	}
+}
+
 func newTestScheduler(
 	t *testing.T,
 	repo Repository,
