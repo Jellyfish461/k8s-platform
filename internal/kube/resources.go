@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -45,6 +46,63 @@ var clusterScopedKinds = map[string]struct{}{
 	"persistentvolumes":   {},
 	"clusterroles":        {},
 	"clusterrolebindings": {},
+}
+
+var resourceAliases = map[string]string{
+	"po":                    "pods",
+	"pod":                   "pods",
+	"deploy":                "deployments",
+	"deployment":            "deployments",
+	"svc":                   "services",
+	"service":               "services",
+	"no":                    "nodes",
+	"node":                  "nodes",
+	"ns":                    "namespaces",
+	"namespace":             "namespaces",
+	"cm":                    "configmaps",
+	"configmap":             "configmaps",
+	"pvc":                   "persistentvolumeclaims",
+	"persistentvolumeclaim": "persistentvolumeclaims",
+	"pv":                    "persistentvolumes",
+	"persistentvolume":      "persistentvolumes",
+	"sts":                   "statefulsets",
+	"statefulset":           "statefulsets",
+	"ds":                    "daemonsets",
+	"daemonset":             "daemonsets",
+	"rs":                    "replicasets",
+	"replicaset":            "replicasets",
+	"ing":                   "ingresses",
+	"ingress":               "ingresses",
+	"netpol":                "networkpolicies",
+	"cj":                    "cronjobs",
+	"cronjob":               "cronjobs",
+	"job":                   "jobs",
+}
+
+func normalizeResourceKind(kind string) string {
+	normalized := strings.ToLower(strings.TrimSpace(kind))
+	if alias, ok := resourceAliases[normalized]; ok {
+		return alias
+	}
+	if _, ok := resourceKinds[normalized]; ok {
+		return normalized
+	}
+	if _, ok := resourceKinds[normalized+"s"]; ok {
+		return normalized + "s"
+	}
+	return normalized
+}
+
+func supportedResourceKinds() string {
+	names := make([]string, 0, len(resourceKinds))
+	for name := range resourceKinds {
+		if strings.Contains(name, "secret") {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
 }
 
 func (f *ClientFactory) DynamicClient(kubeconfigPath string, contextName ...string) (dynamic.Interface, error) {
@@ -138,6 +196,7 @@ func (s *ResourceService) ListResources(
 	if err != nil {
 		return ResourceList{}, err
 	}
+	canonicalKind := normalizeResourceKind(kind)
 	if err := validateResourceTarget(namespace, clusterScoped); err != nil {
 		return ResourceList{}, err
 	}
@@ -155,9 +214,9 @@ func (s *ResourceService) ListResources(
 	}
 	rows := make([]ResourceRow, 0, len(objects.Items))
 	for index := range objects.Items {
-		rows = append(rows, resourceRow(objects.Items[index].Object, kind))
+		rows = append(rows, resourceRow(objects.Items[index].Object, canonicalKind))
 	}
-	return ResourceList{Kind: kind, Namespace: namespace, Total: len(rows), Items: rows}, nil
+	return ResourceList{Kind: canonicalKind, Namespace: namespace, Total: len(rows), Items: rows}, nil
 }
 
 func (s *ResourceService) GetResource(ctx context.Context, kubeconfigPath, namespace, kind, name string, contextName ...string) (ResourceResult, error) {
@@ -181,8 +240,7 @@ func resourceRow(object map[string]any, kind string) ResourceRow {
 		Age:       resourceAge(stringValue(metadata["creationTimestamp"])),
 		Node:      stringValue(spec["nodeName"]),
 	}
-	normalized := strings.ToLower(strings.TrimSpace(kind))
-	normalized = strings.TrimSuffix(normalized, "s") + "s"
+	normalized := normalizeResourceKind(kind)
 	switch normalized {
 	case "pods":
 		row.Ready, row.Status, row.Restarts = podRow(status)
@@ -369,11 +427,10 @@ func (s *ResourceService) getObject(ctx context.Context, kubeconfigPath, namespa
 }
 
 func resolveResourceKind(kind string) (schema.GroupVersionResource, bool, error) {
-	normalized := strings.ToLower(strings.TrimSpace(kind))
-	normalized = strings.TrimSuffix(normalized, "s") + "s"
+	normalized := normalizeResourceKind(kind)
 	gvr, ok := resourceKinds[normalized]
 	if !ok || strings.Contains(normalized, "secret") {
-		return schema.GroupVersionResource{}, false, fmt.Errorf("unsupported resource kind %q; use pods, deployments, services or nodes", kind)
+		return schema.GroupVersionResource{}, false, fmt.Errorf("unsupported resource kind %q; supported kinds: %s", kind, supportedResourceKinds())
 	}
 	_, clusterScoped := clusterScopedKinds[normalized]
 	return gvr, clusterScoped, nil

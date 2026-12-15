@@ -473,10 +473,10 @@ var toolCatalog = []ToolDefinition{
 	},
 	{
 		Name:        "list_resources",
-		Description: "用途：按类型、命名空间、标签与状态列出 Kubernetes 资源，返回紧凑行（名称、就绪、状态、重启、节点、年龄）。不用于：读取完整对象或 Secret。示例：{\"kind\":\"pods\",\"namespace\":\"business\",\"label_selector\":\"app=checkout-api\",\"status\":\"CrashLoopBackOff\"}。",
+		Description: "用途：按类型、命名空间、标签与状态列出 Kubernetes 资源，返回紧凑行（名称、就绪、状态、重启、节点、年龄）。支持 pods、deployments、statefulsets、daemonsets、services、configmaps、persistentvolumeclaims、persistentvolumes、nodes、namespaces、jobs、cronjobs、ingresses、networkpolicies 等，可用常见简写（如 pvc、deploy、svc）。不用于：读取完整对象或 Secret。示例：{\"kind\":\"pvc\",\"namespace\":\"business\"}。",
 		OpenWorld:   true,
 		Parameters: []Parameter{
-			{Name: "kind", Type: "string", Required: true, Examples: []string{"pods", "deployments", "nodes", "services"}},
+			{Name: "kind", Type: "string", Required: true, Examples: []string{"pods", "deployments", "statefulsets", "services", "pvc", "nodes", "configmaps"}},
 			{Name: "namespace", Type: "string", Description: "namespaced 资源必填；cluster-scoped 资源留空"},
 			{Name: "label_selector", Type: "string", Description: "Kubernetes label selector，例如 app=checkout-api"},
 			{Name: "status", Type: "string", Description: "按返回状态子串过滤，例如 CrashLoopBackOff 或 NotReady"},
