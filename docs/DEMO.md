@@ -10,6 +10,8 @@
 
 总览动图：![五个演示总览](img/demo-overview.gif)。
 
+阶段 0 部署基线（2026-12-15）：运维栈四个服务统一部署提交 `b071fbd`，`/healthz`、页面 `.build-chip` 与本文记录一致。
+
 ## Demo 1 — 信号 → 故障 → Agent
 
 **前置**：业务 `business/podinfo` Running；Alertmanager webhook 指向 platform；`make dev` 或运维栈可用。
