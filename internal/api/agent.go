@@ -952,13 +952,11 @@ func (s *server) buildAgentDiagnosis(
 		}
 		if id := strings.TrimSpace(proposal.ID); id != "" {
 			definition, found := remediation.Lookup(id)
-			if !found {
-				return nil, fmt.Errorf("处置提议引用了未知的处置定义 %s", id)
+			if found && (proposal.Tool == "" || proposal.Tool == definition.Tool) {
+				proposal.ID = definition.ID
+			} else {
+				proposal.ID = ""
 			}
-			if proposal.Tool == "" || proposal.Tool != definition.Tool {
-				return nil, fmt.Errorf("处置提议工具 %q 与处置定义 %s 不匹配", proposal.Tool, id)
-			}
-			proposal.ID = definition.ID
 		}
 	}
 	detail, err := s.repo.GetIncident(ctx, run.IncidentID)

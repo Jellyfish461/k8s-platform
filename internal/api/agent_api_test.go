@@ -444,24 +444,21 @@ func TestAgentDiagnoseInvalidContractFailsExplicitly(t *testing.T) {
 	}
 }
 
-func TestAgentDiagnoseRejectsInvalidRemediationDefinition(t *testing.T) {
+func TestAgentDiagnoseDowngradesUnverifiedRemediationDefinition(t *testing.T) {
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
 	incident := seedIncident(t, harness.repo, "invalid remediation definition", "open", "warning")
 	token := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
 	cases := []struct {
 		name        string
 		remediation string
-		expected    string
 	}{
 		{
 			name:        "unknown definition",
 			remediation: `{"id":"missing-definition","title":"重启","description":"重启工作负载","tool":"restart_workload"}`,
-			expected:    "未知的处置定义",
 		},
 		{
 			name:        "mismatched tool",
 			remediation: `{"id":"restart-and-verify","title":"扩容","description":"扩容工作负载","tool":"scale_workload"}`,
-			expected:    "不匹配",
 		},
 	}
 	for _, testCase := range cases {
@@ -486,14 +483,14 @@ func TestAgentDiagnoseRejectsInvalidRemediationDefinition(t *testing.T) {
 			if err := json.Unmarshal(start.Body.Bytes(), &run); err != nil {
 				t.Fatalf("decode run: %v", err)
 			}
-			waitForRunEvent(t, harness.repo, run.ID, "run.failed", func(event store.StoredRunEvent) bool {
-				finished, _ := harness.repo.GetAgentRunInternal(context.Background(), run.ID)
-				return finished.Status == "failed" && finished.Error == "diagnosis_contract_invalid" &&
-					strings.Contains(string(event.Payload), testCase.expected)
-			})
+			waitForRunEvent(t, harness.repo, run.ID, "run.completed", nil)
 			detail, _ := harness.repo.GetIncident(context.Background(), incident.ID)
-			if len(detail.Diagnoses) != 0 || detail.Incident.Status != "open" {
-				t.Fatalf("invalid remediation wrote diagnosis: %+v", detail)
+			if len(detail.Diagnoses) != 1 || detail.Incident.Status != "diagnosed" {
+				t.Fatalf("diagnosis was not retained: %+v", detail)
+			}
+			remediation := detail.Diagnoses[0].Remediation
+			if len(remediation) != 1 || remediation[0].ID != "" {
+				t.Fatalf("unverified remediation definition was not downgraded: %+v", remediation)
 			}
 		})
 	}

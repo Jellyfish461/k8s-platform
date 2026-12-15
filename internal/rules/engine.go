@@ -88,16 +88,13 @@ func EvaluateForScope(detail store.IncidentDetail, definitions []Rule, now time.
 				Status: "skipped",
 			})
 		}
-		for index, remediation := range hit.rule.Remediation {
+		for _, remediation := range hit.rule.Remediation {
 			key := strings.ToLower(strings.TrimSpace(remediation.Title + "|" + remediation.Description))
 			if _, ok := seenRemediation[key]; ok {
 				continue
 			}
 			seenRemediation[key] = struct{}{}
 			remediationID := strings.TrimSpace(remediation.ID)
-			if remediationID == "" {
-				remediationID = fmt.Sprintf("rem-%s-%d", hit.rule.ID, index+1)
-			}
 			diagnosis.Remediation = append(diagnosis.Remediation, store.Remediation{
 				ID:               remediationID,
 				Title:            remediation.Title,

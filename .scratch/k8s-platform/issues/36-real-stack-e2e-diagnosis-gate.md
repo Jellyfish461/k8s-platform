@@ -124,3 +124,4 @@
     - `node-disk-pressure` 当前注入方式只是写一条 `NodeHasDiskPressure` 事件，属于模拟，不作为真实故障通过；真实节点磁盘故障需要用户授权是否填盘。
     - 开发机第二集群容器只把 `6443` 映射到开发机回环地址，运维机不可达，平台也没有 `second` 目标；双集群矩阵卡在这里，需要用户决定是否允许改端口发布方式。
     - `k8s-worker1` / `k8s-worker2` 的 imagefs 当前约 85% / 89%，存在 `ImageGCFailed`、`FreeDiskSpaceFailed` 事件；阶段 0“集群健康”尚不满足，未擅自清理。
+- 2026-12-15 21:35 +08:00: 第 1 轮：`crashloop-no-alert` | 调用数 11/10/9→13/14/14 | 结果 0/3→2/3 | 假设：Agent 把 `root_causes[].evidence` 写成字符串数组，平台按对象数组解析导致 `diagnosis_contract_invalid` | 改动：Agent 运行时按 API 契约归一化 evidence，并修正提示词示例；提交 `6e7bc73` | 备注：已保留，2 次完成并首位命中；第 1 次模型两次输出的 JSON 都在 `}` 处截断，未通过。
