@@ -43,6 +43,7 @@ interface ToolExecution {
 interface ConversationSession {
   session: AgentSession;
   writeTools: Set<string>;
+  activeToolNames: string[];
   lastUsed: number;
   tokenExpiresAt?: number | undefined;
   modeKey: string;
@@ -286,9 +287,11 @@ async function createSession(request: RunRequest): Promise<ConversationSession> 
     session.dispose();
     throw new Error(`non-MCP tool is active: ${nonMcpTool}`);
   }
+  const activeToolNames = session.getActiveToolNames();
   return {
     session,
     writeTools,
+    activeToolNames,
     lastUsed: Date.now(),
     modeKey: "",
     mcpToken: request.mcp_token,
@@ -351,6 +354,13 @@ function systemPrompt(request: RunRequest): string {
       : "<tools>只有 mcp__platform__* 工具可用；内置文件、Shell 工具已禁用。get_resource 与 describe_resource 用于核对工作负载、Pod、事件和资源配置。</tools>",
     output,
   ].filter(Boolean).join("\n");
+}
+
+function toolLimitPrompt(request: RunRequest, maxToolCalls: number): string {
+  if (request.mode === "diagnose") {
+    return `工具调用已达到 ${maxToolCalls} 次上限，工具现已禁用。不要再索取工具结果；立即根据已经获得的工具结果和故障上下文输出最终诊断 JSON。证据不足的根因降低 confidence，或使用“原因未知”；处理建议仍按契约输出。`;
+  }
+  return `工具调用已达到 ${maxToolCalls} 次上限，工具现已禁用。不要再索取工具结果；立即用简洁中文基于已经获得的证据给出当前结论、已确认事实和仍不确定的部分。`;
 }
 
 function runContextText(request: RunRequest): string {
@@ -750,10 +760,13 @@ export async function startRun(request: RunRequest): Promise<void> {
   try {
     run.sessionId = request.conversation_id;
     const session = conversationSession.session;
+    session.setActiveToolsByName(conversationSession.activeToolNames);
     let assistantText = "";
     let toolCalls = 0;
     let terminal = false;
     let retryRequested = false;
+    let toolLimitReached = false;
+    let toolLimitWrapUpScheduled = false;
     let activePrompt: Promise<void> | undefined;
     const toolExecutions = new Map<string, ToolExecution>();
     const writeTools = conversationSession.writeTools;
@@ -786,11 +799,14 @@ export async function startRun(request: RunRequest): Promise<void> {
           },
         });
         if (toolCalls >= maxToolCalls) {
-          run.abortRequested = true;
-          run.abortReason = request.mode === "research"
-            ? `研究子运行工具调用已达 ${maxToolCalls} 次上限，已自动中止；主诊断将继续降级执行。`
-            : `工具调用已达 ${maxToolCalls} 次上限，已自动中止；请提出更具体的问题或减少一次排查范围。`;
-          void session.abort();
+          if (request.mode === "research") {
+            run.abortRequested = true;
+            run.abortReason = `研究子运行工具调用已达 ${maxToolCalls} 次上限，已自动中止；主诊断将继续降级执行。`;
+            void session.abort();
+          } else if (!toolLimitReached) {
+            toolLimitReached = true;
+            void session.abort();
+          }
         }
         return;
       }
@@ -824,6 +840,52 @@ export async function startRun(request: RunRequest): Promise<void> {
       }
       if (typed.type === "agent_settled") {
         if (typed.aborted || run.abortRequested) {
+          if (request.mode !== "research" && toolLimitReached &&
+              !toolLimitWrapUpScheduled && !run.abortRequested) {
+            toolLimitWrapUpScheduled = true;
+            void (activePrompt ?? Promise.resolve()).then(() => {
+              if (terminal) return;
+              session.setActiveToolsByName([]);
+              const promptOptions = session.isStreaming
+                ? { streamingBehavior: "followUp" as const }
+                : undefined;
+              const finalPrompt = session.prompt(
+                promptWithLiveContext(request, toolLimitPrompt(request, maxToolCalls)),
+                promptOptions,
+              );
+              activePrompt = finalPrompt.then(() => {
+                if (terminal) {
+                  unsubscribe();
+                  return;
+                }
+                if (!retryRequested) {
+                  unsubscribe();
+                  terminal = true;
+                  finishRun(run, "completed", {
+                    type: "run.completed",
+                    data: {
+                      message: assistantMessage(request, assistantText),
+                      summary: assistantText,
+                    },
+                  });
+                }
+              }).catch((error: unknown) => {
+                unsubscribe();
+                logError("tool_limit_finalize", error);
+                terminal = true;
+                finishRun(run, "failed", {
+                  type: "run.failed",
+                  data: {
+                    error: "tool_limit_finalize_failed",
+                    message: "工具调用达到上限后，Agent 未能整理已有证据并给出结论；请缩小问题范围后重试。",
+                    retryable: true,
+                  },
+                });
+              });
+              run.prompt = activePrompt;
+            });
+            return;
+          }
           terminal = true;
           finishRun(run, "aborted", { type: "run.aborted", data: { reason: run.abortReason ?? "已按用户请求中止运行" } });
           return;
@@ -954,7 +1016,7 @@ export async function startRun(request: RunRequest): Promise<void> {
       const promise = session.prompt(promptWithLiveContext(request, retryText ?? request.prompt), promptOptions).then(() => {
         if (terminal) {
           unsubscribe();
-        } else if (canComplete && !retryRequested && !run.abortRequested) {
+        } else if (canComplete && !retryRequested && !run.abortRequested && !toolLimitReached) {
           unsubscribe();
           terminal = true;
           finishRun(run, "completed", {

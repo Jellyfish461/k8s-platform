@@ -137,6 +137,7 @@ async function startFakeLlm() {
     llmPrompt = JSON.stringify(body);
     const prompt = llmPrompt;
     const isResearch = prompt.includes("<mode>research</mode>");
+    const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
     response.writeHead(200, {
       "content-type": "text/event-stream",
       "cache-control": "no-cache",
@@ -152,10 +153,11 @@ async function startFakeLlm() {
       request.on("close", () => clearTimeout(timer));
       return;
     }
-    const wantsToolCall = prompt.includes("boundary-probe") || prompt.includes("timeout-probe") ||
+    const wantsToolCall = hasTools && (prompt.includes("boundary-probe") || prompt.includes("diagnose-limit-probe") ||
+      prompt.includes("timeout-probe") ||
       prompt.includes("context-scope-change") ||
       (prompt.includes("diagnose-probe") && !prompt.includes('"role":"tool"')) ||
-      (isResearch && !prompt.includes('"role":"tool"'));
+      (isResearch && !prompt.includes('"role":"tool"')));
     const toolCalls = [{
       index: 0,
       id: `call_${llmRequests}`,
@@ -193,6 +195,14 @@ async function startFakeLlm() {
           summary: "retry contract passed",
         });
       response.write(`data: ${chatChunk({ role: "assistant", content: answer })}\n\n`);
+      response.write(`data: ${chatChunk({}, "stop")}\n\n`);
+    } else if (prompt.includes("diagnose-limit-probe")) {
+      response.write(`data: ${chatChunk({ role: "assistant", content: JSON.stringify({
+        root_causes: [{ cause: "limit finalization", confidence: 0.7, evidence: [] }],
+        steps_taken: [],
+        remediation: [],
+        summary: "diagnosis after tool limit",
+      }) })}\n\n`);
       response.write(`data: ${chatChunk({}, "stop")}\n\n`);
     } else if (prompt.includes("audit-filter")) {
       response.write(`data: ${chatChunk({ role: "assistant", content: JSON.stringify({
@@ -299,8 +309,8 @@ try {
   const boundarySubscription = collectEvents();
   runtime.subscribeRunEvents(boundaryRun.run_id, boundarySubscription.client);
   const boundary = await waitForTerminal(boundarySubscription, "boundary run");
-  assert.equal(boundary.terminal.type, "run.aborted");
-  assert.match(String(boundary.terminal.data.reason), /20 次上限/);
+  assert.equal(boundary.terminal.type, "run.completed");
+  assert.equal(boundary.terminal.data.summary, "hello");
   assert.equal(boundary.events.filter((event) => event.type === "tool.started").length, 20);
   assert.ok(boundary.events.filter((event) => event.type === "tool.finished").length >= 19);
   assert.ok(mcpCalls >= 19);
@@ -485,6 +495,24 @@ try {
   assert.match(systemPrompt, /每次只调用一个只读工具/);
   assert.match(systemPrompt, /建议总工具调用控制在 6 次以内（硬上限 8 次）/);
   assert.match(systemPrompt, /知识库与故障史/);
+
+  const diagnoseLimitRun = {
+    run_id: "run-diagnose-limit",
+    conversation_id: "conv-diagnose-limit",
+    mode: "diagnose",
+    prompt: "diagnose-limit-probe",
+    user_id: "user-1",
+    incident_id: "inc-limit",
+    mcp_token: "session-token",
+  };
+  await runtime.startRun(diagnoseLimitRun);
+  const diagnoseLimitSubscription = collectEvents();
+  runtime.subscribeRunEvents(diagnoseLimitRun.run_id, diagnoseLimitSubscription.client);
+  const diagnoseLimit = await waitForTerminal(diagnoseLimitSubscription, "diagnose limit run");
+  assert.equal(diagnoseLimit.terminal.type, "run.completed");
+  assert.equal(diagnoseLimit.terminal.data.contract.summary, "diagnosis after tool limit");
+  assert.equal(diagnoseLimit.events.filter((event) => event.type === "tool.started").length, 20);
+  assert.equal(diagnoseLimit.events.filter((event) => event.type === "run.aborted").length, 0);
 
   console.log("runtime fake-LLM boundary tests passed");
 } finally {
