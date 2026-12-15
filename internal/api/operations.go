@@ -12,8 +12,10 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/notify"
 	"k8s-platform/internal/operations"
 	"k8s-platform/internal/policy"
+	"k8s-platform/internal/remediation"
 	"k8s-platform/internal/store"
 )
 
@@ -82,10 +84,17 @@ func (s *server) createRemediationOperation(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_request", "诊断处置建议不存在")
 		return
 	}
-	remediation := diagnosis.Remediation[*request.RemediationIndex]
-	if remediation.Tool != request.Tool {
+	proposal := diagnosis.Remediation[*request.RemediationIndex]
+	if proposal.Tool != request.Tool {
 		writeError(c, http.StatusBadRequest, "invalid_request", "处置建议工具与请求不一致")
 		return
+	}
+	if proposal.ID != "" {
+		definition, found := remediation.Lookup(proposal.ID)
+		if !found || definition.Tool != request.Tool {
+			writeError(c, http.StatusBadRequest, "invalid_request", "处置建议引用了无效的处置定义")
+			return
+		}
 	}
 
 	targetID := firstNonEmpty(request.TargetID, detail.Incident.TargetID)
@@ -101,7 +110,7 @@ func (s *server) createRemediationOperation(c *gin.Context) {
 			Status: operations.StatusFailed, TargetID: target.ID, TargetName: target.Name,
 			GuardrailStatus: decision.Status, GuardrailReason: decision.Reason,
 			DiagnosisID: diagnosis.ID, RemediationIndex: request.RemediationIndex,
-			RemediationID: remediation.ID,
+			RemediationID: proposal.ID,
 			Risk:          operations.RiskHigh, HighRisk: boolPointer(true),
 			Result: &store.OperationResult{Summary: "操作被拒绝", Error: decision.Reason},
 		})
@@ -142,7 +151,7 @@ func (s *server) createRemediationOperation(c *gin.Context) {
 		GuardrailStatus:  operations.GuardrailPassed,
 		DiagnosisID:      diagnosis.ID,
 		RemediationIndex: request.RemediationIndex,
-		RemediationID:    remediation.ID,
+		RemediationID:    proposal.ID,
 		PolicyNote:       policyNote,
 		Risk:             operations.RiskHigh,
 		HighRisk:         boolPointer(true),
@@ -153,6 +162,9 @@ func (s *server) createRemediationOperation(c *gin.Context) {
 	}
 	if err := s.repo.CreateDiagnosisOperationToolCard(c.Request.Context(), diagnosis.ID, operation); err != nil {
 		slog.Error("create diagnosis operation tool card", "operation", operation.ID, "error", err)
+	}
+	if s.opts.Notifier != nil && operation.Status == operations.StatusPendingApproval {
+		s.opts.Notifier.Notify(c.Request.Context(), notify.ApprovalPendingEvent(operation, detail.Incident.ID))
 	}
 	c.JSON(http.StatusCreated, operation)
 }

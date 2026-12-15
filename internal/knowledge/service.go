@@ -312,7 +312,7 @@ func (s *Service) CreateCaseDraft(
 }
 
 func (s *Service) indexEntry(ctx context.Context, entry store.KnowledgeEntry) store.KnowledgeEntry {
-	chunks, err := s.repo.ReplaceKnowledgeChunks(ctx, entry.ID, ChunkKnowledge(entry.Title, entry.Body))
+	chunks, err := s.repo.ReplaceKnowledgeChunks(ctx, entry.ID, ChunkKnowledgeForType(entry.Type, entry.Title, entry.Body))
 	if err != nil {
 		s.markChunksFailed(entry, "knowledge chunk rebuild failed")
 		return entry

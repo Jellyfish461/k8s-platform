@@ -14,10 +14,14 @@ type knowledgeSection struct {
 	lines   []string
 }
 
-// ChunkKnowledge splits SOPs and cases by Markdown second-level headings. SOP
-// steps and case retrospective sections therefore stay together, while
-// oversized sections are split at paragraph boundaries.
-func ChunkKnowledge(title, body string) []store.KnowledgeChunkInput {
+// ChunkKnowledgeForType splits SOP steps individually and keeps case
+// retrospective sections intact. Oversized chunks are split at paragraph
+// boundaries.
+func ChunkKnowledgeForType(entryType, title, body string) []store.KnowledgeChunkInput {
+	return chunkKnowledge(entryType, title, body)
+}
+
+func chunkKnowledge(entryType, title, body string) []store.KnowledgeChunkInput {
 	body = strings.ReplaceAll(body, "\r\n", "\n")
 	sections := make([]knowledgeSection, 0, 8)
 	current := knowledgeSection{heading: "概述"}
@@ -31,6 +35,9 @@ func ChunkKnowledge(title, body string) []store.KnowledgeChunkInput {
 		current.lines = append(current.lines, line)
 	}
 	sections = appendSection(sections, current)
+	if entryType == "sop" {
+		sections = expandSOPSections(sections)
+	}
 
 	result := make([]store.KnowledgeChunkInput, 0, len(sections))
 	for _, item := range sections {
@@ -56,6 +63,84 @@ func ChunkKnowledge(title, body string) []store.KnowledgeChunkInput {
 		result = append(result, store.KnowledgeChunkInput{Content: content})
 	}
 	return result
+}
+
+func expandSOPSections(sections []knowledgeSection) []knowledgeSection {
+	result := make([]knowledgeSection, 0, len(sections))
+	for _, section := range sections {
+		subsections, hasSubheadings := splitSubheadings(section)
+		if hasSubheadings {
+			result = append(result, subsections...)
+			continue
+		}
+		if strings.Contains(section.heading, "步骤") {
+			result = append(result, splitOrderedSteps(section)...)
+			continue
+		}
+		result = append(result, section)
+	}
+	return result
+}
+
+func splitSubheadings(section knowledgeSection) ([]knowledgeSection, bool) {
+	result := make([]knowledgeSection, 0, 4)
+	current := knowledgeSection{heading: section.heading}
+	found := false
+	for _, line := range section.lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "### ") {
+			found = true
+			result = appendSection(result, current)
+			current = knowledgeSection{
+				heading: section.heading + " · " + strings.TrimSpace(strings.TrimPrefix(trimmed, "### ")),
+			}
+			continue
+		}
+		current.lines = append(current.lines, line)
+	}
+	result = appendSection(result, current)
+	if !found {
+		return []knowledgeSection{section}, false
+	}
+	return result, true
+}
+
+func splitOrderedSteps(section knowledgeSection) []knowledgeSection {
+	result := make([]knowledgeSection, 0, 6)
+	current := knowledgeSection{heading: section.heading}
+	for _, line := range section.lines {
+		step, ok := orderedStepText(line)
+		if !ok {
+			current.lines = append(current.lines, line)
+			continue
+		}
+		result = appendSection(result, current)
+		current = knowledgeSection{
+			heading: section.heading + " · " + step,
+			lines:   []string{line},
+		}
+	}
+	result = appendSection(result, current)
+	if len(result) == 0 {
+		return []knowledgeSection{section}
+	}
+	return result
+}
+
+func orderedStepText(line string) (string, bool) {
+	trimmed := strings.TrimSpace(line)
+	index := 0
+	for index < len(trimmed) && trimmed[index] >= '0' && trimmed[index] <= '9' {
+		index++
+	}
+	if index == 0 || index >= len(trimmed) || (trimmed[index] != '.' && trimmed[index] != ')') {
+		return "", false
+	}
+	text := strings.TrimSpace(trimmed[index+1:])
+	if text == "" {
+		return "", false
+	}
+	return text, true
 }
 
 func appendSection(sections []knowledgeSection, section knowledgeSection) []knowledgeSection {

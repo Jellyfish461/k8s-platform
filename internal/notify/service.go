@@ -42,6 +42,22 @@ type Event struct {
 	Detail      map[string]any `json:"detail,omitempty"`
 }
 
+func ApprovalPendingEvent(operation store.Operation, incidentID string) Event {
+	return Event{
+		Type:        TypeApprovalPending,
+		OperationID: operation.ID,
+		IncidentID:  incidentID,
+		TargetID:    operation.TargetID,
+		TargetName:  operation.TargetName,
+		Title:       "待审批：" + operation.Tool,
+		Summary:     "操作 " + operation.ID + " 等待审批",
+		Risk:        operation.Risk,
+		Detail: map[string]any{
+			"tool": operation.Tool, "params": operation.Params,
+		},
+	}
+}
+
 type ActionLink struct {
 	Label    string `json:"label"`
 	URL      string `json:"url"`

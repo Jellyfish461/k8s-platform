@@ -243,7 +243,7 @@ func TestMCPListIncidentsFiltersClosed(t *testing.T) {
 	closed, _, err := repo.CreateIncidentWithSignal(context.Background(), store.AlertInput{
 		Fingerprint: "fp-closed", Kind: "alert", Source: "alertmanager", Name: "Closed",
 		Severity: "warning", Status: "active", GroupKey: "business/closed-api",
-		Namespace: "business", Workload: "closed-api",
+		Namespace: "business", Workload: "closed-api", TargetID: "tgt-business",
 	}, "business/closed-api", nil, closedAt)
 	if err != nil {
 		t.Fatalf("create closed incident: %v", err)
@@ -737,7 +737,7 @@ func newTestMCP(t *testing.T) (http.Handler, *mcpFixture, *auth.SessionSigner, s
 		Fingerprint: "fp-test", Kind: "alert", Source: "alertmanager",
 		Name: "KubePodCrashLooping", Message: "Pod 在 10 分钟内重启 12 次",
 		Severity: "critical", Status: "active", GroupKey: "business/checkout-api",
-		Namespace: "business", Workload: "checkout-api",
+		Namespace: "business", Workload: "checkout-api", TargetID: "tgt-business",
 		Labels: map[string]string{"alertname": "KubePodCrashLooping"},
 	}, "business/checkout-api", nil, base)
 	if err != nil {
@@ -745,7 +745,7 @@ func newTestMCP(t *testing.T) (http.Handler, *mcpFixture, *auth.SessionSigner, s
 	}
 	_, suppressed, err := repository.AttachSignalToIncident(ctx, store.AlertInput{
 		Fingerprint: "fp-suppressed", Kind: "alert", Source: "alertmanager",
-		Name: "KubePodNotReady", Severity: "warning", Status: "active",
+		Name: "KubePodNotReady", Severity: "warning", Status: "active", TargetID: "tgt-business",
 	}, incident.ID, base, incident.Severity)
 	if err != nil {
 		t.Fatalf("attach suppressed signal: %v", err)
@@ -769,7 +769,7 @@ func newTestMCP(t *testing.T) (http.Handler, *mcpFixture, *auth.SessionSigner, s
 		Fingerprint: "event-fp-test", Kind: "event", Source: "kubernetes",
 		Name: "BackOff", Message: "Back-off restarting failed container",
 		Severity: "warning", Status: "active", Namespace: "business",
-		Pod: "checkout-api-1", RawRef: "event-1", Count: 2,
+		Pod: "checkout-api-1", RawRef: "event-1", Count: 2, TargetID: "tgt-business",
 	}, incident.ID, base, incident.Severity); err != nil {
 		t.Fatalf("attach event: %v", err)
 	}

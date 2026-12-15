@@ -46,7 +46,7 @@ func (s *Server) handleWriteToolCall(
 	frozen, policyNote := s.writeFreezeState(r.Context(), target.ID, args.TargetID, plan.Namespace, time.Now().UTC())
 
 	incidentID := incidentIDFromWriteArguments(arguments)
-	remediationID := s.remediationIDForWrite(r.Context(), incidentID, args.DiagnosisID, args.RemediationIndex)
+	remediationID := s.remediationIDForWrite(r.Context(), tool, incidentID, args.DiagnosisID, args.RemediationIndex)
 	if current.Mode.ReadOnly() {
 		decision = operations.ModeRejection(tool, string(current.Mode))
 	}
@@ -127,19 +127,7 @@ func (s *Server) handleWriteToolCall(
 		return
 	}
 	if s.opts.Notifier != nil && operation.Status == operations.StatusPendingApproval {
-		s.opts.Notifier.Notify(r.Context(), notify.Event{
-			Type:        notify.TypeApprovalPending,
-			OperationID: operation.ID,
-			IncidentID:  incidentIDValue(incidentID),
-			TargetID:    operation.TargetID,
-			TargetName:  operation.TargetName,
-			Title:       "待审批：" + operation.Tool,
-			Summary:     "操作 " + operation.ID + " 等待审批",
-			Risk:        operation.Risk,
-			Detail: map[string]any{
-				"tool": operation.Tool, "params": json.RawMessage(operation.Params),
-			},
-		})
+		s.opts.Notifier.Notify(r.Context(), notify.ApprovalPendingEvent(operation, incidentIDValue(incidentID)))
 	}
 	if auto {
 		executed, execErr := s.executeApproved(r.Context(), operation)
@@ -183,6 +171,7 @@ func incidentIDValue(value *string) string {
 
 func (s *Server) remediationIDForWrite(
 	ctx context.Context,
+	tool string,
 	incidentID *string,
 	diagnosisID string,
 	remediationIndex *int,
@@ -201,7 +190,16 @@ func (s *Server) remediationIDForWrite(
 		if *remediationIndex < 0 || *remediationIndex >= len(diagnosis.Remediation) {
 			return ""
 		}
-		return strings.TrimSpace(diagnosis.Remediation[*remediationIndex].ID)
+		definitionID := strings.TrimSpace(diagnosis.Remediation[*remediationIndex].ID)
+		if definitionID == "" {
+			return ""
+		}
+		definition, found := remediation.Lookup(definitionID)
+		if !found || definition.Tool != tool {
+			s.log.Warn("ignore mismatched remediation definition", "definition", definitionID, "tool", tool)
+			return ""
+		}
+		return definition.ID
 	}
 	return ""
 }
@@ -345,7 +343,7 @@ func (s *Server) executeApproved(ctx context.Context, operation store.Operation)
 	}
 	if saved.RemediationID != "" && saved.Status == operations.StatusSucceeded {
 		definition, found := remediation.Lookup(saved.RemediationID)
-		if found {
+		if found && definition.Tool == saved.Tool {
 			evaluation := remediation.Evaluate(ctx, remediation.Input{
 				Operation:  saved,
 				Definition: definition,

@@ -40,6 +40,7 @@ import (
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/operationexecutor"
 	"k8s-platform/internal/operations"
+	"k8s-platform/internal/remediation"
 	"k8s-platform/internal/situational"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/targets"
@@ -67,6 +68,13 @@ func (c *controlledClock) Advance(delta time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.now = c.now.Add(delta)
+}
+
+func (c *controlledClock) After(delta time.Duration) <-chan time.Time {
+	c.Advance(delta)
+	ready := make(chan time.Time, 1)
+	ready <- c.Now()
+	return ready
 }
 
 type llmServer struct {
@@ -98,7 +106,7 @@ func (l *llmServer) requestsCount(promptText string) int {
 	return count
 }
 
-func (l *llmServer) systemPromptContaining(promptText string) string {
+func (l *llmServer) promptContaining(promptText string) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for index := len(l.requests) - 1; index >= 0; index-- {
@@ -107,14 +115,16 @@ func (l *llmServer) systemPromptContaining(promptText string) string {
 			continue
 		}
 		messages, _ := l.requests[index]["messages"].([]any)
+		parts := make([]string, 0, len(messages))
 		for _, item := range messages {
 			message, _ := item.(map[string]any)
-			role, _ := message["role"].(string)
-			content, _ := message["content"].(string)
-			if role == "system" {
-				return content
+			if message == nil {
+				continue
 			}
+			content, _ := json.Marshal(message["content"])
+			parts = append(parts, string(content))
 		}
+		return strings.Join(parts, "\n")
 	}
 	return ""
 }
@@ -226,17 +236,19 @@ func TestStrictPlatformMCPAgentSuite(t *testing.T) {
 	llm.mu.Unlock()
 
 	mcpHandler := mcp.NewServer(repository, mcp.Options{
-		Version:       "strict",
-		InternalToken: strictInternalToken,
-		SessionSigner: sessionSigner,
-		Observability: observability,
-		Targets:       repository,
-		TargetStatus:  targetService,
-		Resources:     kube.NewResourceService(kubeClients),
-		Knowledge:     knowledgeService,
-		RateLimiter:   mcp.NewRedisRateLimiter(redisClient),
-		RateLimitRPM:  1000,
-		Executor:      kube.NewKubernetesOperationExecutorWithClient(kubeClients, kubeClient),
+		Version:            "strict",
+		InternalToken:      strictInternalToken,
+		SessionSigner:      sessionSigner,
+		Observability:      observability,
+		Targets:            repository,
+		TargetStatus:       targetService,
+		Resources:          kube.NewResourceService(kubeClients),
+		Knowledge:          knowledgeService,
+		RateLimiter:        mcp.NewRedisRateLimiter(redisClient),
+		RateLimitRPM:       1000,
+		Executor:           kube.NewKubernetesOperationExecutorWithClient(kubeClients, kubeClient),
+		EffectivenessClock: clock,
+		EffectivenessPoll:  time.Second,
 	})
 	mcpServer := httptest.NewServer(mcpHandler)
 	t.Cleanup(mcpServer.Close)
@@ -542,6 +554,7 @@ func strictDiagnosisContract() string {
 			"order": 1, "title": "检查故障列表", "tool": "list_incidents", "status": "completed",
 		}},
 		"remediation": []any{map[string]any{
+			"id":    "restart-and-verify",
 			"title": "重启 checkout-api", "description": "执行受审批保护的滚动重启",
 			"tool": "restart_workload", "risk": "high_risk", "requires_approval": true,
 			"params": map[string]any{"namespace": "business", "workload": "checkout-api", "kind": "Deployment"},
@@ -824,7 +837,7 @@ func (e *strictEnvironment) runOneKeyDiagnosis(t *testing.T) (string, string) {
 	e.llm.mu.Lock()
 	knowledgeEntryID := e.llm.knowledgeEntryID
 	e.llm.mu.Unlock()
-	mainPrompt := e.llm.systemPromptContaining("strict-one-key-probe")
+	mainPrompt := e.llm.promptContaining("strict-one-key-probe")
 	for _, expected := range []string{
 		"strict research note summary",
 		"strict research claim",
@@ -885,7 +898,7 @@ func (e *strictEnvironment) runApprovalPath(t *testing.T, incidentID, diagnosisI
 	if invalidResponses != 1 {
 		t.Fatalf("strict fake LLM invalid diagnosis responses = %d, want 1", invalidResponses)
 	}
-	systemPrompt := e.llm.systemPromptContaining("strict-approval-probe")
+	systemPrompt := e.llm.promptContaining("strict-approval-probe")
 	for _, expected := range []string{
 		incidentID,
 		"strict checkout crash",
@@ -916,6 +929,9 @@ func (e *strictEnvironment) runApprovalPath(t *testing.T, incidentID, diagnosisI
 	if status != http.StatusCreated || operation.Status != operations.StatusPendingApproval || operation.DiagnosisID != agentDiagnosis {
 		t.Fatalf("strict proposal status %d operation %+v", status, operation)
 	}
+	if operation.RemediationID != "restart-and-verify" {
+		t.Fatalf("strict remediation definition id = %q", operation.RemediationID)
+	}
 	var selfDecision map[string]any
 	status = e.doJSON(t, http.MethodPost, e.platform.URL+"/api/v1/operations/"+operation.ID+"/approve",
 		e.approverToken, `{"reason":"self approval"}`, &selfDecision)
@@ -944,6 +960,17 @@ func (e *strictEnvironment) runApprovalPath(t *testing.T, incidentID, diagnosisI
 	e.getStrictJSON(t, "/api/v1/incidents/"+incidentID, e.adminToken, &detail, http.StatusOK)
 	if !strictTimelineHasOperation(detail, operation.ID, operations.StatusSucceeded) {
 		t.Fatalf("strict incident timeline missing operation: %+v", detail["timeline"])
+	}
+	var evaluated store.Operation
+	e.getStrictJSON(t, "/api/v1/operations/"+operation.ID, e.adminToken, &evaluated, http.StatusOK)
+	switch evaluated.Effectiveness {
+	case remediation.StateEffective, remediation.StateIneffective, remediation.StateUnknown:
+	default:
+		t.Fatalf("strict operation effectiveness was not evaluated: %+v", evaluated)
+	}
+	checks, ok := evaluated.EffectivenessDetail["checks"].([]any)
+	if !ok || len(checks) == 0 {
+		t.Fatalf("strict operation effectiveness checks missing: %+v", evaluated.EffectivenessDetail)
 	}
 	return runID
 }

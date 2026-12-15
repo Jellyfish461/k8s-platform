@@ -9,6 +9,13 @@ let llmMaxTokens;
 let diagnosePhase = 0;
 let llmPrompt = "";
 let unauditedCalls = 0;
+let mcpInitializes = 0;
+let lastMcpAuthorization = "";
+let lastLlmMessages = [];
+
+function messageContent(message) {
+  return JSON.stringify(message?.content ?? "");
+}
 
 function readBody(request) {
   return new Promise((resolve, reject) => {
@@ -30,6 +37,7 @@ function readBody(request) {
 async function startFakeMcp() {
   const server = createServer(async (request, response) => {
     const authorization = String(request.headers.authorization ?? "");
+    lastMcpAuthorization = authorization;
     if (!authorization.startsWith("Bearer ")) {
       response.writeHead(401, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: "unauthorized" }));
@@ -37,6 +45,7 @@ async function startFakeMcp() {
     }
     const rpc = await readBody(request);
     if (rpc.method === "initialize") {
+      mcpInitializes += 1;
       response.writeHead(200, {
         "content-type": "application/json",
         "mcp-session-id": "fake-session",
@@ -122,6 +131,7 @@ async function startFakeLlm() {
   const server = createServer(async (request, response) => {
     llmRequests += 1;
     const body = await readBody(request);
+    lastLlmMessages = body.messages ?? [];
     systemPrompt = body.messages?.find((message) => message.role === "system")?.content ?? "";
     llmMaxTokens = body.max_tokens;
     llmPrompt = JSON.stringify(body);
@@ -143,6 +153,7 @@ async function startFakeLlm() {
       return;
     }
     const wantsToolCall = prompt.includes("boundary-probe") || prompt.includes("timeout-probe") ||
+      prompt.includes("context-scope-change") ||
       (prompt.includes("diagnose-probe") && !prompt.includes('"role":"tool"')) ||
       (isResearch && !prompt.includes('"role":"tool"'));
     const toolCalls = [{
@@ -252,8 +263,17 @@ process.env.AGENT_SESSION_IDLE_TIMEOUT = "5000";
 process.env.AGENT_RUN_TIMEOUT = "600";
 process.env.AGENT_MAX_TOOL_CALLS = "20";
 process.env.AGENT_RESEARCH_MAX_TOOL_CALLS = "8";
+process.env.AGENT_RESEARCH_TIMEOUT = "not-a-number";
 
 const runtime = await import("../dist/runtime.js");
+assert.deepEqual(
+  runtime.runtimeTimeoutSettings({
+    AGENT_RUN_TIMEOUT: "not-a-number",
+    AGENT_RESEARCH_TIMEOUT: " ",
+  }),
+  { runTimeoutMs: 180000, researchTimeoutMs: 90000 },
+  "invalid timeout values must fall back to finite defaults",
+);
 
 try {
   const boundaryRun = {
@@ -287,7 +307,9 @@ try {
   for (const section of ["<role>", "<rules>", "<context>", "<tools>", "<output>"]) {
     assert.ok(systemPrompt.includes(section), `system prompt missing ${section}`);
   }
-  assert.match(systemPrompt, /inc-1/);
+  assert.doesNotMatch(systemPrompt, /inc-1/, "dynamic context must not be baked into the system prompt");
+  const boundaryUser = [...lastLlmMessages].reverse().find((message) => message.role === "user");
+  assert.match(messageContent(boundaryUser), /inc-1/, "run context must be injected every turn");
   assert.equal(llmMaxTokens, 8192);
 
   assert.equal(runtime.sessionCount(), 1);
@@ -308,6 +330,80 @@ try {
     mcp_token_expires_at: new Date(Date.now() - 1).toISOString(),
   });
   assert.equal(runtime.sessionCount(), 1);
+
+  const stableContextRun = {
+    run_id: "run-context-stable-1",
+    conversation_id: "conv-context-stable",
+    mode: "chat",
+    prompt: "context-stable-1",
+    user_id: "user-1",
+    mcp_token: "session-token",
+    scope: { target_id: "tgt-a", namespace: "business" },
+    page_context: { route: "/incidents/inc-a", page_title: "故障 A" },
+    context: { namespaces: ["business"], targets: [] },
+  };
+  await runtime.startRun(stableContextRun);
+  const stableContextSubscription = collectEvents();
+  runtime.subscribeRunEvents(stableContextRun.run_id, stableContextSubscription.client);
+  await waitForTerminal(stableContextSubscription, "stable context first run");
+  const initializesBeforeContextChange = mcpInitializes;
+
+  const stableContextChanged = {
+    ...stableContextRun,
+    run_id: "run-context-stable-2",
+    prompt: "context-stable-2",
+    page_context: { route: "/incidents/inc-b", page_title: "故障 B" },
+    context: {
+      namespaces: ["business", "middleware"],
+      targets: [],
+      incident: { id: "inc-b", title: "changed live context" },
+    },
+  };
+  await runtime.startRun(stableContextChanged);
+  const contextChangedSubscription = collectEvents();
+  runtime.subscribeRunEvents(stableContextChanged.run_id, contextChangedSubscription.client);
+  await waitForTerminal(contextChangedSubscription, "stable context changed run");
+  assert.ok(
+    JSON.stringify(lastLlmMessages).includes("context-stable-1"),
+    "live context changes must preserve the existing pi session history",
+  );
+  assert.equal(
+    mcpInitializes,
+    initializesBeforeContextChange,
+    "live context changes must keep the pi session alive",
+  );
+  const changedUser = [...lastLlmMessages].reverse().find((message) => message.role === "user");
+  assert.match(messageContent(changedUser), /inc-b/, "changed run context must reach the reused session");
+  assert.doesNotMatch(systemPrompt, /inc-b/, "reused session system prompt must stay stable");
+
+  const scopeChangedRun = {
+    ...stableContextChanged,
+    run_id: "run-context-scope-change",
+    prompt: "context-scope-change",
+    scope: { target_id: "tgt-b", namespace: "business" },
+    mcp_token: "session-token-scope-b",
+  };
+  await runtime.startRun(scopeChangedRun);
+  const scopeChangedSubscription = collectEvents();
+  runtime.subscribeRunEvents(scopeChangedRun.run_id, scopeChangedSubscription.client);
+  await waitForTerminal(scopeChangedSubscription, "scope changed run");
+  assert.ok(
+    JSON.stringify(lastLlmMessages).includes("context-stable-1"),
+    "scope changes must preserve the existing pi session history",
+  );
+  assert.equal(
+    lastMcpAuthorization,
+    "Bearer session-token-scope-b",
+    "MCP requests must use the refreshed session scope token",
+  );
+  assert.equal(
+    mcpInitializes,
+    initializesBeforeContextChange + 1,
+    "refreshing the MCP token must reconnect the MCP server",
+  );
+  const scopeUser = [...lastLlmMessages].reverse().find((message) => message.role === "user");
+  assert.match(messageContent(scopeUser), /目标 tgt-b/, "changed scope must reach the reused session");
+  assert.doesNotMatch(messageContent(scopeUser), /tgt-a/, "stale scope must not be injected again");
 
   const timeoutRun = {
     run_id: "run-timeout",

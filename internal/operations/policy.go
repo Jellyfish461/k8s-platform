@@ -246,6 +246,17 @@ func ValidateExecCommand(command []string) error {
 			case "-exec", "-execdir", "-ok", "-okdir", "-delete":
 				return fmt.Errorf("find 参数 %s 会修改文件系统，已拒绝", argument)
 			}
+			if strings.HasPrefix(argument, "-fprint") || argument == "-fls" {
+				return fmt.Errorf("find 参数 %s 会写入文件系统，已拒绝", argument)
+			}
+		}
+	case "sort":
+		for _, argument := range command[1:] {
+			if sortWritesOutput(argument) ||
+				strings.HasPrefix(argument, "--output") ||
+				strings.HasPrefix(argument, "--compress-program") {
+				return fmt.Errorf("sort 参数 %s 会写入文件或执行程序，已拒绝", argument)
+			}
 		}
 	case "date":
 		for _, argument := range command[1:] {
@@ -269,6 +280,15 @@ func ValidateExecCommand(command []string) error {
 		}
 	}
 	return nil
+}
+
+func sortWritesOutput(argument string) bool {
+	if argument == "--output" || strings.HasPrefix(argument, "--output=") {
+		return true
+	}
+	return strings.HasPrefix(argument, "-") &&
+		!strings.HasPrefix(argument, "--") &&
+		strings.Contains(argument[1:], "o")
 }
 
 func ParseWriteArguments(tool string, arguments json.RawMessage) (WritePlan, error) {

@@ -45,7 +45,9 @@ interface ConversationSession {
   writeTools: Set<string>;
   lastUsed: number;
   tokenExpiresAt?: number | undefined;
-  contextKey: string;
+  modeKey: string;
+  mcpToken: string;
+  refreshMcpServer?: ((request: RunRequest) => void) | undefined;
 }
 
 interface AgentRun {
@@ -63,20 +65,32 @@ interface AgentRun {
   timer?: NodeJS.Timeout;
 }
 
-const IDLE_SESSION_MS = Number.parseInt(process.env.AGENT_SESSION_IDLE_TIMEOUT ?? "1800000", 10);
-const RUN_TIMEOUT_MS = Number.parseInt(process.env.AGENT_RUN_TIMEOUT ?? "180000", 10);
-function integerEnv(name: string, fallback: number): number {
-  const raw = process.env[name]?.trim();
+function integerEnv(name: string, fallback: number, env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env[name]?.trim();
   if (!raw) return fallback;
   const parsed = Number.parseInt(raw, 10);
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+export function runtimeTimeoutSettings(env: NodeJS.ProcessEnv = process.env): {
+  runTimeoutMs: number;
+  researchTimeoutMs: number;
+} {
+  const runTimeoutMs = Math.max(1, integerEnv("AGENT_RUN_TIMEOUT", 180000, env));
+  return {
+    runTimeoutMs,
+    researchTimeoutMs: Math.max(
+      1,
+      integerEnv("AGENT_RESEARCH_TIMEOUT", Math.floor(runTimeoutMs / 2), env),
+    ),
+  };
+}
+
+const IDLE_SESSION_MS = Math.max(1, integerEnv("AGENT_SESSION_IDLE_TIMEOUT", 1_800_000));
+const TIMEOUTS = runtimeTimeoutSettings();
+const RUN_TIMEOUT_MS = TIMEOUTS.runTimeoutMs;
 const MAX_TOOL_CALLS = integerEnv("AGENT_MAX_TOOL_CALLS", 20);
-const RESEARCH_RUN_TIMEOUT_MS = Math.max(
-  1,
-  Number.parseInt(process.env.AGENT_RESEARCH_TIMEOUT ?? String(Math.floor(RUN_TIMEOUT_MS / 2)), 10),
-);
+const RESEARCH_RUN_TIMEOUT_MS = TIMEOUTS.researchTimeoutMs;
 const RESEARCH_MAX_TOOL_CALLS = Math.max(
   1,
   integerEnv("AGENT_RESEARCH_MAX_TOOL_CALLS", Math.floor(MAX_TOOL_CALLS / 2)),
@@ -216,6 +230,7 @@ async function createSession(request: RunRequest): Promise<ConversationSession> 
   }
   const writeTools = await fetchWriteToolNames(request.mcp_token);
   const readOnly = request.mode === "diagnose" || request.mode === "research";
+  let refreshMcpServer: ((next: RunRequest) => void) | undefined;
 
   const workspace = mkdtempSync(join(tmpdir(), "k8s-agent-work-"));
   const agentDir = mkdtempSync(join(tmpdir(), "k8s-agent-home-"));
@@ -232,12 +247,15 @@ async function createSession(request: RunRequest): Promise<ConversationSession> 
     settingsManager: SettingsManager.inMemory({ compaction: COMPACTION_SETTINGS }, { projectTrusted: false }),
     extensionFactories: [
       async (pi) => {
-        pi.registerMcpServer("platform", {
-          url: process.env.MCP_PLATFORM_URL ?? "http://127.0.0.1:8081/mcp",
-          headers: { Authorization: `Bearer ${request.mcp_token}` },
-          exposure: "direct",
-          ...(readOnly ? { toolExposure: Object.fromEntries([...writeTools].map((tool) => [tool, "hidden" as const])) } : {}),
-        });
+        refreshMcpServer = (next: RunRequest) => {
+          pi.registerMcpServer("platform", {
+            url: process.env.MCP_PLATFORM_URL ?? "http://127.0.0.1:8081/mcp",
+            headers: { Authorization: `Bearer ${next.mcp_token}` },
+            exposure: "direct",
+            ...(readOnly ? { toolExposure: Object.fromEntries([...writeTools].map((tool) => [tool, "hidden" as const])) } : {}),
+          });
+        };
+        refreshMcpServer(request);
         await createMcpExtension({
           startupWaitMs: Number.parseInt(process.env.AGENT_MCP_STARTUP_WAIT ?? "10000", 10),
         })(pi);
@@ -268,10 +286,74 @@ async function createSession(request: RunRequest): Promise<ConversationSession> 
     session.dispose();
     throw new Error(`non-MCP tool is active: ${nonMcpTool}`);
   }
-  return { session, writeTools, lastUsed: Date.now(), contextKey: "" };
+  return {
+    session,
+    writeTools,
+    lastUsed: Date.now(),
+    modeKey: "",
+    mcpToken: request.mcp_token,
+    refreshMcpServer,
+  };
 }
 
 function systemPrompt(request: RunRequest): string {
+  const mode = request.mode === "research"
+    ? "research"
+    : request.mode === "diagnose"
+      ? "diagnose"
+      : "chat";
+  const output = mode === "research"
+    ? [
+      "<output>",
+      "只输出研究结论，不写处置方案。最终回答必须是且仅是一个 UTF-8 JSON 对象（不要 Markdown、注释或额外文字）。",
+      `契约：${JSON.stringify({
+        summary: "一句话中文研究结论",
+        findings: [{
+          claim: "带证据的结论",
+          evidence: "来自工具结果的支撑事实",
+          knowledge_entry_ids: ["真实知识条目 id"],
+          incident_ids: ["真实故障 id"],
+        }],
+      })}`,
+      "每条 finding 必须至少包含一个知识条目 id 或故障 id；引用必须来自本轮工具结果，不得虚构。最多 8 条 findings。",
+      "</output>",
+    ].join("\n")
+    : mode === "diagnose"
+    ? [
+      "<output>",
+      "先使用只读工具核对证据，最终回答必须是且仅是一个 UTF-8 JSON 对象（不要 Markdown、注释或额外文字）。",
+      `契约：${JSON.stringify({ root_causes: [], steps_taken: [], remediation: [], summary: "一句话中文结论" })}`,
+      "root_causes 每项为 {cause, confidence(0-1), evidence[]}；steps_taken 按顺序列出现有工具调用；remediation 每项为 {id?, title, description, tool?, params?, risk?, requires_approval:true, status:'proposed'}。提出可执行处置前先用 list_remediation_definitions 核对定义，匹配时把定义 id 写入 id。",
+      "证据不足时 root_causes 使用“原因未知”并降低 confidence；不得虚构事实。",
+      "</output>",
+    ].join("\n")
+    : [
+      "<output>用简洁中文回答；先给结论，再给关键证据与影响；如需处置，列出最小可逆步骤、风险和所需审批。</output>",
+    ].join("\n");
+  const role = mode === "research"
+    ? "<role>你是 k8s-platform 的研究子运行 Agent，只检索知识库与故障史，为主诊断写一份带引用的研究笔记。</role>"
+    : mode === "diagnose"
+    ? "<role>你是 k8s-platform 的只读故障诊断 Agent，只收集证据并给出可复核的诊断结论。</role>"
+    : "<role>你是 k8s-platform 运维助手，服务于可观测、故障诊断和受审批保护的运维操作。</role>";
+  const researchToolTarget = Math.min(6, RESEARCH_MAX_TOOL_CALLS);
+  const rules = mode === "research"
+    ? `<rules>只能调用只读工具；研究只聚焦知识库与故障史，优先使用 search_knowledge、list_incidents、get_incident，不要调用指标或目标状态等无关工具；每次只调用一个只读工具（不要并行发起多个工具调用），建议总工具调用控制在 ${researchToolTarget} 次以内（硬上限 ${RESEARCH_MAX_TOOL_CALLS} 次）；取得足以支撑结论的引用后立即停止并输出研究 JSON，不要重复查询或穷举；不得执行写入或本地命令；证据不足时明确说明，不得虚构引用。</rules>`
+    : mode === "diagnose"
+    ? "<rules>只能调用只读工具；不得执行写入或本地命令；证据不足时继续查询或明确说明不确定；所有写入处置只是提议；提出可执行处置前先调用 list_remediation_definitions 核对定义 id。</rules>"
+    : "<rules>所有写操作必须通过 MCP 工具并遵循平台审批护栏；证据不足时继续查询或说明不确定；不得读取本地文件或执行本地命令。</rules>";
+  return [
+    `<mode>${mode}</mode>`,
+    role,
+    rules,
+    "<context>当前作用域、页面、故障上下文与集群实时档案会在每轮用户消息中提供；以最新一轮内容为准。</context>",
+    mode === "research"
+      ? "<tools>只有 mcp__platform__* 只读工具可用；内置文件、Shell 工具与写入工具已禁用。使用 search_knowledge、list_incidents、get_incident 核对知识与历史故障。</tools>"
+      : "<tools>只有 mcp__platform__* 工具可用；内置文件、Shell 工具已禁用。get_resource 与 describe_resource 用于核对工作负载、Pod、事件和资源配置。</tools>",
+    output,
+  ].filter(Boolean).join("\n");
+}
+
+function runContextText(request: RunRequest): string {
   const context = request.context ?? {};
   const incident = context.incident;
   const incidentLines = incident ? [
@@ -319,7 +401,7 @@ function systemPrompt(request: RunRequest): string {
     }
     return lines;
   });
-  const page = context.page_context as Record<string, unknown> | undefined;
+  const page = (request.page_context ?? context.page_context) as Record<string, unknown> | undefined;
   const scope = request.scope ?? context.scope;
   const scopeLines = scope ? [
     `当前作用域: 目标 ${scope.target_id ?? "未指定"} / 命名空间 ${scope.namespace ?? "未指定"}${scope.incident_id ? ` / 故障 ${scope.incident_id}` : ""}`,
@@ -328,7 +410,8 @@ function systemPrompt(request: RunRequest): string {
   const targetLines = (context.targets ?? []).map((target) =>
     `- ${target.id} ${target.name}（${target.kind}${target.type ? `/${target.type}` : ""}，${target.status}）`,
   );
-  const contextLines = [
+  return [
+    "<context>",
     `目标清单: ${targetLines.length ? "" : "暂无"}`,
     ...targetLines,
     `近期命名空间: ${context.namespaces?.length ? context.namespaces.join("、") : "暂无"}`,
@@ -344,63 +427,8 @@ function systemPrompt(request: RunRequest): string {
     ...(timelineLines.length ? ["时间线:", ...timelineLines] : []),
     ...(knowledgeLines.length ? ["SOP 正文:", ...knowledgeLines] : []),
     ...(researchLines.length ? ["研究笔记（主运行必须先核对并沿用其中的引用）:", ...researchLines] : []),
-  ];
-  const mode = request.mode === "research"
-    ? "research"
-    : request.mode === "diagnose"
-      ? "diagnose"
-      : "chat";
-  const output = mode === "research"
-    ? [
-      "<output>",
-      "只输出研究结论，不写处置方案。最终回答必须是且仅是一个 UTF-8 JSON 对象（不要 Markdown、注释或额外文字）。",
-      `契约：${JSON.stringify({
-        summary: "一句话中文研究结论",
-        findings: [{
-          claim: "带证据的结论",
-          evidence: "来自工具结果的支撑事实",
-          knowledge_entry_ids: ["真实知识条目 id"],
-          incident_ids: ["真实故障 id"],
-        }],
-      })}`,
-      "每条 finding 必须至少包含一个知识条目 id 或故障 id；引用必须来自本轮工具结果，不得虚构。最多 8 条 findings。",
-      "</output>",
-    ].join("\n")
-    : mode === "diagnose"
-    ? [
-      "<output>",
-      "先使用只读工具核对证据，最终回答必须是且仅是一个 UTF-8 JSON 对象（不要 Markdown、注释或额外文字）。",
-      `契约：${JSON.stringify({ root_causes: [], steps_taken: [], remediation: [], summary: "一句话中文结论" })}`,
-      "root_causes 每项为 {cause, confidence(0-1), evidence[]}；steps_taken 按顺序列出现有工具调用；remediation 每项为 {title, description, tool?, params?, risk?, requires_approval:true, status:'proposed'}。",
-      "证据不足时 root_causes 使用“原因未知”并降低 confidence；不得虚构事实。",
-      "</output>",
-    ].join("\n")
-    : [
-      "<output>用简洁中文回答；先给结论，再给关键证据与影响；如需处置，列出最小可逆步骤、风险和所需审批。</output>",
-    ].join("\n");
-  const role = mode === "research"
-    ? "<role>你是 k8s-platform 的研究子运行 Agent，只检索知识库与故障史，为主诊断写一份带引用的研究笔记。</role>"
-    : mode === "diagnose"
-    ? "<role>你是 k8s-platform 的只读故障诊断 Agent，只收集证据并给出可复核的诊断结论。</role>"
-    : "<role>你是 k8s-platform 运维助手，服务于可观测、故障诊断和受审批保护的运维操作。</role>";
-  const researchToolTarget = Math.min(6, RESEARCH_MAX_TOOL_CALLS);
-  const rules = mode === "research"
-    ? `<rules>只能调用只读工具；研究只聚焦知识库与故障史，优先使用 search_knowledge、list_incidents、get_incident，不要调用指标或目标状态等无关工具；每次只调用一个只读工具（不要并行发起多个工具调用），建议总工具调用控制在 ${researchToolTarget} 次以内（硬上限 ${RESEARCH_MAX_TOOL_CALLS} 次）；取得足以支撑结论的引用后立即停止并输出研究 JSON，不要重复查询或穷举；不得执行写入或本地命令；证据不足时明确说明，不得虚构引用。</rules>`
-    : mode === "diagnose"
-    ? "<rules>只能调用只读工具；不得执行写入或本地命令；证据不足时继续查询或明确说明不确定；所有写入处置只是提议。</rules>"
-    : "<rules>所有写操作必须通过 MCP 工具并遵循平台审批护栏；证据不足时继续查询或说明不确定；不得读取本地文件或执行本地命令。</rules>";
-  return [
-    `<mode>${mode}</mode>`,
-    role,
-    rules,
-    "<context>",
-    ...contextLines,
     "</context>",
-    mode === "research"
-      ? "<tools>只有 mcp__platform__* 只读工具可用；内置文件、Shell 工具与写入工具已禁用。使用 search_knowledge、list_incidents、get_incident 核对知识与历史故障。</tools>"
-      : "<tools>只有 mcp__platform__* 工具可用；内置文件、Shell 工具已禁用。get_resource 与 describe_resource 用于核对工作负载、Pod、事件和资源配置。</tools>",
-    output,
-  ].filter(Boolean).join("\n");
+  ].join("\n");
 }
 
 export function liveContextText(request: RunRequest): string {
@@ -452,7 +480,7 @@ export function liveContextText(request: RunRequest): string {
 }
 
 function promptWithLiveContext(request: RunRequest, prompt: string): string {
-  const context = liveContextText(request);
+  const context = [runContextText(request), liveContextText(request)].filter(Boolean).join("\n\n");
   return context ? `${context}\n\n${prompt}` : prompt;
 }
 
@@ -931,16 +959,21 @@ export async function startRun(request: RunRequest): Promise<void> {
 }
 
 async function conversationSessionFor(request: RunRequest): Promise<ConversationSession> {
-  const contextKey = sessionContextKey(request);
+  const modeKey = sessionModeKey(request);
   const existing = sessions.get(request.conversation_id);
   if (existing) {
-    if (existing.contextKey !== contextKey) {
+    if (existing.modeKey !== modeKey) {
       existing.session.dispose();
       sessions.delete(request.conversation_id);
     } else if (existing.tokenExpiresAt !== undefined && Date.now() >= existing.tokenExpiresAt - 30_000) {
       existing.session.dispose();
       sessions.delete(request.conversation_id);
     } else {
+      if (existing.mcpToken !== request.mcp_token) {
+        existing.refreshMcpServer?.(request);
+        existing.mcpToken = request.mcp_token;
+      }
+      existing.tokenExpiresAt = tokenExpiresAt(request);
       existing.lastUsed = Date.now();
       return existing;
     }
@@ -948,17 +981,15 @@ async function conversationSessionFor(request: RunRequest): Promise<Conversation
   const created = await createSession(request);
   created.lastUsed = Date.now();
   created.tokenExpiresAt = tokenExpiresAt(request);
-  created.contextKey = contextKey;
+  created.modeKey = modeKey;
+  created.mcpToken = request.mcp_token;
   sessions.set(request.conversation_id, created);
   return created;
 }
 
-function sessionContextKey(request: RunRequest): string {
+function sessionModeKey(request: RunRequest): string {
   return JSON.stringify({
     mode: request.mode,
-    scope: request.scope,
-    page_context: request.page_context,
-    context: request.context,
   });
 }
 

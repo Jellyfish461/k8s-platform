@@ -98,6 +98,7 @@ func TestMCPSearchKnowledgeDefaultsToSessionScope(t *testing.T) {
 	}
 	for _, input := range []store.KnowledgeInput{
 		{Type: "sop", Title: "Redis 集群 A 专属 SOP", Body: "检查 A 集群 Redis。", Status: "published", Tags: []string{}, Scope: store.ScopeRef{TargetID: targetA.ID}},
+		{Type: "sop", Title: "Redis 集群 A Prod SOP", Body: "检查 A 集群生产 Redis。", Status: "published", Tags: []string{}, Scope: store.ScopeRef{TargetID: targetA.ID, Environment: "prod"}},
 		{Type: "sop", Title: "Redis 全局 SOP", Body: "检查全局 Redis。", Status: "published", Tags: []string{}},
 	} {
 		if _, err := repo.CreateKnowledgeEntry(context.Background(), input); err != nil {
@@ -131,10 +132,13 @@ func TestMCPSearchKnowledgeDefaultsToSessionScope(t *testing.T) {
 		return result.Content[0]["text"].(string)
 	}
 
-	if text := search(targetA.ID); !strings.Contains(text, "Redis 集群 A 专属 SOP") || !strings.Contains(text, "Redis 全局 SOP") {
+	if text := search(targetA.ID); !strings.Contains(text, "Redis 集群 A 专属 SOP") ||
+		!strings.Contains(text, "Redis 集群 A Prod SOP") ||
+		!strings.Contains(text, "Redis 全局 SOP") {
 		t.Fatalf("cluster A search result = %s", text)
 	}
-	if text := search(targetB.ID); strings.Contains(text, "Redis 集群 A 专属 SOP") {
+	if text := search(targetB.ID); strings.Contains(text, "Redis 集群 A 专属 SOP") ||
+		strings.Contains(text, "Redis 集群 A Prod SOP") {
 		t.Fatalf("cluster B leaked cluster A knowledge: %s", text)
 	}
 }
@@ -187,7 +191,8 @@ func TestMCPSearchKnowledgeReturnsChunkAndFullText(t *testing.T) {
 		t.Fatal("search returned no chunk")
 	}
 	hit := page.Items[0]
-	if hit.ID != entry.ID || hit.ChunkID == "" || hit.Heading != "排查步骤" {
+	if hit.ID != entry.ID || hit.ChunkID == "" || !strings.HasPrefix(hit.Heading, "排查步骤") ||
+		!strings.Contains(hit.Heading, "检查 Redis 监听地址") {
 		t.Fatalf("unexpected chunk hit: %+v", hit)
 	}
 	if !strings.Contains(hit.Snippet, "监听地址") || len(hit.MatchChannels) == 0 {
@@ -273,6 +278,53 @@ func TestMCPGetKnowledgeEntryEnforcesScopeAndPublished(t *testing.T) {
 	}
 	if result := call(targetA.ID, draft.ID); !result.IsError {
 		t.Fatalf("draft entry was readable: %+v", result.Content)
+	}
+}
+
+func TestMCPGetKnowledgeEntryResolvesUniqueClusterAndReturnsCandidates(t *testing.T) {
+	handler, repo, signer, _ := newTestMCP(t)
+	entry, err := repo.CreateKnowledgeEntry(context.Background(), store.KnowledgeInput{
+		Type: "sop", Title: "business scoped entry", Body: "business only",
+		Status: "published", Tags: []string{}, Scope: store.ScopeRef{TargetID: "tgt-business"},
+	})
+	if err != nil {
+		t.Fatalf("create scoped entry: %v", err)
+	}
+	token, _, err := signer.Sign(auth.SessionIdentity{
+		ConversationID: "conv-get-unscoped",
+		UserID:         "user-1",
+		Mode:           auth.SessionModeChat,
+	})
+	if err != nil {
+		t.Fatalf("sign unscoped token: %v", err)
+	}
+	call := func() toolResult {
+		t.Helper()
+		response := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_knowledge_entry","arguments":{"entry_id":"`+entry.ID+`"}}}`)
+		return decodeToolResult(t, response)
+	}
+	if result := call(); result.IsError {
+		t.Fatalf("unique cluster should resolve get_knowledge_entry: %+v", result.Content)
+	}
+
+	if _, err := repo.CreateTarget(context.Background(), store.TargetInput{
+		Name: "second", Kind: "cluster", KubeconfigPath: "/tmp/second-kubeconfig",
+	}); err != nil {
+		t.Fatalf("create second target: %v", err)
+	}
+	result := call()
+	if result.IsError {
+		t.Fatalf("ambiguous target should return candidates, not an error: %+v", result.Content)
+	}
+	var candidate struct {
+		Status     string              `json:"status"`
+		Candidates []map[string]string `json:"candidates"`
+	}
+	if err := json.Unmarshal(toolData(t, result), &candidate); err != nil {
+		t.Fatalf("decode candidate result: %v", err)
+	}
+	if candidate.Status != "needs_target" || len(candidate.Candidates) != 2 {
+		t.Fatalf("unexpected candidate result: %+v", candidate)
 	}
 }
 

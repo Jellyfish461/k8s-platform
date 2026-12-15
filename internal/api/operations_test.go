@@ -13,6 +13,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/notify"
 	"k8s-platform/internal/operations"
 	"k8s-platform/internal/store"
 	"k8s-platform/internal/targets"
@@ -21,6 +22,14 @@ import (
 type recordingExecutor struct {
 	ids  []string
 	repo *store.Postgres
+}
+
+type recordingNotifier struct {
+	events []notify.Event
+}
+
+func (n *recordingNotifier) Notify(_ context.Context, event notify.Event) {
+	n.events = append(n.events, event)
 }
 
 func (f *recordingExecutor) ExecuteOperation(_ context.Context, operationID string) (store.Operation, error) {
@@ -179,5 +188,48 @@ func TestRemediationProtectedNamespacePersistsBlockedReason(t *testing.T) {
 	blocked := page.Items[0]
 	if blocked.Status != operations.StatusFailed || blocked.GuardrailStatus != operations.GuardrailBlocked || blocked.GuardrailReason == "" {
 		t.Fatalf("blocked operation = %+v", blocked)
+	}
+}
+
+func TestRemediationPendingOperationSendsApprovalNotification(t *testing.T) {
+	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	now := time.Now().UTC()
+	incident, _, err := harness.repo.CreateIncidentWithSignal(context.Background(), store.AlertInput{
+		Fingerprint: "fp-notify", Kind: "alert", Source: "alertmanager", Name: "Notify",
+		Severity: "warning", Status: "active", Namespace: "business", Workload: "api",
+		TargetID: "tgt-business", Labels: map[string]string{"alertname": "Notify"},
+	}, "business/api", nil, now)
+	if err != nil {
+		t.Fatalf("create incident: %v", err)
+	}
+	diagnosis, err := harness.repo.UpsertDiagnosis(context.Background(), store.Diagnosis{
+		IncidentID: incident.ID, Source: "rules", Summary: "test",
+		Remediation: []store.Remediation{{
+			Title: "restart", Tool: "restart_workload",
+			Params: map[string]any{"namespace": "business", "workload": "api"}, RequiresApproval: true,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("upsert diagnosis: %v", err)
+	}
+	notifier := &recordingNotifier{}
+	router := NewServer(harness.repo, harness.signer, Options{
+		Version:  "test",
+		Targets:  targets.NewService(harness.repo, fixedTargetProvider{client: fake.NewSimpleClientset()}, nil),
+		Notifier: notifier,
+	})
+	token := loginToken(t, router, "admin@example.invalid", "correct-password")
+	body := fmt.Sprintf(`{"incident_id":%q,"diagnosis_id":%q,"remediation_index":0,"tool":"restart_workload","target_id":"tgt-business","params":{"namespace":"business","workload":"api"}}`, incident.ID, diagnosis.ID)
+	response := performRequest(router, http.MethodPost, "/api/v1/operations/remediation", token, body)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("remediation response = %d %s", response.Code, response.Body.String())
+	}
+	if len(notifier.events) != 1 {
+		t.Fatalf("notification events = %+v", notifier.events)
+	}
+	event := notifier.events[0]
+	if event.Type != notify.TypeApprovalPending || event.OperationID == "" ||
+		event.IncidentID != incident.ID || event.TargetID != "tgt-business" {
+		t.Fatalf("approval notification = %+v", event)
 	}
 }

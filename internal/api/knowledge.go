@@ -94,6 +94,7 @@ func (s *server) listKnowledge(c *gin.Context) {
 	filter.Query = strings.TrimSpace(c.Query("q"))
 	filter.TargetID = strings.TrimSpace(c.Query("target_id"))
 	filter.Environment = strings.TrimSpace(c.Query("environment"))
+	filter.Environment = s.knowledgeEnvironment(c.Request.Context(), filter.TargetID, filter.Environment)
 	filter.EnforceScope = filter.TargetID != "" || filter.Environment != ""
 	result, err := s.knowledge.List(c.Request.Context(), filter)
 	if err != nil {
@@ -159,6 +160,7 @@ func (s *server) searchKnowledge(c *gin.Context) {
 			filter.TargetID = detail.Incident.TargetID
 		}
 	}
+	filter.Environment = s.knowledgeEnvironment(c.Request.Context(), filter.TargetID, filter.Environment)
 	filter.EnforceScope = filter.TargetID != "" || filter.Environment != ""
 	result, err := s.knowledge.Search(c.Request.Context(), filter)
 	if err != nil {
@@ -166,6 +168,21 @@ func (s *server) searchKnowledge(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, result)
+}
+
+func (s *server) knowledgeEnvironment(ctx context.Context, targetID, environment string) string {
+	if value := strings.TrimSpace(environment); value != "" {
+		return value
+	}
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		return ""
+	}
+	target, err := s.repo.GetTarget(ctx, targetID)
+	if err != nil || target.Profile == nil {
+		return ""
+	}
+	return strings.TrimSpace(target.Profile.Environment)
 }
 
 func (s *server) getKnowledge(c *gin.Context) {

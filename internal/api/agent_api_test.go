@@ -218,6 +218,69 @@ func TestConversationScopeFollowsNewIncidentTarget(t *testing.T) {
 	}
 }
 
+func TestPageTargetOutranksExplicitChatScope(t *testing.T) {
+	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	router := harness.router
+	if err := harness.repo.EnsureClusterTarget(context.Background(), store.BootstrapClusterTarget{
+		ID: "tgt-second", Name: "second", KubeconfigPath: "/tmp/second-kubeconfig",
+	}); err != nil {
+		t.Fatalf("ensure second target: %v", err)
+	}
+	viewer := loginToken(t, router, "viewer@example.invalid", "viewer-password")
+	start := performRequest(router, http.MethodPost, "/api/v1/runs", viewer, `{
+		"mode":"chat",
+		"prompt":"比较两个集群",
+		"scope":{"target_id":"tgt-second","namespace":"business"},
+		"page_context":{"route":"/targets/tgt-business","page_title":"目标管理","target_id":"tgt-business"}
+	}`)
+	if start.Code != http.StatusAccepted {
+		t.Fatalf("start run status = %d, body = %s", start.Code, start.Body.String())
+	}
+	if len(harness.agentClient.starts) != 1 {
+		t.Fatalf("agent starts = %d, want 1", len(harness.agentClient.starts))
+	}
+	scope := harness.agentClient.starts[0].Scope
+	if scope == nil || scope.TargetID != "tgt-business" || scope.Namespace != "" {
+		t.Fatalf("page target did not outrank explicit scope: %+v", scope)
+	}
+}
+
+func TestExplicitTargetDropsMismatchedIncident(t *testing.T) {
+	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	router := harness.router
+	if err := harness.repo.EnsureClusterTarget(context.Background(), store.BootstrapClusterTarget{
+		ID: "tgt-second", Name: "second", KubeconfigPath: "/tmp/second-kubeconfig",
+	}); err != nil {
+		t.Fatalf("ensure second target: %v", err)
+	}
+	incident := seedIncident(t, harness.repo, "checkout-api crash", "open", "critical")
+	viewer := loginToken(t, router, "viewer@example.invalid", "viewer-password")
+	start := performRequest(router, http.MethodPost, "/api/v1/runs", viewer, `{
+		"mode":"chat",
+		"prompt":"切换到第二个集群",
+		"scope":{"target_id":"tgt-second","namespace":"business"},
+		"incident_id":"`+incident.ID+`",
+		"page_context":{"route":"/incidents/`+incident.ID+`","page_title":"故障详情","incident_id":"`+incident.ID+`"}
+	}`)
+	if start.Code != http.StatusAccepted {
+		t.Fatalf("start run status = %d, body = %s", start.Code, start.Body.String())
+	}
+	agentRequest := harness.agentClient.starts[0]
+	scope := agentRequest.Scope
+	if scope == nil || scope.TargetID != "tgt-second" || scope.IncidentID != "" || scope.Namespace != "business" {
+		t.Fatalf("mismatched incident leaked into explicit target scope: %+v", scope)
+	}
+	if agentRequest.IncidentID != "" {
+		t.Fatalf("mismatched incident leaked into agent request: %q", agentRequest.IncidentID)
+	}
+	if agentRequest.PageContext == nil || agentRequest.PageContext.IncidentID != "" || agentRequest.PageContext.TargetID != "tgt-second" {
+		t.Fatalf("mismatched incident leaked into page context: %+v", agentRequest.PageContext)
+	}
+	if agentRequest.Context == nil || agentRequest.Context.Incident != nil {
+		t.Fatalf("mismatched incident leaked into agent context: %+v", agentRequest.Context)
+	}
+}
+
 func TestAgentRunConcurrencyAndAbort(t *testing.T) {
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
 	router := harness.router
@@ -378,6 +441,61 @@ func TestAgentDiagnoseInvalidContractFailsExplicitly(t *testing.T) {
 	events, _ := harness.repo.ListRunEventsAfter(context.Background(), run.ID, -1)
 	if len(events) == 0 || !strings.Contains(string(events[len(events)-1].Payload), "不是合法 JSON") {
 		t.Fatalf("explicit failure event missing: %+v", events)
+	}
+}
+
+func TestAgentDiagnoseRejectsInvalidRemediationDefinition(t *testing.T) {
+	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	incident := seedIncident(t, harness.repo, "invalid remediation definition", "open", "warning")
+	token := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
+	cases := []struct {
+		name        string
+		remediation string
+		expected    string
+	}{
+		{
+			name:        "unknown definition",
+			remediation: `{"id":"missing-definition","title":"重启","description":"重启工作负载","tool":"restart_workload"}`,
+			expected:    "未知的处置定义",
+		},
+		{
+			name:        "mismatched tool",
+			remediation: `{"id":"restart-and-verify","title":"扩容","description":"扩容工作负载","tool":"scale_workload"}`,
+			expected:    "不匹配",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			contractRaw := `{"root_causes":[{"cause":"原因未知","confidence":0.1,"evidence":[]}],"steps_taken":[],"remediation":[` +
+				testCase.remediation + `],"summary":"invalid remediation"}`
+			payload, _ := json.Marshal(map[string]any{
+				"message": map[string]any{
+					"id": "msg-bad-definition", "conversation_id": "conv-bad", "role": "assistant",
+					"content": contractRaw, "status": "complete", "created_at": "2026-12-12T10:00:00Z",
+				},
+				"contract": json.RawMessage(contractRaw),
+				"summary":  "invalid remediation",
+			})
+			harness.agentClient.stream = "event: run.completed\ndata: " + string(payload) + "\n\n"
+			start := performRequest(harness.router, http.MethodPost, "/api/v1/runs", token,
+				`{"mode":"diagnose","prompt":"诊断","incident_id":"`+incident.ID+`"}`)
+			if start.Code != http.StatusAccepted {
+				t.Fatalf("start diagnose status = %d, body = %s", start.Code, start.Body.String())
+			}
+			var run store.AgentRun
+			if err := json.Unmarshal(start.Body.Bytes(), &run); err != nil {
+				t.Fatalf("decode run: %v", err)
+			}
+			waitForRunEvent(t, harness.repo, run.ID, "run.failed", func(event store.StoredRunEvent) bool {
+				finished, _ := harness.repo.GetAgentRunInternal(context.Background(), run.ID)
+				return finished.Status == "failed" && finished.Error == "diagnosis_contract_invalid" &&
+					strings.Contains(string(event.Payload), testCase.expected)
+			})
+			detail, _ := harness.repo.GetIncident(context.Background(), incident.ID)
+			if len(detail.Diagnoses) != 0 || detail.Incident.Status != "open" {
+				t.Fatalf("invalid remediation wrote diagnosis: %+v", detail)
+			}
+		})
 	}
 }
 

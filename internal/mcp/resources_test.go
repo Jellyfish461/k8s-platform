@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/operations"
 	"k8s-platform/internal/store"
@@ -61,6 +62,7 @@ func newResourceMCP(t *testing.T) (http.Handler, *mcpFixture, *fakeResourceProvi
 		SessionSigner: signer,
 		Targets:       repository,
 		Resources:     resources,
+		Knowledge:     knowledge.NewService(repo, nil, time.Second),
 	})
 	return handler, repo, resources, signer
 }
@@ -324,6 +326,13 @@ func TestMCPTargetReadToolsReturnCandidatesWhenScopeIsAmbiguous(t *testing.T) {
 	for _, payload := range []string{
 		`{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"query_metrics","arguments":{"query":"up","start":"2026-12-14T00:00:00Z","end":"2026-12-14T00:10:00Z","step":"30s"}}}`,
 		`{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"query_logs","arguments":{"query":"{}","from":"2026-12-14T00:00:00Z","to":"2026-12-14T00:10:00Z"}}}`,
+		`{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"list_incidents","arguments":{"page_size":10}}}`,
+		`{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"get_events","arguments":{"limit":10}}}`,
+		`{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"list_inspection_reports","arguments":{"page_size":10}}}`,
+		`{"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"search_knowledge","arguments":{"q":"Redis"}}}`,
+		`{"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"list_resources","arguments":{"kind":"pods"}}}`,
+		`{"jsonrpc":"2.0","id":47,"method":"tools/call","params":{"name":"list_changes","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":48,"method":"tools/call","params":{"name":"get_target_profile","arguments":{}}}`,
 	} {
 		call := performMCP(t, handler, token, payload)
 		result := decodeToolResult(t, call)

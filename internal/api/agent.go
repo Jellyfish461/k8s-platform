@@ -20,6 +20,7 @@ import (
 	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/operations"
+	"k8s-platform/internal/remediation"
 	"k8s-platform/internal/store"
 )
 
@@ -109,9 +110,31 @@ type agentEventEnvelope struct {
 	Data json.RawMessage `json:"data"`
 }
 
+func pageContextForScope(page *store.PageContext, scope store.Scope) *store.PageContext {
+	if page == nil {
+		return nil
+	}
+	normalized := *page
+	normalized.TargetID = scope.TargetID
+	normalized.IncidentID = scope.IncidentID
+	return &normalized
+}
+
+func applyResolvedScope(request createRunRequest, scope store.Scope) createRunRequest {
+	request.IncidentID = scope.IncidentID
+	request.Scope = &scope
+	request.PageContext = pageContextForScope(request.PageContext, scope)
+	return request
+}
+
 func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequest) *agentclient.RunContext {
+	pageContext := request.PageContext
+	if request.Scope != nil {
+		pageContext = pageContextForScope(pageContext, *request.Scope)
+	}
 	runContext := &agentclient.RunContext{
-		PageContext: request.PageContext,
+		PageContext: pageContext,
+		Scope:       request.Scope,
 	}
 	for _, metric := range obs.MetricTemplates() {
 		runContext.MetricCatalog = append(runContext.MetricCatalog, agentclient.MetricTemplate(metric))
@@ -157,8 +180,10 @@ func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequ
 	}
 
 	incidentID := request.IncidentID
-	if incidentID == "" && request.PageContext != nil {
-		incidentID = request.PageContext.IncidentID
+	if request.Scope != nil {
+		incidentID = request.Scope.IncidentID
+	} else if incidentID == "" && pageContext != nil {
+		incidentID = pageContext.IncidentID
 	}
 	if incidentID != "" {
 		detail, err := s.repo.GetIncident(ctx, incidentID)
@@ -180,20 +205,24 @@ func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequ
 			if incidentPrompt.RuleDiagnosis != nil && len(incidentPrompt.RuleDiagnosis.KBRefs) > 0 {
 				sopBodies, refErr := s.repo.ListKnowledgeEntriesByIDs(ctx, incidentPrompt.RuleDiagnosis.KBRefs)
 				if refErr == nil {
+					targetID := strings.TrimSpace(detail.Incident.TargetID)
+					environment := s.knowledgeEnvironment(ctx, targetID, "")
 					sopByRef := make(map[string]store.KnowledgeEntry, len(sopBodies))
 					for _, sop := range sopBodies {
 						sopByRef[sop.ID] = sop
 					}
 					incidentPrompt.KnowledgeRefs = make([]agentclient.KnowledgePrompt, 0, len(sopBodies))
+					visibleRefs := make([]string, 0, len(sopBodies))
 					for _, ref := range incidentPrompt.RuleDiagnosis.KBRefs {
-						if sop, found := sopByRef[ref]; found {
+						if sop, found := sopByRef[ref]; found && sop.Scope.Matches(targetID, environment) {
 							incidentPrompt.KnowledgeRefs = append(incidentPrompt.KnowledgeRefs, agentclient.KnowledgePrompt{
 								Ref:  ref,
 								Body: knowledge.TruncatePromptBody(sop.Body),
 							})
+							visibleRefs = append(visibleRefs, ref)
 						}
 					}
-					_ = s.repo.RecordIncidentKnowledgeRefs(ctx, incidentID, incidentPrompt.RuleDiagnosis.KBRefs, "rule")
+					_ = s.repo.RecordIncidentKnowledgeRefs(ctx, incidentID, visibleRefs, "rule")
 				}
 			}
 			if len(detail.ResearchNotes) > 0 {
@@ -217,53 +246,52 @@ func (s *server) resolveScope(
 	conversation *store.Conversation,
 	incidentID string,
 ) (store.Scope, error) {
-	var scope store.Scope
-	if explicit != nil {
-		if value := strings.TrimSpace(explicit.TargetID); value != "" {
-			scope.TargetID = value
-		}
-		if value := strings.TrimSpace(explicit.Namespace); value != "" {
-			scope.Namespace = value
-		}
-		if value := strings.TrimSpace(explicit.IncidentID); value != "" {
-			scope.IncidentID = value
-		}
-	}
+	var pageTarget, explicitTarget, explicitNamespace string
 	if page != nil {
-		if value := strings.TrimSpace(page.TargetID); value != "" {
-			scope.TargetID = value
-		}
-		if value := strings.TrimSpace(page.IncidentID); value != "" {
-			scope.IncidentID = value
-		}
+		pageTarget = strings.TrimSpace(page.TargetID)
 	}
-	if value := strings.TrimSpace(incidentID); value != "" {
-		scope.IncidentID = value
+	if explicit != nil {
+		explicitTarget = strings.TrimSpace(explicit.TargetID)
+		explicitNamespace = strings.TrimSpace(explicit.Namespace)
 	}
-	if scope.IncidentID != "" {
-		detail, err := s.repo.GetIncident(ctx, scope.IncidentID)
+	requestedIncidentID := strings.TrimSpace(incidentID)
+	if page != nil && strings.TrimSpace(page.IncidentID) != "" {
+		requestedIncidentID = strings.TrimSpace(page.IncidentID)
+	}
+	if explicit != nil && strings.TrimSpace(explicit.IncidentID) != "" {
+		requestedIncidentID = strings.TrimSpace(explicit.IncidentID)
+	}
+	var savedTarget, savedNamespace, savedIncidentID string
+	if conversation != nil && conversation.Scope != nil {
+		savedTarget = strings.TrimSpace(conversation.Scope.TargetID)
+		savedNamespace = strings.TrimSpace(conversation.Scope.Namespace)
+		savedIncidentID = strings.TrimSpace(conversation.Scope.IncidentID)
+	}
+	if requestedIncidentID == "" {
+		requestedIncidentID = savedIncidentID
+	}
+	var incident *store.IncidentDetail
+	if requestedIncidentID != "" {
+		detail, err := s.repo.GetIncident(ctx, requestedIncidentID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return store.Scope{}, fmt.Errorf("读取故障作用域失败")
 		}
 		if err == nil {
-			if scope.TargetID == "" {
-				scope.TargetID = detail.Incident.TargetID
-			}
-			if scope.Namespace == "" {
-				scope.Namespace = detail.Incident.Namespace
-			}
+			incident = &detail
 		}
 	}
-	if conversation != nil && conversation.Scope != nil {
-		if scope.TargetID == "" {
-			scope.TargetID = conversation.Scope.TargetID
+	scope := store.Scope{}
+	for _, candidate := range []string{pageTarget, explicitTarget} {
+		if candidate != "" {
+			scope.TargetID = candidate
+			break
 		}
-		if scope.Namespace == "" {
-			scope.Namespace = conversation.Scope.Namespace
-		}
-		if scope.IncidentID == "" {
-			scope.IncidentID = conversation.Scope.IncidentID
-		}
+	}
+	if scope.TargetID == "" && incident != nil {
+		scope.TargetID = strings.TrimSpace(incident.Incident.TargetID)
+	}
+	if scope.TargetID == "" {
+		scope.TargetID = savedTarget
 	}
 	if scope.TargetID == "" && s.opts.Targets != nil {
 		clusters, err := s.opts.Targets.List(ctx, store.TargetFilter{Kind: "cluster", Page: 1, PageSize: 2})
@@ -282,6 +310,21 @@ func (s *server) resolveScope(
 		if target.Kind != "cluster" {
 			return store.Scope{}, fmt.Errorf("作用域目标必须是 cluster")
 		}
+	}
+	incidentMatchesTarget := incident != nil &&
+		(scope.TargetID == "" ||
+			(incident.Incident.TargetID != "" && incident.Incident.TargetID == scope.TargetID))
+	if requestedIncidentID != "" && incidentMatchesTarget {
+		scope.IncidentID = requestedIncidentID
+	}
+	if explicitNamespace != "" && (explicitTarget == "" || explicitTarget == scope.TargetID) {
+		scope.Namespace = explicitNamespace
+	}
+	if scope.Namespace == "" && incident != nil && scope.IncidentID == requestedIncidentID {
+		scope.Namespace = strings.TrimSpace(incident.Incident.Namespace)
+	}
+	if scope.Namespace == "" && (savedTarget == "" || savedTarget == scope.TargetID) {
+		scope.Namespace = savedNamespace
 	}
 	return scope, nil
 }
@@ -368,7 +411,7 @@ func (s *server) createConversation(c *gin.Context) {
 		UserID:      identity.UserID,
 		Title:       request.Title,
 		Mode:        request.Mode,
-		PageContext: request.PageContext,
+		PageContext: pageContextForScope(request.PageContext, scope),
 		Scope:       &scope,
 	})
 	if err != nil {
@@ -447,7 +490,7 @@ func (s *server) startAgentRun(c *gin.Context) {
 			UserID:      identity.UserID,
 			Title:       truncateTitle(request.Prompt),
 			Mode:        request.Mode,
-			PageContext: request.PageContext,
+			PageContext: pageContextForScope(request.PageContext, scope),
 			Scope:       &scope,
 		})
 		if err != nil {
@@ -472,6 +515,11 @@ func (s *server) startAgentRun(c *gin.Context) {
 	scope, err := s.resolveScope(c.Request.Context(), request.Scope, request.PageContext, &conversation, request.IncidentID)
 	if err != nil {
 		writeError(c, http.StatusBadRequest, "invalid_scope", err.Error())
+		return
+	}
+	request = applyResolvedScope(request, scope)
+	if request.Mode == "diagnose" && request.IncidentID == "" {
+		writeError(c, http.StatusBadRequest, "invalid_scope", "故障与目标作用域不一致")
 		return
 	}
 	if conversation.Scope == nil || *conversation.Scope != scope {
@@ -891,16 +939,26 @@ func (s *server) buildAgentDiagnosis(
 		}
 	}
 	for index := range contract.Remediation {
-		remediation := &contract.Remediation[index]
-		if remediation.Description == "" && remediation.Title == "" {
+		proposal := &contract.Remediation[index]
+		if proposal.Description == "" && proposal.Title == "" {
 			return nil, errors.New("处置提议缺少 description")
 		}
-		remediation.Status = "proposed"
-		if remediation.Tool != "" {
-			remediation.RequiresApproval = true
-			if remediation.Risk == "" {
-				remediation.Risk = "high_risk"
+		proposal.Status = "proposed"
+		if proposal.Tool != "" {
+			proposal.RequiresApproval = true
+			if proposal.Risk == "" {
+				proposal.Risk = "high_risk"
 			}
+		}
+		if id := strings.TrimSpace(proposal.ID); id != "" {
+			definition, found := remediation.Lookup(id)
+			if !found {
+				return nil, fmt.Errorf("处置提议引用了未知的处置定义 %s", id)
+			}
+			if proposal.Tool == "" || proposal.Tool != definition.Tool {
+				return nil, fmt.Errorf("处置提议工具 %q 与处置定义 %s 不匹配", proposal.Tool, id)
+			}
+			proposal.ID = definition.ID
 		}
 	}
 	detail, err := s.repo.GetIncident(ctx, run.IncidentID)

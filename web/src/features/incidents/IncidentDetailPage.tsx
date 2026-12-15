@@ -34,6 +34,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 
 import { api } from "@/api/endpoints";
+import { writeOperationOutcome } from "@/api/operationStatus";
 import {
   isProtectedNamespace as isProtectedNamespaceValue,
   operationTools,
@@ -97,22 +98,18 @@ const operationStatus: Record<string, { label: string; tone: Tone }> = {
   failed: { label: "执行失败", tone: "critical" },
 };
 
-const writeTools = new Set([
-  "scale_workload",
-  "restart_workload",
-  "delete_pod",
-  "rollback_workload",
-  "exec_in_pod",
-]);
-
 function operationStatusFor(operation: { status: string; tool: string }) {
   const base = operationStatus[operation.status] ?? {
     label: operation.status,
     tone: "neutral" as Tone,
   };
-  if (!writeTools.has(operation.tool)) return base;
-  if (operation.status === "succeeded") return { label: "已收敛", tone: "ok" as Tone };
-  if (operation.status === "failed") return { label: "卡住 / 失败", tone: "critical" as Tone };
+  const outcome = writeOperationOutcome(operation.tool, operation.status);
+  if (outcome === "converged") {
+    return { label: "已收敛", tone: "ok" as Tone };
+  }
+  if (outcome === "stuck") {
+    return { label: "卡住 / 失败", tone: "critical" as Tone };
+  }
   return base;
 }
 

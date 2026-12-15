@@ -217,6 +217,28 @@
   color: var(--ink-faint);
 }
 
+.chat-scope-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 13px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.chat-scope-label {
+  color: var(--ink-muted);
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.chat-scope-hint {
+  margin-left: auto;
+  color: var(--ink-faint);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
 .chat-context-open {
   margin-left: auto;
   display: inline-flex;

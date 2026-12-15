@@ -21,6 +21,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { ApiError } from "@/api/client";
 import { protectedNamespaces } from "@/api/generated/operations";
 import { api } from "@/api/endpoints";
+import { writeOperationOutcome } from "@/api/operationStatus";
 import type { Operation, User } from "@/api/types";
 import { useAuth } from "@/auth/AuthProvider";
 import { JsonBlock } from "@/components/JsonBlock";
@@ -62,19 +63,15 @@ const statusMeta: Record<
   cancelled: { label: "已取消", tone: "neutral" },
 };
 
-const writeTools = new Set([
-  "scale_workload",
-  "restart_workload",
-  "delete_pod",
-  "rollback_workload",
-  "exec_in_pod",
-]);
-
 function operationStatusFor(operation: Operation) {
   const base = statusMeta[operation.status];
-  if (!writeTools.has(operation.tool)) return base;
-  if (operation.status === "succeeded") return { label: "已收敛", tone: "ok" as Tone };
-  if (operation.status === "failed") return { label: "卡住 / 失败", tone: "critical" as Tone };
+  const outcome = writeOperationOutcome(operation.tool, operation.status);
+  if (outcome === "converged") {
+    return { label: "已收敛", tone: "ok" as Tone };
+  }
+  if (outcome === "stuck") {
+    return { label: "卡住 / 失败", tone: "critical" as Tone };
+  }
   return base;
 }
 

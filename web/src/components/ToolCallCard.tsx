@@ -8,6 +8,7 @@ import {
 } from "@ant-design/icons";
 import { Link } from "react-router-dom";
 
+import { writeOperationOutcome } from "@/api/operationStatus";
 import type { ToolCallStatus } from "@/api/types";
 import { formatDuration, formatTime } from "@/lib/format";
 
@@ -42,19 +43,11 @@ const statusMeta: Record<
   failed: { label: "失败", tone: "failed", icon: CloseCircleOutlined },
 };
 
-const writeTools = new Set([
-  "scale_workload",
-  "restart_workload",
-  "delete_pod",
-  "rollback_workload",
-  "exec_in_pod",
-]);
-
 function statusLabel(tool: string, status: ToolCallStatus): string {
   const base = statusMeta[status].label;
-  if (!writeTools.has(tool)) return base;
-  if (status === "succeeded") return "已收敛";
-  if (status === "failed") return "卡住 / 失败";
+  const outcome = writeOperationOutcome(tool, status);
+  if (outcome === "converged") return "已收敛";
+  if (outcome === "stuck") return "卡住 / 失败";
   return base;
 }
 

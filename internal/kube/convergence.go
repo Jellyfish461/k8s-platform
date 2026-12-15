@@ -202,11 +202,11 @@ func rolloutState(
 		state := rolloutSnapshot{
 			desired:   desired,
 			updated:   statefulSet.Status.UpdatedReplicas,
-			available: statefulSet.Status.ReadyReplicas,
+			available: statefulSet.Status.AvailableReplicas,
 		}
 		converged := statefulSet.Status.ObservedGeneration >= statefulSet.Generation &&
 			statefulSet.Status.UpdatedReplicas >= desired &&
-			statefulSet.Status.ReadyReplicas >= desired &&
+			statefulSet.Status.AvailableReplicas >= desired &&
 			revisionReady
 		if !converged {
 			state.stuckPods = stuckPods(ctx, client, namespace, "StatefulSet", statefulSet.Spec.Selector)

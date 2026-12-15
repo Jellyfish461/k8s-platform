@@ -9,7 +9,6 @@ import (
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/store"
-	"k8s-platform/internal/targetresolve"
 	"strings"
 	"time"
 )
@@ -43,6 +42,11 @@ type listIncidentsArguments struct {
 }
 
 func (s *Server) listIncidentsToolCall(ctx context.Context, args listIncidentsArguments, _ string) (any, string, error) {
+	resolved := s.resolveTargetArgument(ctx, args.TargetID)
+	if resolved.NeedsTarget() {
+		return resolved.Candidate, resolved.Summary, nil
+	}
+	args.TargetID = resolved.TargetID
 	page, err := s.listIncidents(ctx, args)
 	if err != nil {
 		return nil, "", err
@@ -80,6 +84,11 @@ type getEventsArguments struct {
 }
 
 func (s *Server) getEventsToolCall(ctx context.Context, args getEventsArguments, _ string) (any, string, error) {
+	resolved := s.resolveTargetArgument(ctx, args.TargetID)
+	if resolved.NeedsTarget() {
+		return resolved.Candidate, resolved.Summary, nil
+	}
+	args.TargetID = resolved.TargetID
 	page, err := s.getEvents(ctx, args)
 	if err != nil {
 		return nil, "", err
@@ -226,6 +235,11 @@ func (s *Server) searchKnowledge(ctx context.Context, args searchKnowledgeArgume
 	if args.Query == "" && len(keywords) == 0 && len(alerts) == 0 {
 		return nil, "", fmt.Errorf("q 或 incident_id 至少提供一个")
 	}
+	resolved := s.resolveTargetArgument(ctx, args.TargetID)
+	if resolved.NeedsTarget() {
+		return resolved.Candidate, resolved.Summary, nil
+	}
+	args.TargetID = resolved.TargetID
 	targetID, environment := s.knowledgeScope(ctx, args.TargetID)
 	if explicit := strings.TrimSpace(args.Environment); explicit != "" {
 		environment = explicit
@@ -280,6 +294,10 @@ func (s *Server) getKnowledgeEntry(ctx context.Context, args getKnowledgeEntryAr
 	if s.opts.Knowledge == nil {
 		return nil, "", fmt.Errorf("知识检索服务未配置")
 	}
+	resolved := s.resolveTargetArgument(ctx, scopeFromContext(ctx).TargetID)
+	if resolved.NeedsTarget() {
+		return resolved.Candidate, resolved.Summary, nil
+	}
 	entry, err := s.opts.Knowledge.Get(ctx, entryID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, "", fmt.Errorf("知识条目不存在")
@@ -287,7 +305,7 @@ func (s *Server) getKnowledgeEntry(ctx context.Context, args getKnowledgeEntryAr
 	if err != nil {
 		return nil, "", fmt.Errorf("读取知识条目失败")
 	}
-	targetID, environment := s.knowledgeScope(ctx, "")
+	targetID, environment := s.knowledgeScope(ctx, resolved.TargetID)
 	if !knowledgeEntryVisible(entry, targetID, environment) {
 		return nil, "", fmt.Errorf("知识条目不存在")
 	}
@@ -309,21 +327,15 @@ func (s *Server) knowledgeScope(ctx context.Context, requestedTargetID string) (
 }
 
 func knowledgeEntryVisible(entry store.KnowledgeEntry, targetID, environment string) bool {
-	if entry.Status != "published" {
-		return false
-	}
-	entryTarget := strings.TrimSpace(entry.Scope.TargetID)
-	entryEnvironment := strings.TrimSpace(entry.Scope.Environment)
-	if entryTarget == "" && entryEnvironment == "" {
-		return true
-	}
-	if targetID != "" && entryTarget == targetID {
-		return true
-	}
-	return environment != "" && entryEnvironment == environment
+	return entry.Status == "published" && entry.Scope.Matches(targetID, environment)
 }
 
 func (s *Server) listInspectionReportsToolCall(ctx context.Context, args listInspectionReportsArguments, _ string) (any, string, error) {
+	resolved := s.resolveTargetArgument(ctx, args.TargetID)
+	if resolved.NeedsTarget() {
+		return resolved.Candidate, resolved.Summary, nil
+	}
+	args.TargetID = resolved.TargetID
 	page, summary, err := s.listInspectionReports(ctx, args)
 	if err != nil {
 		return nil, "", err
@@ -332,9 +344,11 @@ func (s *Server) listInspectionReportsToolCall(ctx context.Context, args listIns
 }
 
 func (s *Server) listChangesToolCall(ctx context.Context, args listChangesArguments, _ string) (any, string, error) {
-	if result, summary, needsTarget := s.unresolvedTarget(ctx, args.TargetID); needsTarget {
-		return result, summary, nil
+	resolved := s.resolveTargetArgument(ctx, args.TargetID)
+	if resolved.NeedsTarget() {
+		return resolved.Candidate, resolved.Summary, nil
 	}
+	args.TargetID = resolved.TargetID
 	from, err := parseTime(args.From)
 	if err != nil {
 		return nil, "from 必须是 RFC3339 时间", fmt.Errorf("from 必须是 RFC3339 时间")
@@ -367,9 +381,11 @@ func (s *Server) listChangesToolCall(ctx context.Context, args listChangesArgume
 }
 
 func (s *Server) queryMetricsToolCall(ctx context.Context, args queryMetricsArguments, _ string) (any, string, error) {
-	if result, summary, needsTarget := s.unresolvedTarget(ctx, args.TargetID); needsTarget {
-		return result, summary, nil
+	resolved := s.resolveTargetArgument(ctx, args.TargetID)
+	if resolved.NeedsTarget() {
+		return resolved.Candidate, resolved.Summary, nil
 	}
+	args.TargetID = resolved.TargetID
 	result, summary, err := s.queryMetrics(ctx, args)
 	if err != nil {
 		return nil, "", err
@@ -378,9 +394,11 @@ func (s *Server) queryMetricsToolCall(ctx context.Context, args queryMetricsArgu
 }
 
 func (s *Server) queryLogsToolCall(ctx context.Context, args queryLogsArguments, _ string) (any, string, error) {
-	if result, summary, needsTarget := s.unresolvedTarget(ctx, args.TargetID); needsTarget {
-		return result, summary, nil
+	resolved := s.resolveTargetArgument(ctx, args.TargetID)
+	if resolved.NeedsTarget() {
+		return resolved.Candidate, resolved.Summary, nil
 	}
+	args.TargetID = resolved.TargetID
 	result, _, err := s.queryLogs(ctx, args)
 	if err != nil {
 		return nil, "", err
@@ -397,18 +415,13 @@ func (s *Server) listResourcesToolCall(ctx context.Context, args listResourcesAr
 	if s.opts.Targets == nil || s.opts.Resources == nil {
 		return nil, "", fmt.Errorf("集群资源查询服务未配置")
 	}
-	if result, summary, needsTarget := s.unresolvedTarget(ctx, args.TargetID); needsTarget {
-		return result, summary, nil
+	resolved := s.resolveTargetArgument(ctx, args.TargetID)
+	if resolved.NeedsTarget() {
+		return resolved.Candidate, resolved.Summary, nil
 	}
+	args.TargetID = resolved.TargetID
 	target, err := resolveClusterTarget(ctx, s.opts.Targets, s.effectiveTargetID(ctx, args.TargetID))
 	if err != nil {
-		if message, ambiguous := targetresolve.CandidateMessage(err); ambiguous {
-			return needsTargetResult{
-				Status:     "needs_target",
-				Message:    message,
-				Candidates: targetresolveCandidates(err),
-			}, message, nil
-		}
 		return nil, "", err
 	}
 	list, err := s.opts.Resources.ListResources(
@@ -445,9 +458,11 @@ func (s *Server) getTargetStatusToolCall(ctx context.Context, args targetStatusA
 	if s.opts.TargetStatus == nil {
 		return nil, "", fmt.Errorf("目标状态服务未配置")
 	}
-	if result, summary, needsTarget := s.unresolvedTarget(ctx, args.TargetID); needsTarget {
-		return result, summary, nil
+	resolved := s.resolveTargetArgument(ctx, args.TargetID)
+	if resolved.NeedsTarget() {
+		return resolved.Candidate, resolved.Summary, nil
 	}
+	args.TargetID = resolved.TargetID
 	status, summary, err := s.targetStatus(ctx, args)
 	if err != nil {
 		return nil, "", err
@@ -459,18 +474,13 @@ func (s *Server) getTargetProfileToolCall(ctx context.Context, args targetProfil
 	if s.opts.Targets == nil {
 		return nil, "", fmt.Errorf("目标服务未配置")
 	}
-	if result, summary, needsTarget := s.unresolvedTarget(ctx, args.TargetID); needsTarget {
-		return result, summary, nil
+	resolved := s.resolveTargetArgument(ctx, args.TargetID)
+	if resolved.NeedsTarget() {
+		return resolved.Candidate, resolved.Summary, nil
 	}
+	args.TargetID = resolved.TargetID
 	target, err := resolveClusterTarget(ctx, s.opts.Targets, s.effectiveTargetID(ctx, args.TargetID))
 	if err != nil {
-		if message, ambiguous := targetresolve.CandidateMessage(err); ambiguous {
-			return needsTargetResult{
-				Status:     "needs_target",
-				Message:    message,
-				Candidates: targetresolveCandidates(err),
-			}, message, nil
-		}
 		return nil, "", err
 	}
 	summary := "目标 " + target.Name + " 未配置集群档案"

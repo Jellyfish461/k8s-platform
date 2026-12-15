@@ -12,6 +12,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Drawer,
+  Input,
+  Select,
   Spin,
   Tooltip,
   message as antdMessage,
@@ -184,7 +186,12 @@ export function ChatDrawer() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [newMode, setNewMode] = useState(false);
   const [input, setInput] = useState("");
+  const [scopeTargetId, setScopeTargetId] = useState("");
+  const [scopeNamespace, setScopeNamespace] = useState("");
+  const [scopeExplicit, setScopeExplicit] = useState(false);
   const streamRef = useRef<HTMLDivElement | null>(null);
+  const pageKey = `${context.type}:${context.id ?? ""}`;
+  const pageKeyRef = useRef(pageKey);
   const canApprove = hasRole(user, ["admin", "approver"]);
   const canWrite = Boolean(user && user.role !== "viewer");
 
@@ -209,6 +216,12 @@ export function ChatDrawer() {
     }
     return names;
   }, [targets.data]);
+
+  const clusterTargets = useMemo(
+    () =>
+      (targets.data?.items ?? []).filter((target) => target.kind === "cluster"),
+    [targets.data],
+  );
 
   const messages = useQuery({
     queryKey: ["messages", selectedId],
@@ -245,8 +258,37 @@ export function ChatDrawer() {
   useEffect(() => {
     if (!open || selectedId || newMode) return;
     if (!sortedConversations.length) return;
-    setSelectedId(sortedConversations[0].id);
-  }, [open, selectedId, newMode, sortedConversations]);
+    const first = sortedConversations[0];
+    setSelectedId(first.id);
+    if (context.type === "target" && context.id) {
+      setScopeTargetId(context.id);
+      setScopeNamespace("");
+    } else {
+      setScopeTargetId(first.scope?.target_id ?? "");
+      setScopeNamespace(first.scope?.namespace ?? "");
+    }
+    setScopeExplicit(false);
+  }, [open, selectedId, newMode, sortedConversations, context.type, context.id]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (pageKeyRef.current === pageKey) return;
+    pageKeyRef.current = pageKey;
+    setScopeExplicit(false);
+    if (context.type === "target" && context.id) {
+      setScopeTargetId(context.id);
+      setScopeNamespace("");
+      return;
+    }
+    setScopeTargetId(selectedConversation?.scope?.target_id ?? "");
+    setScopeNamespace(selectedConversation?.scope?.namespace ?? "");
+  }, [
+    open,
+    pageKey,
+    context.type,
+    context.id,
+    selectedConversation,
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -299,6 +341,15 @@ export function ChatDrawer() {
     if (run.running) return;
     setSelectedId(id);
     setNewMode(false);
+    const conversation = sortedConversations.find((item) => item.id === id);
+    if (context.type === "target" && context.id) {
+      setScopeTargetId(context.id);
+      setScopeNamespace("");
+    } else {
+      setScopeTargetId(conversation?.scope?.target_id ?? "");
+      setScopeNamespace(conversation?.scope?.namespace ?? "");
+    }
+    setScopeExplicit(false);
     run.reset();
   };
 
@@ -306,6 +357,9 @@ export function ChatDrawer() {
     if (run.running) return;
     setSelectedId(null);
     setNewMode(true);
+    setScopeTargetId(context.type === "target" ? context.id ?? "" : "");
+    setScopeNamespace("");
+    setScopeExplicit(false);
     run.reset();
   };
 
@@ -314,12 +368,28 @@ export function ChatDrawer() {
     if (!prompt || run.running || !user) return;
     setInput("");
     try {
+      const namespace = scopeNamespace.trim();
+      const scope =
+        scopeExplicit && (scopeTargetId || namespace)
+          ? {
+              target_id: scopeTargetId || undefined,
+              namespace: namespace || undefined,
+            }
+          : undefined;
+      const pageContext = toPageContext(context, location.pathname);
+      let incidentID = context.type === "incident" ? context.id : undefined;
+      if (scopeExplicit) {
+        pageContext.target_id = scopeTargetId || undefined;
+        pageContext.incident_id = undefined;
+        incidentID = undefined;
+      }
       const started = await run.start({
         conversation_id: selectedId ?? undefined,
         mode: "chat",
         prompt,
-        page_context: toPageContext(context, location.pathname),
-        incident_id: context.type === "incident" ? context.id : undefined,
+        scope,
+        page_context: pageContext,
+        incident_id: incidentID,
       });
       if (!selectedId) {
         setSelectedId(started.conversation_id);
@@ -481,6 +551,41 @@ export function ChatDrawer() {
               <span>未绑定具体故障；提问时可引用编号</span>
             </div>
           )}
+
+          <div className="chat-scope-bar">
+            <span className="chat-scope-label">会话作用域</span>
+            <Select
+              size="small"
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              value={scopeTargetId || undefined}
+              placeholder="自动选择集群"
+              disabled={run.running}
+              onChange={(value) => {
+                setScopeTargetId(value ?? "");
+                setScopeExplicit(true);
+              }}
+              options={clusterTargets.map((target) => ({
+                value: target.id,
+                label: target.name,
+              }))}
+              style={{ minWidth: 170 }}
+            />
+            <Input
+              size="small"
+              allowClear
+              value={scopeNamespace}
+              disabled={run.running}
+              placeholder="namespace（可选）"
+              onChange={(event) => {
+                setScopeNamespace(event.target.value);
+                setScopeExplicit(true);
+              }}
+              style={{ width: 170 }}
+            />
+            <span className="chat-scope-hint">切换后下一轮生效</span>
+          </div>
 
           <div className="chat-stream" ref={streamRef}>
             {messages.isLoading && !run.running ? (

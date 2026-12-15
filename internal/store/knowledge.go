@@ -58,25 +58,29 @@ func knowledgeFrom(filter KnowledgeFilter, args *[]any, includeQuery bool) (stri
 	if filter.EnforceScope {
 		targetID := strings.TrimSpace(filter.TargetID)
 		environment := strings.TrimSpace(filter.Environment)
-		switch {
-		case targetID == "" && environment == "":
+		if targetID == "" && environment == "" {
 			conditions = append(conditions, `e.scope = '{}'::jsonb`)
-		case targetID != "" && environment != "":
-			*args = append(*args, targetID, environment)
-			conditions = append(conditions, fmt.Sprintf(
-				`(e.scope = '{}'::jsonb OR e.scope->>'target_id' = $%d OR e.scope->>'environment' = $%d)`,
-				len(*args)-1, len(*args),
-			))
-		case targetID != "":
-			*args = append(*args, targetID)
-			conditions = append(conditions, fmt.Sprintf(
-				`(e.scope = '{}'::jsonb OR e.scope->>'target_id' = $%d)`, len(*args),
-			))
-		default:
-			*args = append(*args, environment)
-			conditions = append(conditions, fmt.Sprintf(
-				`(e.scope = '{}'::jsonb OR e.scope->>'environment' = $%d)`, len(*args),
-			))
+		} else {
+			scopeParts := make([]string, 0, 2)
+			if targetID == "" {
+				scopeParts = append(scopeParts, `coalesce(e.scope->>'target_id', '') = ''`)
+			} else {
+				*args = append(*args, targetID)
+				scopeParts = append(scopeParts, fmt.Sprintf(
+					`(coalesce(e.scope->>'target_id', '') = '' OR e.scope->>'target_id' = $%d)`,
+					len(*args),
+				))
+			}
+			if environment == "" {
+				scopeParts = append(scopeParts, `coalesce(e.scope->>'environment', '') = ''`)
+			} else {
+				*args = append(*args, environment)
+				scopeParts = append(scopeParts, fmt.Sprintf(
+					`(coalesce(e.scope->>'environment', '') = '' OR lower(e.scope->>'environment') = lower($%d))`,
+					len(*args),
+				))
+			}
+			conditions = append(conditions, "("+strings.Join(scopeParts, " AND ")+")")
 		}
 	}
 	if filter.Role != "" && !auth.Role(filter.Role).CanViewDrafts() {

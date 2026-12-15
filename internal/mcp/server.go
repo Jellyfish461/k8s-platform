@@ -178,20 +178,42 @@ type needsTargetResult struct {
 	Candidates []map[string]string `json:"candidates"`
 }
 
-func (s *Server) unresolvedTarget(ctx context.Context, requested string) (any, string, bool) {
-	if s.effectiveTargetID(ctx, requested) != "" {
-		return nil, "", false
-	}
-	_, err := resolveClusterTarget(ctx, s.opts.Targets, "")
+type targetResolution struct {
+	TargetID  string
+	Candidate any
+	Summary   string
+}
+
+func (resolution targetResolution) NeedsTarget() bool {
+	return resolution.Candidate != nil
+}
+
+func needsTargetResolution(err error) targetResolution {
 	message, ambiguous := targetresolve.CandidateMessage(err)
 	if !ambiguous {
-		return nil, "", false
+		return targetResolution{}
 	}
-	return needsTargetResult{
-		Status:     "needs_target",
-		Message:    message,
-		Candidates: targetresolveCandidates(err),
-	}, message, true
+	return targetResolution{
+		Candidate: needsTargetResult{
+			Status:     "needs_target",
+			Message:    message,
+			Candidates: targetresolveCandidates(err),
+		},
+		Summary: message,
+	}
+}
+
+func (s *Server) resolveTargetArgument(ctx context.Context, requested string) targetResolution {
+	targetID := s.effectiveTargetID(ctx, requested)
+	if targetID == "" && s.opts.Targets != nil {
+		target, err := resolveClusterTarget(ctx, s.opts.Targets, "")
+		if err == nil {
+			targetID = target.ID
+		} else if resolution := needsTargetResolution(err); resolution.NeedsTarget() {
+			return resolution
+		}
+	}
+	return targetResolution{TargetID: targetID}
 }
 
 func (s *Server) authenticate(next http.Handler) http.Handler {
@@ -683,21 +705,18 @@ type auditedResourceResult struct {
 }
 
 func (s *Server) readClusterResource(ctx context.Context, tool string, args resourceToolArguments) (auditedResourceResult, string, error) {
-	args.TargetID = s.effectiveTargetID(ctx, args.TargetID)
 	args.Kind = strings.TrimSpace(args.Kind)
 	args.Name = strings.TrimSpace(args.Name)
 	if args.Kind == "" || args.Name == "" {
 		return auditedResourceResult{}, "kind 和 name 必填", fmt.Errorf("kind 和 name 必填")
 	}
+	resolved := s.resolveTargetArgument(ctx, args.TargetID)
+	if resolved.NeedsTarget() {
+		return auditedResourceResult{Data: resolved.Candidate}, resolved.Summary, nil
+	}
+	args.TargetID = resolved.TargetID
 	target, err := resolveClusterTarget(ctx, s.opts.Targets, args.TargetID)
 	if err != nil {
-		if message, ambiguous := targetresolve.CandidateMessage(err); ambiguous {
-			return auditedResourceResult{Data: map[string]any{
-				"status":     "needs_target",
-				"message":    message,
-				"candidates": targetresolveCandidates(err),
-			}}, message, nil
-		}
 		return auditedResourceResult{}, err.Error(), err
 	}
 	if tool == "get_resource" {
