@@ -153,14 +153,16 @@ async function startFakeLlm() {
       request.on("close", () => clearTimeout(timer));
       return;
     }
-    const wantsToolCall = hasTools && (prompt.includes("boundary-probe") || prompt.includes("diagnose-limit-probe") ||
+    const wantsToolCall = hasTools && (prompt.includes("boundary-probe") || prompt.includes("parallel-boundary-probe") ||
+      prompt.includes("diagnose-limit-probe") ||
       prompt.includes("timeout-probe") ||
       prompt.includes("context-scope-change") ||
       (prompt.includes("diagnose-probe") && !prompt.includes('"role":"tool"')) ||
       (isResearch && !prompt.includes('"role":"tool"')));
-    const toolCalls = [{
-      index: 0,
-      id: `call_${llmRequests}`,
+    const parallelToolCalls = prompt.includes("parallel-boundary-probe");
+    const toolCalls = Array.from({ length: parallelToolCalls ? 3 : 1 }, (_, index) => ({
+      index,
+      id: `call_${llmRequests}_${index}`,
       type: "function",
       function: {
         name: "mcp__platform__slow_probe",
@@ -168,7 +170,7 @@ async function startFakeLlm() {
           ? JSON.stringify({ incident_id: "inc-diagnose" })
           : "{}",
       },
-    }];
+    }));
     if (wantsToolCall) {
       response.write(`data: ${chatChunk({ role: "assistant", tool_calls: toolCalls })}\n\n`);
       response.write(`data: ${chatChunk({}, "tool_calls")}\n\n`);
@@ -513,6 +515,23 @@ try {
   assert.equal(diagnoseLimit.terminal.data.contract.summary, "diagnosis after tool limit");
   assert.equal(diagnoseLimit.events.filter((event) => event.type === "tool.started").length, 20);
   assert.equal(diagnoseLimit.events.filter((event) => event.type === "run.aborted").length, 0);
+
+  const parallelMcpBefore = mcpCalls;
+  const parallelLimitRun = {
+    run_id: "run-parallel-limit",
+    conversation_id: "conv-parallel-limit",
+    mode: "chat",
+    prompt: "parallel-boundary-probe",
+    user_id: "user-1",
+    mcp_token: "session-token",
+  };
+  await runtime.startRun(parallelLimitRun);
+  const parallelLimitSubscription = collectEvents();
+  runtime.subscribeRunEvents(parallelLimitRun.run_id, parallelLimitSubscription.client);
+  const parallelLimit = await waitForTerminal(parallelLimitSubscription, "parallel limit run");
+  assert.equal(parallelLimit.terminal.type, "run.completed");
+  assert.equal(parallelLimit.events.filter((event) => event.type === "tool.started").length, 20);
+  assert.equal(mcpCalls - parallelMcpBefore, 20);
 
   console.log("runtime fake-LLM boundary tests passed");
 } finally {
