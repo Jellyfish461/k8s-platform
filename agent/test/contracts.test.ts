@@ -66,6 +66,25 @@ assert.deepEqual(
   jsonContract(`结论已${JSON.stringify(validContract)}`),
   validContract,
 );
+const stringEvidenceContract = {
+  ...validContract,
+  root_causes: [{
+    cause: "synthetic signal",
+    confidence: 0.8,
+    evidence: ["Pod 状态为 CrashLoopBackOff", { kind: "event", summary: "BackOff 事件" }],
+  }],
+};
+assert.deepEqual(jsonContract(JSON.stringify(stringEvidenceContract)), {
+  ...validContract,
+  root_causes: [{
+    cause: "synthetic signal",
+    confidence: 0.8,
+    evidence: [
+      { kind: "resource", summary: "Pod 状态为 CrashLoopBackOff" },
+      { kind: "event", summary: "BackOff 事件" },
+    ],
+  }],
+});
 assert.deepEqual(
   jsonContract(`结论 \`\`\`json\n${JSON.stringify(validContract)}\n\`\`\``),
   validContract,

@@ -323,7 +323,7 @@ function systemPrompt(request: RunRequest): string {
       "<output>",
       "先使用只读工具核对证据，最终回答必须是且仅是一个 UTF-8 JSON 对象（不要 Markdown、注释或额外文字）。",
       `契约：${JSON.stringify({ root_causes: [], steps_taken: [], remediation: [], summary: "一句话中文结论" })}`,
-      "root_causes 每项为 {cause, confidence(0-1), evidence[]}；steps_taken 按顺序列出现有工具调用；remediation 每项为 {id?, title, description, tool?, params?, risk?, requires_approval:true, status:'proposed'}。提出可执行处置前先用 list_remediation_definitions 核对定义，匹配时把定义 id 写入 id。",
+      "root_causes 每项为 {cause, confidence(0-1), evidence:[{kind, summary, ref?}]}；steps_taken 按顺序列出现有工具调用；remediation 每项为 {id?, title, description, tool?, params?, risk?, requires_approval:true, status:'proposed'}。提出可执行处置前先用 list_remediation_definitions 核对定义，匹配时把定义 id 写入 id。",
       "证据不足时 root_causes 使用“原因未知”并降低 confidence；不得虚构事实。",
       "</output>",
     ].join("\n")
@@ -545,7 +545,34 @@ function diagnosisContract(value: unknown): DiagnosisOutput | undefined {
         !Array.isArray(parsed.remediation) || typeof parsed.summary !== "string" || !parsed.summary.trim()) {
       return undefined;
     }
-    return parsed;
+    const evidenceKinds = new Set(["event", "signal", "log", "metric", "resource", "knowledge", "change"]);
+    const kindOf = (value: unknown): "event" | "signal" | "log" | "metric" | "resource" | "knowledge" | "change" =>
+      typeof value === "string" && evidenceKinds.has(value)
+        ? value as "event" | "signal" | "log" | "metric" | "resource" | "knowledge" | "change"
+        : "resource";
+    return {
+      ...parsed,
+      root_causes: parsed.root_causes.map((cause) => ({
+        ...cause,
+        evidence: (Array.isArray(cause.evidence) ? cause.evidence : []).map((item) => {
+          if (typeof item === "string") {
+            return { kind: "resource" as const, summary: item };
+          }
+          if (item && typeof item === "object" && !Array.isArray(item)) {
+            const record = item as { kind?: unknown; summary?: unknown; ref?: unknown };
+            if (typeof record.kind === "string" && typeof record.summary === "string") {
+              return {
+                kind: kindOf(record.kind),
+                summary: record.summary,
+                ...(typeof record.ref === "string" && record.ref ? { ref: record.ref } : {}),
+              };
+            }
+            return { kind: "resource" as const, summary: JSON.stringify(item) };
+          }
+          return { kind: "resource" as const, summary: String(item) };
+        }),
+      })),
+    };
   } catch {
     return undefined;
   }
