@@ -307,26 +307,69 @@ func (s *server) resolveScope(
 		if err != nil {
 			return store.Scope{}, fmt.Errorf("读取作用域目标失败")
 		}
-		if target.Kind != "cluster" {
-			return store.Scope{}, fmt.Errorf("作用域目标必须是 cluster")
+		switch target.Kind {
+		case "cluster":
+		case "middleware":
+			clusterID := strings.TrimSpace(target.ClusterID)
+			if clusterID == "" {
+				return store.Scope{}, fmt.Errorf("作用域目标未关联 cluster")
+			}
+			cluster, err := s.opts.Targets.Get(ctx, clusterID)
+			if errors.Is(err, store.ErrNotFound) {
+				return store.Scope{}, fmt.Errorf("作用域目标所属 cluster 不存在")
+			}
+			if err != nil {
+				return store.Scope{}, fmt.Errorf("读取作用域目标所属 cluster 失败")
+			}
+			if cluster.Kind != "cluster" {
+				return store.Scope{}, fmt.Errorf("作用域目标所属对象不是 cluster")
+			}
+			scope.TargetID = cluster.ID
+		default:
+			return store.Scope{}, fmt.Errorf("作用域目标必须是 cluster 或 middleware")
 		}
 	}
 	incidentMatchesTarget := incident != nil &&
 		(scope.TargetID == "" ||
-			(incident.Incident.TargetID != "" && incident.Incident.TargetID == scope.TargetID))
+			(incident.Incident.TargetID != "" &&
+				s.sameScopeTarget(ctx, incident.Incident.TargetID, scope.TargetID)))
 	if requestedIncidentID != "" && incidentMatchesTarget {
 		scope.IncidentID = requestedIncidentID
 	}
-	if explicitNamespace != "" && (explicitTarget == "" || explicitTarget == scope.TargetID) {
+	if explicitNamespace != "" && (explicitTarget == "" ||
+		s.sameScopeTarget(ctx, explicitTarget, scope.TargetID)) {
 		scope.Namespace = explicitNamespace
 	}
 	if scope.Namespace == "" && incident != nil && scope.IncidentID == requestedIncidentID {
 		scope.Namespace = strings.TrimSpace(incident.Incident.Namespace)
 	}
-	if scope.Namespace == "" && (savedTarget == "" || savedTarget == scope.TargetID) {
+	if scope.Namespace == "" && (savedTarget == "" ||
+		s.sameScopeTarget(ctx, savedTarget, scope.TargetID)) {
 		scope.Namespace = savedNamespace
 	}
 	return scope, nil
+}
+
+func (s *server) sameScopeTarget(
+	ctx context.Context,
+	targetID string,
+	clusterID string,
+) bool {
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		return false
+	}
+	if targetID == clusterID {
+		return true
+	}
+	if s.opts.Targets == nil {
+		return false
+	}
+	target, err := s.opts.Targets.Get(ctx, targetID)
+	if err != nil || target.Kind != "middleware" {
+		return false
+	}
+	return strings.TrimSpace(target.ClusterID) == clusterID
 }
 
 func incidentSignalPrompt(signals []store.Signal) []agentclient.SignalPrompt {

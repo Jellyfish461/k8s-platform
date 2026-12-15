@@ -541,3 +541,92 @@ func TestAgentRunRejectsFifthConcurrentRun(t *testing.T) {
 		t.Fatalf("fifth run status = %d, body = %s", response.Code, response.Body.String())
 	}
 }
+
+func TestMiddlewareIncidentScopeResolvesToOwningCluster(t *testing.T) {
+	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	ctx := context.Background()
+	middleware, err := harness.repo.CreateTarget(ctx, store.TargetInput{
+		Name: "order-mysql", Kind: "middleware", Type: "mysql",
+		Address: "mysql.middleware", Port: 3306, ClusterID: "tgt-business",
+		SecretRef: &store.TargetSecretRef{
+			Namespace: "middleware", Name: "middleware-credentials", Keys: []string{"mysql-password"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create middleware target: %v", err)
+	}
+	observedAt := time.Now().UTC()
+	incident, _, err := harness.repo.CreateIncidentWithSignal(ctx, store.AlertInput{
+		Fingerprint: "fp-middleware-scope",
+		Name:        "MySQLSlowQueries",
+		Summary:     "MySQL 慢查询",
+		Message:     "MySQL 慢查询数量超过阈值。",
+		Severity:    "warning",
+		Status:      "firing",
+		GroupKey:    "middleware/order-mysql",
+		Namespace:   "middleware",
+		Workload:    "order-mysql",
+		TargetID:    middleware.ID,
+		StartsAt:    observedAt,
+		LastSeen:    observedAt,
+	}, "middleware/order-mysql", nil, observedAt)
+	if err != nil {
+		t.Fatalf("create middleware incident: %v", err)
+	}
+
+	viewer := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
+	start := performRequest(harness.router, http.MethodPost, "/api/v1/runs", viewer, `{
+		"mode":"diagnose",
+		"prompt":"诊断 MySQL 慢查询",
+		"incident_id":"`+incident.ID+`",
+		"page_context":{"route":"/incidents/`+incident.ID+`","page_title":"故障详情","incident_id":"`+incident.ID+`"}
+	}`)
+	if start.Code != http.StatusAccepted {
+		t.Fatalf("start diagnose status = %d, body = %s", start.Code, start.Body.String())
+	}
+	if len(harness.agentClient.starts) != 1 {
+		t.Fatalf("agent starts = %d, want 1", len(harness.agentClient.starts))
+	}
+	request := harness.agentClient.starts[0]
+	if request.Scope == nil || request.Scope.TargetID != "tgt-business" ||
+		request.Scope.IncidentID != incident.ID || request.Scope.Namespace != "middleware" {
+		t.Fatalf("middleware incident scope was not resolved to cluster: %+v", request.Scope)
+	}
+	identity, err := harness.sessionSigner.Verify(request.MCPToken)
+	if err != nil {
+		t.Fatalf("verify MCP token: %v", err)
+	}
+	if identity.Scope.TargetID != "tgt-business" || identity.Scope.IncidentID != incident.ID {
+		t.Fatalf("unexpected MCP token scope: %+v", identity.Scope)
+	}
+}
+
+func TestMiddlewareTargetScopeResolvesToOwningCluster(t *testing.T) {
+	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	middleware, err := harness.repo.CreateTarget(context.Background(), store.TargetInput{
+		Name: "order-mysql", Kind: "middleware", Type: "mysql",
+		Address: "mysql.middleware", Port: 3306, ClusterID: "tgt-business",
+		SecretRef: &store.TargetSecretRef{
+			Namespace: "middleware", Name: "middleware-credentials", Keys: []string{"mysql-password"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create middleware target: %v", err)
+	}
+	viewer := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
+	start := performRequest(harness.router, http.MethodPost, "/api/v1/runs", viewer, `{
+		"mode":"chat",
+		"prompt":"查看中间件状态",
+		"scope":{"target_id":"`+middleware.ID+`","namespace":"middleware"}
+	}`)
+	if start.Code != http.StatusAccepted {
+		t.Fatalf("start chat status = %d, body = %s", start.Code, start.Body.String())
+	}
+	if len(harness.agentClient.starts) != 1 {
+		t.Fatalf("agent starts = %d, want 1", len(harness.agentClient.starts))
+	}
+	scope := harness.agentClient.starts[0].Scope
+	if scope == nil || scope.TargetID != "tgt-business" || scope.Namespace != "middleware" {
+		t.Fatalf("middleware target was not resolved to cluster: %+v", scope)
+	}
+}
