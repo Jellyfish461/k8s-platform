@@ -258,7 +258,7 @@
       "id": "redis-connection-refused-cli",
       "description": "业务 Pod 启动时报 Redis 连接被拒绝，redis-cli ping 也失败。",
       "signals": [
-        {"kind": "alert", "name": "RedisConnectionRefused", "message": "dial tcp 10.0.0.12:6379: connect: connection refused", "labels": {"namespace": "middleware"}}
+        {"kind": "alert", "name": "RedisConnectionRefused", "message": "dial tcp 127.0.0.1:6379: connect: connection refused", "labels": {"namespace": "middleware"}}
       ],
       "expected": "redis-connection-refused"
     },
