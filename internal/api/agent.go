@@ -1183,11 +1183,11 @@ func (s *server) unsubscribeRun(runID string, events <-chan store.StoredRunEvent
 }
 
 func truncateTitle(prompt string) string {
-	prompt = strings.TrimSpace(prompt)
-	if len(prompt) <= 80 {
-		return prompt
+	runes := []rune(strings.TrimSpace(prompt))
+	if len(runes) <= 80 {
+		return string(runes)
 	}
-	return prompt[:80]
+	return string(runes[:80])
 }
 
 func mustJSON(value any) []byte {
