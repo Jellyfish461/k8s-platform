@@ -21,10 +21,11 @@
 5. 聊天侧栏应显示只读工具卡片 `get_incident` / `get_events` / `query_metrics`，Agent 中文答案引用信号证据。
 6. 验收：故障为 `open` 或 `diagnosed`，至少有一条 `source=rules` 诊断和一条 `source=agent` 诊断；每个工具调用在操作历史中有审计。
 
-2026-12-15 live acceptance：在运维机部署提交 `b83e1fe`。创建隔离演示负载 `chaos-demo/crashloop-isolated` 并投递 CrashLoop 告警，生成故障 `inc-20261215-0b488a42`；聊天运行 `run-20261215-e59b8190` 通过 SSE 调用 `get_incident`、`describe_resource`、`query_logs`、`query_metrics`，中文回答结合 `sleep 5; exit 1`、事件与指标指出根因。
+2026-12-15 live acceptance：在运维机部署提交 `b83e1fe`。创建隔离演示负载 `chaos-demo/crashloop-isolated` 并投递 CrashLoop 告警，生成状态为 `diagnosed` 的故障 `inc-20261215-0b488a42`，规则诊断 `diag-20261215-0099b949` 保留；聊天运行 `run-20261215-e59b8190` 通过 SSE 调用 `get_incident`、`describe_resource`、`query_logs`、`query_metrics`，中文回答结合 `sleep 5; exit 1`、事件与指标指出根因。随后在故障页侧栏追加提问“现在有什么故障？”，运行 `run-20261215-1767b96a` 实际调用只读工具 `list_incidents`（操作 `op-20261215-1ef32a75`），中文列出当前尚未关闭的 `diagnosed` 故障与活跃信号。
 
 ![聊天只读工具卡片](img/demo-20261215-chat-tools.jpg)
 ![聊天中文回答](img/demo-20261215-chat-answer.jpg)
+![追加提问触发的 list_incidents 工具卡片](img/demo-20261215-chat-list-incidents.jpg)
 
 ## Demo 2 — 一键诊断与可观测查询
 
@@ -36,7 +37,7 @@
 4. 在日志和指标面板调整时间窗，确认图表与 Agent 结论指向同一时间范围。
 5. 验收：Agent 诊断不会覆盖规则诊断；`steps_taken` 中每个 `tool_call_id` 都能对应 MCP 操作审计。
 
-2026-12-15 live acceptance：对故障 `inc-20261215-0b488a42` 执行页面“一键诊断”，运行 `run-20261215-32ab56de` 实时流式调用 `get_incident`、`list_resources`、`describe_resource`、`get_resource`、`query_logs`、`list_changes`、`get_target_profile`，完成后写回 Agent 诊断 `diag-20261215-769d6ef9`；规则诊断 `diag-20261215-0099b949` 保留。`steps_taken` 中的 `op-20261215-488b47fe`、`op-20261215-c4fccd03` 均与当前故障的 MCP 操作审计一一对应。
+2026-12-15 live acceptance：对故障 `inc-20261215-0b488a42` 执行页面“一键诊断”，运行 `run-20261215-32ab56de` 实时流式调用 `get_incident`、`list_resources`、`describe_resource`、`get_resource`、`query_logs`、`list_changes`、`get_target_profile`，完成后写回 Agent 诊断 `diag-20261215-769d6ef9`；规则诊断 `diag-20261215-0099b949` 保留。`steps_taken` 中的 `op-20261215-488b47fe`、`op-20261215-c4fccd03` 均与当前故障的 MCP 操作审计一一对应。SSE 工具卡片展示全部 7 个只读调用；`steps_taken` 按现有契约仅收录与当前故障关联且能对应 MCP 操作审计的调用，其余只读调用仍保留在工具卡片和操作历史中。
 
 ![故障详情与规则/Agent 诊断](img/demo-20261215-incident.jpg)
 ![Agent 诊断详情](img/demo-20261215-agent-diagnosis.jpg)
