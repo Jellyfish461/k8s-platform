@@ -29,8 +29,8 @@ export function clearToken(): void {
   window.localStorage.removeItem(TOKEN_KEY);
 }
 
-export async function request<T>(
-  path: string,
+async function requestURL<T>(
+  url: string,
   init: RequestInit = {},
   operationId?: string,
 ): Promise<T> {
@@ -43,7 +43,7 @@ export async function request<T>(
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE}${path}`, { ...init, headers });
+    response = await fetch(url, { ...init, headers });
   } catch (error) {
     throw new ApiError(
       0,
@@ -69,4 +69,20 @@ export async function request<T>(
 
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
+}
+
+export function request<T>(
+  path: string,
+  init: RequestInit = {},
+  operationId?: string,
+): Promise<T> {
+  return requestURL<T>(`${API_BASE}${path}`, init, operationId);
+}
+
+export function requestAbsolute<T>(
+  path: string,
+  init: RequestInit = {},
+  operationId?: string,
+): Promise<T> {
+  return requestURL<T>(path, init, operationId);
 }

@@ -1,4 +1,4 @@
-import { API_BASE, getToken, request } from "@/api/client";
+import { API_BASE, getToken, request, requestAbsolute } from "@/api/client";
 import {
   operationInit,
   operationPath,
@@ -85,11 +85,12 @@ function requestOperation<T>(
   parameters: Record<string, string | number> = {},
   query?: Query,
 ) {
-  return request<T>(
-    `${operationPath(operationId, parameters).slice(API_BASE.length)}${qs(query)}`,
-    operationInit(operationId, init),
-    operationId,
-  );
+  const path = `${operationPath(operationId, parameters)}${qs(query)}`;
+  const requestInit = operationInit(operationId, init);
+  if (path === API_BASE || path.startsWith(`${API_BASE}/`)) {
+    return request<T>(path.slice(API_BASE.length), requestInit, operationId);
+  }
+  return requestAbsolute<T>(path, requestInit, operationId);
 }
 
 export type IncidentListQuery = NonNullable<

@@ -30,3 +30,27 @@ describe("knowledge endpoints", () => {
     });
   });
 });
+
+describe("health endpoint", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("requests /healthz without the API prefix", async () => {
+    const fetcher = vi.fn(async (_input: RequestInfo | URL) =>
+      new Response(
+        JSON.stringify({ status: "ok", service: "platform", version: "v1", commit: "abc1234" }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      ),
+    );
+    vi.stubGlobal("fetch", fetcher);
+
+    await api.healthz();
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher.mock.calls[0][0]).toBe("/healthz");
+  });
+});
