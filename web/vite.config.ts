@@ -36,6 +36,7 @@ export default defineConfig(({ mode }) => ({
     sourcemap: process.env.VITE_SOURCEMAP === "true",
   },
   test: {
+    include: ["src/**/*.test.{ts,tsx}"],
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
     globals: true,

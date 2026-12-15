@@ -14,6 +14,8 @@ dist/
 coverage/
 **/coverage/
 *.tsbuildinfo
+web/playwright-report/
+web/test-results/
 
 # Go
 bin/

@@ -59,3 +59,24 @@ func TestSummarize(t *testing.T) {
 		t.Fatalf("rates = %+v", got)
 	}
 }
+
+func TestAggregateRequiresAllThreeCompletedAndTopOne(t *testing.T) {
+	row := Aggregate("bad-env", "环境变量", []Attempt{
+		{Run: 1, IncidentID: "inc-1", RuleRank: 1, RuleTop1: true, RuleTop3: true, AgentRank: 1, AgentTop1: true, AgentTop3: true, AgentMS: 1000, ToolCalls: 2, Status: "completed"},
+		{Run: 2, IncidentID: "inc-2", RuleRank: 1, RuleTop1: true, RuleTop3: true, AgentRank: 1, AgentTop1: true, AgentTop3: true, AgentMS: 3000, ToolCalls: 4, Status: "completed"},
+		{Run: 3, IncidentID: "inc-3", RuleRank: 2, RuleTop1: false, RuleTop3: true, AgentRank: 1, AgentTop1: true, AgentTop3: true, AgentMS: 5000, ToolCalls: 6, Status: "aborted", Error: "tool limit"},
+	})
+	if row.RuleTop1 || !row.RuleTop3 || row.AgentTop1 || row.AgentTop3 {
+		t.Fatalf("aggregated result = %+v", row)
+	}
+	if row.AgentMS != 3000 || row.ToolCalls != 4 {
+		t.Fatalf("aggregated measurements = %+v", row)
+	}
+	if row.Error != "run 3: tool limit" {
+		t.Fatalf("aggregated error = %q", row.Error)
+	}
+	summary := Summarize([]Row{row})
+	if summary.Attempts != 3 || summary.Aborted != 1 || summary.AgentTop1 != 0 {
+		t.Fatalf("summary = %+v", summary)
+	}
+}

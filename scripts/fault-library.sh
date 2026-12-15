@@ -51,6 +51,8 @@ kafka-lag	消费者暂停导致 Kafka 消费积压	sh scripts/fault-library.sh i
 api-errors	MySQL Service 指向错误端口导致 API 数据库报错	sh scripts/fault-library.sh inject api-errors	sh scripts/fault-library.sh recover api-errors
 oom-killed	容器内存超限被 OOMKilled	sh scripts/fault-library.sh inject oom-killed	sh scripts/fault-library.sh recover oom-killed
 node-disk-pressure	节点磁盘压力触发驱逐风险	sh scripts/fault-library.sh inject node-disk-pressure	sh scripts/fault-library.sh recover node-disk-pressure
+pvc-nearly-full	PVC 用量接近容量上限	sh scripts/fault-library.sh inject pvc-nearly-full	sh scripts/fault-library.sh recover pvc-nearly-full
+crashloop-no-alert	未配置告警的 CrashLoop 只能靠巡检发现	sh scripts/fault-library.sh inject crashloop-no-alert	sh scripts/fault-library.sh recover crashloop-no-alert
 EOF
 }
 
@@ -100,13 +102,22 @@ recover_api_errors() {
   if ! k -n middleware get service mysql >/dev/null 2>&1; then
     return 0
   fi
+  current_port=$(k -n middleware get service mysql -o json 2>/dev/null | jq -r '.spec.ports[0].targetPort // empty' || true)
   target_port=$(k -n middleware get service mysql -o json 2>/dev/null | jq -r '.metadata.annotations["fault-library/original-target-port"] // empty' || true)
   if [ -z "$target_port" ]; then
     target_port=mysql
   fi
+  if [ "$current_port" = "$target_port" ] && [ -z "$(k -n middleware get service mysql -o json 2>/dev/null | jq -r '.metadata.annotations["fault-library/original-target-port"] // empty' || true)" ]; then
+    return 0
+  fi
   k -n middleware patch service mysql --type=json \
     -p "[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":\"$target_port\"}]" >/dev/null
   k -n middleware annotate service mysql fault-library/original-target-port- >/dev/null 2>&1 || true
+  k -n business rollout restart deployment/order-web-api deployment/order-worker >/dev/null
+  k -n business delete pod -l app.kubernetes.io/name=order-web-api --ignore-not-found >/dev/null 2>&1 || true
+  k -n business delete pod -l app.kubernetes.io/name=order-worker --ignore-not-found >/dev/null 2>&1 || true
+  wait_deployment business order-web-api 180s
+  wait_deployment business order-worker 180s
 }
 
 recover_oom_killed() {
@@ -115,6 +126,15 @@ recover_oom_killed() {
 
 recover_node_disk_pressure() {
   k -n business delete event fault-node-disk-pressure-k8s-worker2 --ignore-not-found >/dev/null 2>&1 || true
+}
+
+recover_pvc_nearly_full() {
+  k -n business delete deployment fault-pvc-nearly-full --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  k -n business delete pvc fault-pvc-nearly-full --ignore-not-found --wait=true >/dev/null 2>&1 || true
+}
+
+recover_crashloop_no_alert() {
+  k -n business delete deployment fault-crashloop-no-alert --ignore-not-found --wait=true >/dev/null 2>&1 || true
 }
 
 inject_bad_env() {
@@ -179,6 +199,9 @@ inject_api_errors() {
   k -n middleware annotate service mysql "fault-library/original-target-port=$target_port" --overwrite >/dev/null
   k -n middleware patch service mysql --type=json \
     -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":3307}]' >/dev/null
+  k -n business rollout restart deployment/order-web-api deployment/order-worker >/dev/null
+  k -n business delete pod -l app.kubernetes.io/name=order-web-api --ignore-not-found >/dev/null 2>&1 || true
+  k -n business delete pod -l app.kubernetes.io/name=order-worker --ignore-not-found >/dev/null 2>&1 || true
 }
 
 inject_oom_killed() {
@@ -188,6 +211,49 @@ inject_oom_killed() {
 inject_node_disk_pressure() {
   k -n business delete event fault-node-disk-pressure-k8s-worker2 --ignore-not-found >/dev/null 2>&1 || true
   k apply -f "$chaos_dir/fault-node-disk-pressure-event.yaml" >/dev/null
+}
+
+wait_pvc_filled() {
+  index=0
+  while [ "$index" -lt 120 ]; do
+    size=$(k -n business exec deployment/fault-pvc-nearly-full -- sh -c 'wc -c < /data/fill 2>/dev/null || echo 0' 2>/dev/null | tr -d '[:space:]' || true)
+    if [ "${size:-0}" -ge 220000000 ]; then
+      return 0
+    fi
+    index=$((index + 1))
+    sleep 2
+  done
+  echo "PVC data fill did not reach 220 MB" >&2
+  return 1
+}
+
+inject_pvc_nearly_full() {
+  k apply -f "$chaos_dir/fault-pvc-nearly-full.yaml" >/dev/null
+  wait_deployment business fault-pvc-nearly-full
+  wait_pvc_filled
+}
+
+wait_crashloop_backoff() {
+  index=0
+  while [ "$index" -lt 120 ]; do
+    state=$(k -n business get pods -l app.kubernetes.io/name=fault-crashloop-no-alert -o json 2>/dev/null |
+      jq -r '.items[0].status.containerStatuses[0] | [(.restartCount // 0), (.state.waiting.reason // ""), (.state.terminated.exitCode // "")] | @tsv' 2>/dev/null || true)
+    restarts=$(printf '%s\n' "$state" | cut -f1)
+    reason=$(printf '%s\n' "$state" | cut -f2)
+    exit_code=$(printf '%s\n' "$state" | cut -f3)
+    if [ "$reason" = "CrashLoopBackOff" ] || { [ "$restarts" -ge 1 ] && [ -n "$exit_code" ] && [ "$exit_code" -ne 0 ]; }; then
+      return 0
+    fi
+    index=$((index + 1))
+    sleep 2
+  done
+  echo "fault-crashloop-no-alert did not enter CrashLoopBackOff" >&2
+  return 1
+}
+
+inject_crashloop_no_alert() {
+  k apply -f "$chaos_dir/fault-crashloop-no-alert.yaml" >/dev/null
+  wait_crashloop_backoff
 }
 
 inject_fault() {
@@ -201,6 +267,8 @@ inject_fault() {
     api-errors) inject_api_errors ;;
     oom-killed) inject_oom_killed ;;
     node-disk-pressure) inject_node_disk_pressure ;;
+    pvc-nearly-full) inject_pvc_nearly_full ;;
+    crashloop-no-alert) inject_crashloop_no_alert ;;
     *) echo "unknown fault: $1" >&2; return 2 ;;
   esac
 }
@@ -216,6 +284,8 @@ recover_fault() {
     api-errors) recover_api_errors ;;
     oom-killed) recover_oom_killed ;;
     node-disk-pressure) recover_node_disk_pressure ;;
+    pvc-nearly-full) recover_pvc_nearly_full ;;
+    crashloop-no-alert) recover_crashloop_no_alert ;;
     *) echo "unknown fault: $1" >&2; return 2 ;;
   esac
 }
@@ -231,6 +301,8 @@ status_fault() {
     api-errors) k -n middleware get service mysql -o wide ;;
     oom-killed) k -n business get deployment fault-oom -o wide ;;
     node-disk-pressure) k -n business get event fault-node-disk-pressure-k8s-worker2 -o wide ;;
+    pvc-nearly-full) k -n business get deployment fault-pvc-nearly-full persistentvolumeclaim/fault-pvc-nearly-full -o wide ;;
+    crashloop-no-alert) k -n business get deployment fault-crashloop-no-alert -o wide ;;
     *) echo "unknown fault: $1" >&2; return 2 ;;
   esac
 }

@@ -72,7 +72,10 @@ fault-library:
 	sh scripts/fault-library.sh list
 
 fault-score:
-	sh scripts/fault-score.sh $(if $(filter-out all,$(FAULTS)),--faults $(FAULTS),)
+	sh scripts/fault-score.sh --reset --trigger-inspections $(if $(filter-out all,$(FAULTS)),--faults $(FAULTS),)
+
+e2e-smoke:
+	sh scripts/e2e-smoke.sh $(if $(filter-out all,$(SCENARIOS)),--grep $(SCENARIOS),)
 
 smoke:
 	sh scripts/smoke-auth.sh

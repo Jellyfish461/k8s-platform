@@ -27,6 +27,8 @@ type faultCase struct {
 	Workloads     []string
 	Signals       []string
 	Nodes         []string
+	Texts         []string
+	WaitSignals   []string
 }
 
 var faultCases = []faultCase{
@@ -51,8 +53,9 @@ var faultCases = []faultCase{
 	{
 		ID: "hpa-downscale", StandardCause: "HPA 上限被下调导致副本不足",
 		Keywords: []string{"HPA", "HorizontalPodAutoscaler", "副本"}, Namespaces: []string{"business"},
-		Workloads: []string{"fault-hpa"},
-		Signals:   []string{"FaultHPAReplicasLow"},
+		Workloads:   []string{"fault-hpa"},
+		Signals:     []string{"FaultHPAReplicasLow"},
+		WaitSignals: []string{"FaultHPAReplicasLow"},
 	},
 	{
 		ID: "mysql-slow", StandardCause: "MySQL 慢查询拖慢数据库",
@@ -68,8 +71,9 @@ var faultCases = []faultCase{
 	{
 		ID: "api-errors", StandardCause: "MySQL Service 指向错误端口导致 API 数据库报错",
 		Keywords: []string{"MySQL", "端口", "数据库"}, Namespaces: []string{"business"},
-		Workloads: []string{"order-web-api", "order-worker", "order-system"},
-		Signals:   []string{"OrderDatabaseErrorRateHigh"},
+		Workloads:   []string{"order-web-api", "order-worker", "order-system"},
+		Signals:     []string{"OrderDatabaseErrorRateHigh"},
+		WaitSignals: []string{"OrderDatabaseErrorRateHigh"},
 	},
 	{
 		ID: "oom-killed", StandardCause: "容器内存超限被 OOMKilled",
@@ -80,22 +84,44 @@ var faultCases = []faultCase{
 	{
 		ID: "node-disk-pressure", StandardCause: "节点磁盘压力触发驱逐风险",
 		Keywords: []string{"磁盘", "DiskPressure", "存储"},
-		Nodes:    []string{"k8s-worker2"},
 		Signals:  []string{"NodeHasDiskPressure", "KubeNodeDiskPressure", "NodeFilesystemAlmostOutOfSpace"},
+	},
+	{
+		ID: "pvc-nearly-full", StandardCause: "PVC 用量接近容量上限，业务数据卷即将写满",
+		Keywords: []string{"PVC", "容量", "数据卷"},
+		Signals:  []string{"cluster.pvc_used_percent", "PVC 用量"},
+	},
+	{
+		ID: "crashloop-no-alert", StandardCause: "未配置告警的 CrashLoop 只能靠巡检发现",
+		Keywords: []string{"CrashLoop", "退出", "崩溃"},
+		Signals:  []string{"cluster.crashloop_workloads", "CrashLoopBackOff 工作负载"},
+		Texts:    []string{"fault-crashloop-no-alert"},
 	},
 }
 
 func (c faultCase) matches(detail store.IncidentDetail) bool {
-	if len(c.Namespaces) > 0 && !namespaceMatches(c.Namespaces, detail) {
+	textMatched := false
+	if len(c.Texts) > 0 && !textMatches(c.Texts, detail) {
 		return false
 	}
-	if contains(c.Workloads, detail.Incident.Workload) || contains(c.Nodes, detail.Incident.Node) {
+	if len(c.Texts) > 0 {
+		textMatched = true
+	}
+	locationMatched := contains(c.Workloads, detail.Incident.Workload) ||
+		contains(c.Nodes, detail.Incident.Node)
+	for _, signal := range detail.Signals {
+		if contains(c.Workloads, signal.Workload) || contains(c.Nodes, signal.Node) {
+			locationMatched = true
+			break
+		}
+	}
+	if len(c.Namespaces) > 0 && !namespaceMatches(c.Namespaces, detail) && !locationMatched {
+		return false
+	}
+	if locationMatched || textMatched {
 		return true
 	}
 	for _, signal := range detail.Signals {
-		if contains(c.Workloads, signal.Workload) || contains(c.Nodes, signal.Node) {
-			return true
-		}
 		if contains(c.Signals, signal.Name) {
 			return true
 		}
@@ -106,6 +132,23 @@ func (c faultCase) matches(detail store.IncidentDetail) bool {
 		}
 		if contains(c.Workloads, signal.Labels["workload"]) {
 			return true
+		}
+	}
+	return false
+}
+
+func textMatches(texts []string, detail store.IncidentDetail) bool {
+	for _, text := range texts {
+		if text == "" {
+			continue
+		}
+		if strings.Contains(detail.Incident.Title, text) {
+			return true
+		}
+		for _, signal := range detail.Signals {
+			if strings.Contains(signal.Message, text) {
+				return true
+			}
 		}
 	}
 	return false
@@ -238,6 +281,9 @@ func (client *apiClient) triggerInspections(ctx context.Context) error {
 	}
 	defer func() { _ = response.Body.Close() }()
 	payload, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if response.StatusCode == http.StatusConflict {
+		return nil
+	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return fmt.Errorf("trigger inspections returned %s: %s", response.Status, strings.TrimSpace(string(payload)))
 	}
@@ -273,9 +319,6 @@ func (client *apiClient) startAgentRun(ctx context.Context, detail store.Inciden
 		"mode":        "diagnose",
 		"prompt":      prompt,
 		"incident_id": detail.Incident.ID,
-	}
-	if client.clusterTarget != "" {
-		body["scope"] = map[string]string{"target_id": client.clusterTarget}
 	}
 	err := client.do(ctx, http.MethodPost, "/api/v1/runs", nil, body, &run)
 	return run, err
@@ -324,20 +367,29 @@ func waitIncident(
 	item faultCase,
 	before map[string]struct{},
 	start time.Time,
+	trigger func() error,
+	triggerInterval time.Duration,
 	timeout, interval time.Duration,
 ) (store.IncidentDetail, error) {
 	deadline := time.Now().Add(timeout)
-	from := start.Add(-5 * time.Second)
+	freshAfter := start.Add(-5 * time.Second)
+	lastTrigger := time.Time{}
 	for {
-		page, err := client.listIncidents(ctx, from)
+		if trigger != nil && (lastTrigger.IsZero() || time.Since(lastTrigger) >= triggerInterval) {
+			_ = trigger()
+			lastTrigger = time.Now()
+		}
+		page, err := client.listIncidents(ctx, time.Time{})
 		if err != nil {
 			return store.IncidentDetail{}, err
 		}
 		for _, incident := range page.Items {
-			if _, existed := before[incident.ID]; existed {
-				continue
-			}
-			if incident.OpenedAt.Before(start.Add(-5 * time.Second)) {
+			_, existed := before[incident.ID]
+			if existed {
+				if incident.LastSignalAt.Before(freshAfter) {
+					continue
+				}
+			} else if incident.OpenedAt.Before(freshAfter) {
 				continue
 			}
 			detail, err := client.getIncident(ctx, incident.ID)
@@ -354,6 +406,50 @@ func waitIncident(
 		select {
 		case <-ctx.Done():
 			return store.IncidentDetail{}, ctx.Err()
+		case <-time.After(interval):
+		}
+	}
+}
+
+func waitSignalsResolved(
+	ctx context.Context,
+	client *apiClient,
+	incidentID string,
+	signalNames []string,
+	timeout, interval time.Duration,
+) error {
+	if strings.TrimSpace(incidentID) == "" || len(signalNames) == 0 {
+		return nil
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		detail, err := client.getIncident(ctx, incidentID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		matched := false
+		active := false
+		for _, signal := range detail.Signals {
+			if !contains(signalNames, signal.Name) {
+				continue
+			}
+			matched = true
+			if !strings.EqualFold(strings.TrimSpace(signal.Status), "resolved") {
+				active = true
+			}
+		}
+		if !matched || !active {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out waiting for %s to resolve", strings.Join(signalNames, ", "))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-time.After(interval):
 		}
 	}
@@ -383,26 +479,27 @@ func durationMS(start, end time.Time) int64 {
 	return end.Sub(start).Milliseconds()
 }
 
-func scoreFault(
+func scoreAttempt(
 	ctx context.Context,
 	client *apiClient,
 	item faultCase,
 	options options,
-) evaluation.Row {
-	row := evaluation.Row{Fault: item.ID, StandardCause: item.StandardCause}
+	runNumber int,
+) evaluation.Attempt {
+	attempt := evaluation.Attempt{Run: runNumber}
 	if err := runFaultScript(ctx, options.faultScript, "recover", item.ID); err != nil {
-		row.Error = err.Error()
-		return row
+		attempt.Error = err.Error()
+		return attempt
 	}
 	beforePage, err := client.listIncidents(ctx, time.Time{})
 	if err != nil {
-		row.Error = err.Error()
-		return row
+		attempt.Error = err.Error()
+		return attempt
 	}
 	start := time.Now().UTC()
 	if err := runFaultScript(ctx, options.faultScript, "inject", item.ID); err != nil {
-		row.Error = err.Error()
-		return row
+		attempt.Error = err.Error()
+		return attempt
 	}
 	defer func() {
 		recoverCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -412,62 +509,64 @@ func scoreFault(
 			_ = resetIncidents(recoverCtx, client)
 		}
 	}()
+	var trigger func() error
 	if options.triggerInspections && strings.TrimSpace(options.internalToken) != "" {
-		if err := client.triggerInspections(ctx); err != nil {
-			row.Error = appendError(row.Error, "trigger inspections: "+err.Error())
+		trigger = func() error {
+			return client.triggerInspections(ctx)
 		}
 	}
 
 	detail, err := waitIncident(
-		ctx, client, item, existingIncidentIDs(beforePage), start,
+		ctx, client, item, existingIncidentIDs(beforePage), start, trigger, 30*time.Second,
 		options.incidentTimeout, options.pollInterval,
 	)
 	if err != nil {
-		row.Error = appendError(row.Error, err.Error())
-		return row
+		attempt.Error = appendError(attempt.Error, err.Error())
+		return attempt
 	}
-	row.IncidentID = detail.Incident.ID
+	attempt.IncidentID = detail.Incident.ID
 
 	if diagnosis := latestDiagnosis(detail.Diagnoses, "rules"); diagnosis != nil {
 		ranking := evaluation.MatchCause(diagnosis.RootCauses, item.Keywords)
-		row.RuleRank = ranking.Rank
-		row.RuleTop1 = ranking.Top1
-		row.RuleTop3 = ranking.Top3
-		row.RuleMS = durationMS(detail.Incident.OpenedAt, diagnosis.CreatedAt)
+		attempt.RuleRank = ranking.Rank
+		attempt.RuleTop1 = ranking.Top1
+		attempt.RuleTop3 = ranking.Top3
+		attempt.RuleMS = durationMS(detail.Incident.OpenedAt, diagnosis.CreatedAt)
 	}
 	if options.skipAgent {
-		return row
+		return attempt
 	}
 
 	run, err := client.startAgentRun(ctx, detail)
 	if err != nil {
-		row.Error = appendError(row.Error, "agent start: "+err.Error())
-		return row
+		attempt.Error = appendError(attempt.Error, "agent start: "+err.Error())
+		return attempt
 	}
 	run, err = waitRun(ctx, client, run, options.agentTimeout, options.pollInterval)
+	attempt.Status = run.Status
 	if err != nil {
-		row.Error = appendError(row.Error, "agent run: "+err.Error())
-		return row
+		attempt.Error = appendError(attempt.Error, "agent run: "+err.Error())
+		return attempt
 	}
 	detail, err = client.getIncident(ctx, detail.Incident.ID)
 	if err != nil {
-		row.Error = appendError(row.Error, "reload incident: "+err.Error())
-		return row
+		attempt.Error = appendError(attempt.Error, "reload incident: "+err.Error())
+		return attempt
 	}
-	if diagnosis := diagnosisForRun(detail.Diagnoses, run); diagnosis != nil {
+	if diagnosis := diagnosisForRun(detail.Diagnoses, run); diagnosis != nil && run.Status == "completed" {
 		ranking := evaluation.MatchCause(diagnosis.RootCauses, item.Keywords)
-		row.AgentRank = ranking.Rank
-		row.AgentTop1 = ranking.Top1
-		row.AgentTop3 = ranking.Top3
+		attempt.AgentRank = ranking.Rank
+		attempt.AgentTop1 = ranking.Top1
+		attempt.AgentTop3 = ranking.Top3
 	}
 	startedAt := run.StartedAt
 	if startedAt == nil {
 		startedAt = &run.CreatedAt
 	}
 	if run.FinishedAt != nil {
-		row.AgentMS = durationMS(*startedAt, *run.FinishedAt)
+		attempt.AgentMS = durationMS(*startedAt, *run.FinishedAt)
 	}
-	row.ToolCalls = run.ToolCallCount
+	attempt.ToolCalls = run.ToolCallCount
 	if run.Status != "completed" {
 		message := run.Error
 		if message == "" {
@@ -476,9 +575,9 @@ func scoreFault(
 		if message == "" {
 			message = "status " + run.Status
 		}
-		row.Error = appendError(row.Error, "agent: "+message)
+		attempt.Error = appendError(attempt.Error, "agent: "+message)
 	}
-	return row
+	return attempt
 }
 
 func appendError(current, next string) string {
@@ -590,20 +689,41 @@ func resetIncidents(ctx context.Context, client *apiClient) error {
 	}
 }
 
-func printTable(rows []evaluation.Row, summary evaluation.Summary) {
-	fmt.Println("| 故障 | 规则首位 | 规则前三 | 规则排名 | 规则耗时 | Agent 首位 | Agent 前三 | Agent 排名 | Agent 耗时 | 工具调用 | 备注 |")
-	fmt.Println("|---|---|---|---|---|---|---|---|---|---|---|")
-	for _, row := range rows {
-		note := row.Error
-		if note == "" && row.IncidentID != "" {
-			note = row.IncidentID
+func resetFaults(ctx context.Context, script string) error {
+	for _, item := range faultCases {
+		if err := runFaultScript(ctx, script, "recover", item.ID); err != nil {
+			return fmt.Errorf("reset %s: %w", item.ID, err)
 		}
-		fmt.Printf("| `%s` | %s | %s | %d | %dms | %s | %s | %d | %dms | %d | %s |\n",
-			row.Fault, yesNo(row.RuleTop1), yesNo(row.RuleTop3), row.RuleRank, row.RuleMS,
-			yesNo(row.AgentTop1), yesNo(row.AgentTop3), row.AgentRank, row.AgentMS, row.ToolCalls, note)
 	}
-	fmt.Printf("\n总计 %d 条；规则首位 %d/%d（%.0f%%），前三 %d/%d（%.0f%%）；Agent 首位 %d/%d（%.0f%%），前三 %d/%d（%.0f%%）。\n",
-		summary.Total,
+	return nil
+}
+
+func printTable(rows []evaluation.Row, summary evaluation.Summary) {
+	fmt.Println("| 故障 | 次数 | Agent 状态 | 规则首位 | 规则前三 | 规则排名 | 规则耗时 | Agent 首位 | Agent 前三 | Agent 排名 | Agent 耗时 | 工具调用 | 备注 |")
+	fmt.Println("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+	for _, row := range rows {
+		if len(row.Attempts) == 0 {
+			fmt.Printf("| `%s` | 0 | - | - | - | - | - | - | - | - | - | - | %s |\n", row.Fault, row.Error)
+			continue
+		}
+		for _, attempt := range row.Attempts {
+			note := attempt.Error
+			if note == "" && attempt.IncidentID != "" {
+				note = attempt.IncidentID
+			}
+			status := attempt.Status
+			if status == "" {
+				status = "-"
+			}
+			fmt.Printf("| `%s` | %d | %s | %s | %s | %d | %dms | %s | %s | %d | %dms | %d | %s |\n",
+				row.Fault, attempt.Run, status,
+				yesNo(attempt.RuleTop1), yesNo(attempt.RuleTop3), attempt.RuleRank, attempt.RuleMS,
+				yesNo(attempt.AgentTop1), yesNo(attempt.AgentTop3), attempt.AgentRank, attempt.AgentMS, attempt.ToolCalls, note)
+		}
+	}
+	fmt.Printf("\n总计 %d 条，%d 次运行；意外中止 %d 次。每条 3 次全部命中才计入通过。\n",
+		summary.Total, summary.Attempts, summary.Aborted)
+	fmt.Printf("规则首位 %d/%d（%.0f%%），前三 %d/%d（%.0f%%）；Agent 首位 %d/%d（%.0f%%），前三 %d/%d（%.0f%%）。\n",
 		summary.RuleTop1, summary.Total, summary.RuleTop1Rate*100,
 		summary.RuleTop3, summary.Total, summary.RuleTop3Rate*100,
 		summary.AgentTop1, summary.Total, summary.AgentTop1Rate*100,
@@ -657,6 +777,10 @@ func main() {
 	}
 	client.resolveClusterTarget(ctx)
 	if opts.reset {
+		if err := resetFaults(ctx, opts.faultScript); err != nil {
+			fmt.Fprintln(os.Stderr, "reset faults failed:", err)
+			os.Exit(1)
+		}
 		if err := resetIncidents(ctx, client); err != nil {
 			fmt.Fprintln(os.Stderr, "reset incidents failed:", err)
 			os.Exit(1)
@@ -664,12 +788,25 @@ func main() {
 	}
 	rows := make([]evaluation.Row, 0, len(cases))
 	for _, item := range cases {
-		row := scoreFault(ctx, client, item, opts)
-		rows = append(rows, row)
-		if !opts.jsonOutput {
-			fmt.Fprintf(os.Stderr, "%s: incident=%s rule=%d agent=%d tool_calls=%d err=%s\n",
-				row.Fault, row.IncidentID, row.RuleRank, row.AgentRank, row.ToolCalls, row.Error)
+		attempts := make([]evaluation.Attempt, 0, 3)
+		previousIncidentID := ""
+		for runNumber := 1; runNumber <= 3; runNumber++ {
+			if runNumber > 1 {
+				if err := waitSignalsResolved(ctx, client, previousIncidentID, item.WaitSignals, 8*time.Minute, opts.pollInterval); err != nil {
+					fmt.Fprintf(os.Stderr, "%s wait clear before run %d: %v\n", item.ID, runNumber, err)
+				}
+			}
+			attempt := scoreAttempt(ctx, client, item, opts, runNumber)
+			attempts = append(attempts, attempt)
+			previousIncidentID = attempt.IncidentID
+			if !opts.jsonOutput {
+				fmt.Fprintf(os.Stderr, "%s run %d: incident=%s rule=%d agent=%d status=%s tool_calls=%d err=%s\n",
+					item.ID, runNumber, attempt.IncidentID, attempt.RuleRank, attempt.AgentRank,
+					attempt.Status, attempt.ToolCalls, attempt.Error)
+			}
 		}
+		row := evaluation.Aggregate(item.ID, item.StandardCause, attempts)
+		rows = append(rows, row)
 	}
 	summary := evaluation.Summarize(rows)
 	if opts.jsonOutput {

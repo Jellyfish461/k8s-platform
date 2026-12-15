@@ -16,6 +16,8 @@
 | `api-errors` | MySQL Service 指向错误端口导致 API 数据库报错 | `sh scripts/fault-library.sh inject api-errors` | `sh scripts/fault-library.sh recover api-errors` |
 | `oom-killed` | 容器内存超限被 OOMKilled | `sh scripts/fault-library.sh inject oom-killed` | `sh scripts/fault-library.sh recover oom-killed` |
 | `node-disk-pressure` | 节点磁盘压力触发驱逐风险 | `sh scripts/fault-library.sh inject node-disk-pressure` | `sh scripts/fault-library.sh recover node-disk-pressure` |
+| `pvc-nearly-full` | PVC 用量接近容量上限 | `sh scripts/fault-library.sh inject pvc-nearly-full` | `sh scripts/fault-library.sh recover pvc-nearly-full` |
+| `crashloop-no-alert` | 未配置告警的 CrashLoop 只能靠巡检发现 | `sh scripts/fault-library.sh inject crashloop-no-alert` | `sh scripts/fault-library.sh recover crashloop-no-alert` |
 
 ## 安全约束
 
@@ -27,6 +29,12 @@
   `performance_schema` 摘要，避免污染下一次评测。
 - `kafka-lag`、`api-errors` 会改动现有订单系统工作负载/Service，注入前把原始副本数或
   `targetPort` 记录在对象注解里，恢复时写回并移除注解。
+- `api-errors` 改坏 MySQL Service 后会主动重启并重建订单 API 与 worker Pod，避免旧连接池
+  掩盖故障；恢复时先恢复 Service，再重建工作负载并等待滚动收敛。
+- `pvc-nearly-full` 只使用 `business` 下 256Mi 的临时 PVC，在 `k8s-worker2` 写入 235Mi
+  后由巡检读取真实 kubelet 容量指标；恢复时删除工作负载与 PVC。
+- `crashloop-no-alert` 只创建会退出失败的 Deployment，不创建额外告警规则，用来验证
+  Kubernetes Warning 事件与 CrashLoop 巡检发现链路。
 
 ## 查看状态
 
