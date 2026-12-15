@@ -334,7 +334,7 @@ func objectActor(meta metav1.Object) string {
 		}
 		at := time.Time{}
 		if field.Time != nil {
-			at = field.Time.Time.UTC()
+			at = field.Time.UTC()
 		}
 		if best == "" || at.After(bestAt) || (at.Equal(bestAt) && manager < best) {
 			best = manager
