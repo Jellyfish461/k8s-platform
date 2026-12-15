@@ -4,9 +4,9 @@
 
 **Blocked by:** 16, 18
 
-**Status:** ready-for-human
+**Status:** done
 
-- [ ] 演示 #2 在运维机部署形态下跑通，记录进 `docs/DEMO.md`（待用户授权部署后现场验收；`docs/DEMO.md` 已补验收步骤）
+- [x] 演示 #2 在运维机部署形态下完整跑通，记录进 `docs/DEMO.md`
 - [x] 一键诊断运行中工具卡片实时出现；结束后故障详情出现 Agent 诊断（根因候选、已执行步骤、处置提议、摘要），状态为 diagnosed
 - [x] diagnose 模式下写入工具对 LLM 不可见（tools/list 不含）；即使直接调用，mcp-server 因 mode 拒绝并记录一条失败操作
 - [x] 假 LLM 第一次返回非法 JSON、第二次合法 → 最终有 Agent 诊断；两次都非法 → 故障有明确的“诊断失败”提示而非空白
@@ -17,3 +17,4 @@
 
 - 2026-12-09 14:55 +08:00: 仓库已推送（https://github.com/Jellyfish461/k8s-platform），可按 `docs/agents/issue-tracker.md` 末节切换到 GitHub Issues。
 - 2026-12-09 22:25 +08:00: 实现完成。MCP 新增 `get_resource` / `describe_resource`，diagnose 模式保持 Agent 隐藏与服务端拒绝双重护栏；一键诊断注入信号、规则诊断、时间线、目标 / 命名空间与 kb_refs（ticket 25 前正文可为空）。Agent 最终 JSON 非法时重试一次，仍失败则发出明确失败事件；合法结果由 platform upsert 为 source=agent 诊断并关联 run。诊断步骤保存 operation_id / tool_call_id，platform 校验对应操作存在、工具一致且关联当前故障。假 LLM 重试 E2E、MCP 资源与模式拒绝测试、API 写回 / 失败测试已通过。未执行 `make deploy`，未改动任何既有 VM；唯一遗留是运维机现场演示，待用户授权部署后按 `docs/DEMO.md` Ticket 19 小节验收。
+- 2026-12-15 10:48 +08:00: 运维机现场验收完成，部署提交 `b83e1fe`。在故障 `inc-20261215-0b488a42` 上执行页面同款长中文提示的一键诊断运行 `run-20261215-32ab56de`：SSE 实时出现只读工具卡片并最终完成，写回 Agent 诊断 `diag-20261215-769d6ef9`（2 条根因候选、2 条步骤、3 条处置提议），规则诊断 `diag-20261215-0099b949` 同时保留。`steps_taken` 的 `op-20261215-488b47fe`、`op-20261215-c4fccd03` 已核对存在、工具一致且关联当前故障；分步截图已写入 `docs/DEMO.md`。
