@@ -149,13 +149,23 @@ case "$*" in
         *) exit 1 ;;
       esac
     fi
-    replicas=${CURRENT_REPLICAS:-1}
+    if [ -f "$SERVICE_STATE/worker_replicas" ]; then
+      replicas=$(cat "$SERVICE_STATE/worker_replicas")
+    else
+      replicas=${CURRENT_REPLICAS:-1}
+    fi
     status_replicas=$replicas
     if [ -f "$SERVICE_STATE/worker_scaled_zero" ]; then
       status_replicas=0
     fi
-    if [ -n "${ORIGINAL_REPLICAS:-}" ]; then
-      printf '{"metadata":{"annotations":{"fault-library/original-replicas":"%s"}},"spec":{"replicas":%s},"status":{"replicas":%s}}\n' "$ORIGINAL_REPLICAS" "$replicas" "$status_replicas"
+    original_replicas=
+    if [ -f "$SERVICE_STATE/worker_original_replicas" ]; then
+      original_replicas=$(cat "$SERVICE_STATE/worker_original_replicas")
+    elif [ -n "${ORIGINAL_REPLICAS:-}" ]; then
+      original_replicas=$ORIGINAL_REPLICAS
+    fi
+    if [ -n "$original_replicas" ]; then
+      printf '{"metadata":{"annotations":{"fault-library/original-replicas":"%s"}},"spec":{"replicas":%s},"status":{"replicas":%s}}\n' "$original_replicas" "$replicas" "$status_replicas"
     else
       printf '{"metadata":{"annotations":{}},"spec":{"replicas":%s},"status":{"replicas":%s}}\n' "$replicas" "$status_replicas"
     fi
@@ -166,8 +176,14 @@ case "$*" in
     fi
     for arg in "$@"; do
       case "$arg" in
-        --replicas=0) printf '1' > "$SERVICE_STATE/worker_scaled_zero" ;;
-        --replicas=*) rm -f "$SERVICE_STATE/worker_scaled_zero" ;;
+        --replicas=0)
+          printf '0' > "$SERVICE_STATE/worker_replicas"
+          printf '1' > "$SERVICE_STATE/worker_scaled_zero"
+          ;;
+        --replicas=*)
+          printf '%s' "${arg#--replicas=}" > "$SERVICE_STATE/worker_replicas"
+          rm -f "$SERVICE_STATE/worker_scaled_zero"
+          ;;
       esac
     done
     ;;
@@ -177,6 +193,16 @@ case "$*" in
     fi
     ;;
   *"annotate deployment order-worker"*)
+    for arg in "$@"; do
+      case "$arg" in
+        fault-library/original-replicas-)
+          rm -f "$SERVICE_STATE/worker_original_replicas"
+          ;;
+        fault-library/original-replicas=*)
+          printf '%s' "${arg#*=}" > "$SERVICE_STATE/worker_original_replicas"
+          ;;
+      esac
+    done
     ;;
 esac
 exit 0
@@ -269,7 +295,8 @@ test_kafka_recovery_waits_for_rollout() {
 
   reset_case
   run_fault recover kafka-lag >/dev/null
-  assert_contains "$KUBECTL_LOG" 'scale deployment order-worker --replicas=1' 'kafka recovery defaults to one replica'
+  assert_not_contains "$KUBECTL_LOG" 'scale deployment order-worker' 'kafka recovery is a no-op without an annotation'
+  assert_not_contains "$KUBECTL_LOG" 'rollout status deployment/order-worker' 'kafka recovery skips rollout wait without an annotation'
 
   reset_case
   export SCENARIO=deployment-missing
@@ -278,6 +305,7 @@ test_kafka_recovery_waits_for_rollout() {
 
   reset_case
   export SCENARIO=rollout-fail
+  export ORIGINAL_REPLICAS=2
   if run_fault recover kafka-lag >/dev/null 2>&1; then
     fail 'kafka recovery must fail when rollout does not converge'
   fi
@@ -294,6 +322,12 @@ test_kafka_injection() {
   [ "$annotate_line" -lt "$scale_line" ] || fail 'kafka injection must record replicas before scaling down'
   pods_line=$(line_number 'get pods -l app.kubernetes.io/name=order-worker -o json' "$KUBECTL_LOG")
   [ "$scale_line" -lt "$pods_line" ] || fail 'kafka injection must wait for worker pods to terminate'
+  [ "$(cat "$tmp/state/worker_replicas")" = "0" ] || fail 'kafka injection must scale the worker to zero'
+  [ "$(cat "$tmp/state/worker_original_replicas")" = "2" ] || fail 'kafka injection must preserve the original replica count'
+
+  run_fault recover kafka-lag >/dev/null
+  [ "$(cat "$tmp/state/worker_replicas")" = "2" ] || fail 'kafka recovery must restore the original two replicas'
+  [ ! -f "$tmp/state/worker_original_replicas" ] || fail 'kafka recovery must clear the replica annotation'
 
   reset_case
   export SCENARIO=deployment-missing

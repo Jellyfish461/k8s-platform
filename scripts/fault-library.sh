@@ -176,7 +176,7 @@ recover_kafka_lag() {
   fi
   replicas=$(printf '%s' "$deployment_json" | jq -r --arg key "$replicas_annotation" '.metadata.annotations[$key] // empty')
   if [ -z "$replicas" ]; then
-    replicas=1
+    return 0
   fi
   case "$replicas" in
     *[!0-9]*) echo "invalid original-replicas annotation: $replicas" >&2; return 1 ;;
@@ -311,7 +311,7 @@ kill_order_system_mysql_sessions() {
     return 1
   fi
   attempt=0
-  while [ "$attempt" -lt 5 ]; do
+  while :; do
     if ! processlist=$(
       k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$root_password" mysql -uroot -N -B \
         -e "SELECT ID, HOST FROM information_schema.PROCESSLIST WHERE USER='platform' AND DB='platform'"
@@ -330,6 +330,10 @@ kill_order_system_mysql_sessions() {
       fi
       return 0
     fi
+    if [ "$attempt" -ge 5 ]; then
+      echo "order-system MySQL sessions persisted after kill" >&2
+      return 1
+    fi
     if ! printf '%s\n' "$kill_statements" |
       k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$root_password" mysql -uroot -N -B >/dev/null; then
       echo "failed to kill order-system MySQL sessions" >&2
@@ -338,8 +342,6 @@ kill_order_system_mysql_sessions() {
     attempt=$((attempt + 1))
     sleep 1
   done
-  echo "order-system MySQL sessions persisted after kill" >&2
-  return 1
 }
 
 inject_api_errors() {
