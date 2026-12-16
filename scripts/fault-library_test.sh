@@ -19,13 +19,6 @@ case "$*" in
       exit 1
     fi
     case "$*" in
-      *"jsonpath="*)
-        if [ -f "$SERVICE_STATE/current_port" ]; then
-          cat "$SERVICE_STATE/current_port"
-        else
-          printf '%s\n' mysql
-        fi
-        ;;
       *"-o json"*)
         if [ "$SCENARIO" = "service-read-fail" ]; then
           exit 1
@@ -84,30 +77,30 @@ case "$*" in
       fi
       count=$((count + 1))
       printf '%s' "$count" > "$SERVICE_STATE/endpoint_calls"
+      ready_port=3306
+      if [ -f "$SERVICE_STATE/current_port" ] && [ "$(cat "$SERVICE_STATE/current_port")" = "3307" ]; then
+        ready_port=3307
+      fi
       if [ "$count" -le "${ENDPOINTS_NOT_READY_CALLS:-0}" ]; then
         printf '%s\n' '{"items":[{"ports":[{"port":3306}]}]}'
       else
-        printf '%s\n' '{"items":[{"ports":[{"port":3307}]}]}'
+        printf '{"items":[{"ports":[{"port":%s}]}]}\n' "$ready_port"
       fi
     fi
     ;;
-  *"get pods"*"app.kubernetes.io/name=order-worker"*)
+  *"get pods"*"order-web-api,order-worker"*)
     case "$SCENARIO" in
       pods-list-fail)
         exit 1
         ;;
       no-worker-pods)
-        case "$*" in
-          *"-o json"*) printf '%s\n' '{"items":[]}' ;;
-        esac
+        printf '%s\n' '{"items":[]}'
         ;;
       pods-without-ip)
-        printf '%s\n' '{"items":[{"status":{}}]}'
+        printf '%s\n' '{"items":[{"status":{}},{"status":{}}]}'
         ;;
       *)
-        case "$*" in
-          *"-o json"*) printf '%s\n' '{"items":[{"status":{"podIP":"10.0.0.1"}}]}' ;;
-        esac
+        printf '%s\n' '{"items":[{"metadata":{"labels":{"app.kubernetes.io/name":"order-web-api"}},"status":{"podIP":"192.0.2.10"}},{"metadata":{"labels":{"app.kubernetes.io/name":"order-worker"}},"status":{"podIP":"192.0.2.1"}}]}'
         ;;
     esac
     ;;
@@ -115,16 +108,20 @@ case "$*" in
     if [ "$SCENARIO" = "secret-fail" ]; then
       exit 1
     fi
-    printf 'cm9vdHBhc3M='
+    printf '%s' 'fixture-root' | base64
     ;;
   *"get secret middleware-credentials"*"mysql-password"*)
-    printf 'cGFzc3dvcmQ='
+    printf '%s' 'fixture-user' | base64
     ;;
   *"exec -i mysql-0"*"information_schema.PROCESSLIST"*)
     if [ "$SCENARIO" = "processlist-fail" ]; then
       exit 1
     fi
-    printf '101\t10.0.0.1:54321\n102\t10.0.0.2:54321\n'
+    if [ "$SCENARIO" = "no-sessions" ]; then
+      printf '103\t192.0.2.2:54321\n'
+    else
+      printf '101\t192.0.2.1:54321\n102\t192.0.2.10:54321\n103\t192.0.2.2:54321\n'
+    fi
     ;;
   *"exec -i mysql-0"*)
     if [ "$SCENARIO" = "kill-fail" ]; then
@@ -136,10 +133,11 @@ case "$*" in
     if [ "$SCENARIO" = "deployment-missing" ]; then
       exit 1
     fi
+    replicas=${CURRENT_REPLICAS:-1}
     if [ -n "${ORIGINAL_REPLICAS:-}" ]; then
-      printf '{"metadata":{"annotations":{"fault-library/original-replicas":"%s"}},"spec":{"replicas":0}}\n' "$ORIGINAL_REPLICAS"
+      printf '{"metadata":{"annotations":{"fault-library/original-replicas":"%s"}},"spec":{"replicas":%s}}\n' "$ORIGINAL_REPLICAS" "$replicas"
     else
-      printf '%s\n' '{"metadata":{"annotations":{}},"spec":{"replicas":0}}'
+      printf '{"metadata":{"annotations":{}},"spec":{"replicas":%s}}\n' "$replicas"
     fi
     ;;
   *"get deployment order-worker"*)
@@ -178,7 +176,7 @@ reset_case() {
   : > "$KILL_LOG"
   : > "$SLEEP_LOG"
   export SCENARIO=ok
-  unset ORIGINAL_REPLICAS ENDPOINTS_NOT_READY_CALLS ENDPOINTS_NEVER_READY
+  unset ORIGINAL_REPLICAS CURRENT_REPLICAS ENDPOINTS_NOT_READY_CALLS ENDPOINTS_NEVER_READY
 }
 
 run_fault() {
@@ -188,6 +186,14 @@ run_fault() {
     SLEEP_LOG="$SLEEP_LOG" \
     SERVICE_STATE="$tmp/state" \
     sh "$root/scripts/fault-library.sh" "$@"
+}
+
+service_port() {
+  if [ -f "$tmp/state/current_port" ]; then
+    cat "$tmp/state/current_port"
+  else
+    printf '%s' mysql
+  fi
 }
 
 fail() {
@@ -205,6 +211,20 @@ assert_not_contains() {
   fi
 }
 
+line_number() {
+  awk -v pattern="$1" 'index($0, pattern) { print NR; exit }' "$2"
+}
+
+line_count() {
+  awk -v pattern="$1" 'index($0, pattern) { count++ } END { print count + 0 }' "$2"
+}
+
+assert_service_restored() {
+  message=$1
+  [ "$(service_port)" = "mysql" ] || fail "$message (service stayed on $(service_port))"
+  [ ! -f "$tmp/state/original_port" ] || fail "$message (annotation remained)"
+}
+
 test_kafka_recovery_waits_for_rollout() {
   reset_case
   export ORIGINAL_REPLICAS=2
@@ -212,8 +232,8 @@ test_kafka_recovery_waits_for_rollout() {
   assert_contains "$KUBECTL_LOG" 'scale deployment order-worker --replicas=2' 'kafka recovery restores original replicas'
   assert_contains "$KUBECTL_LOG" 'rollout status deployment/order-worker --timeout=180s' 'kafka recovery waits for rollout'
   assert_contains "$KUBECTL_LOG" 'annotate deployment order-worker fault-library/original-replicas-' 'kafka recovery clears annotation'
-  scale_line=$(grep -Fn 'scale deployment order-worker' "$KUBECTL_LOG" | head -n 1 | cut -d: -f1)
-  rollout_line=$(grep -Fn 'rollout status deployment/order-worker' "$KUBECTL_LOG" | head -n 1 | cut -d: -f1)
+  scale_line=$(line_number 'scale deployment order-worker' "$KUBECTL_LOG")
+  rollout_line=$(line_number 'rollout status deployment/order-worker' "$KUBECTL_LOG")
   [ "$scale_line" -lt "$rollout_line" ] || fail 'kafka recovery must scale before waiting for rollout'
 
   reset_case
@@ -232,23 +252,51 @@ test_kafka_recovery_waits_for_rollout() {
   fi
 }
 
+test_kafka_injection() {
+  reset_case
+  export CURRENT_REPLICAS=2
+  run_fault inject kafka-lag >/dev/null
+  assert_contains "$KUBECTL_LOG" 'annotate deployment order-worker fault-library/original-replicas=2 --overwrite' 'kafka injection records original replicas'
+  assert_contains "$KUBECTL_LOG" 'scale deployment order-worker --replicas=0' 'kafka injection pauses the worker'
+  annotate_line=$(line_number 'annotate deployment order-worker fault-library/original-replicas=2 --overwrite' "$KUBECTL_LOG")
+  scale_line=$(line_number 'scale deployment order-worker --replicas=0' "$KUBECTL_LOG")
+  [ "$annotate_line" -lt "$scale_line" ] || fail 'kafka injection must record replicas before scaling down'
+
+  reset_case
+  export SCENARIO=deployment-missing
+  if run_fault inject kafka-lag >/dev/null 2>&1; then
+    fail 'kafka injection must fail when the deployment is absent'
+  fi
+
+  reset_case
+  export SCENARIO=scale-fail
+  if run_fault inject kafka-lag >/dev/null 2>&1; then
+    fail 'kafka injection must surface a scale failure'
+  fi
+}
+
 test_api_errors_injection() {
   reset_case
   export ENDPOINTS_NOT_READY_CALLS=2
   run_fault inject api-errors >/dev/null
   assert_contains "$KUBECTL_LOG" 'patch service mysql' 'api-errors patches the MySQL Service'
   assert_contains "$KUBECTL_LOG" '"value":3307' 'api-errors points targetPort at 3307'
-  endpoint_calls=$(grep -Fc 'get endpointslice' "$KUBECTL_LOG")
+  endpoint_calls=$(line_count 'get endpointslice' "$KUBECTL_LOG")
   [ "$endpoint_calls" -eq 3 ] || fail "api-errors must poll endpoint propagation (got $endpoint_calls calls)"
-  assert_contains "$KILL_LOG" 'KILL 101;' 'api-errors kills sessions from the worker pod IP'
-  assert_not_contains "$KILL_LOG" 'KILL 102;' 'api-errors leaves unrelated MySQL sessions alone'
+  assert_contains "$KILL_LOG" 'KILL 101;' 'api-errors kills order-worker sessions'
+  assert_contains "$KILL_LOG" 'KILL 102;' 'api-errors kills order-web-api sessions'
+  assert_not_contains "$KILL_LOG" 'KILL 103;' 'api-errors leaves unrelated MySQL sessions alone'
+  kill_count=$(awk 'END { print NR + 0 }' "$KILL_LOG")
+  [ "$kill_count" -eq 2 ] || fail "api-errors must kill exactly the order-system sessions (got $kill_count)"
   assert_not_contains "$KUBECTL_LOG" 'rollout' 'api-errors must not restart any workload'
   assert_not_contains "$KUBECTL_LOG" 'scale deployment' 'api-errors must not scale any workload'
   assert_not_contains "$SLEEP_LOG" '2' 'api-errors must wait for endpoints instead of a fixed sleep'
-  endpoint_line=$(grep -Fn 'get endpointslice' "$KUBECTL_LOG" | tail -n 1 | cut -d: -f1)
-  kill_line=$(grep -Fn 'mysql -uroot -N -B' "$KUBECTL_LOG" | grep -v 'PROCESSLIST' | head -n 1 | cut -d: -f1)
+  bare_service_reads=$(awk 'index($0, "get service mysql") && !index($0, "-o json") { count++ } END { print count + 0 }' "$KUBECTL_LOG")
+  [ "$bare_service_reads" -eq 0 ] || fail 'api-errors must not issue redundant Service existence probes'
+  endpoint_line=$(awk 'index($0, "get endpointslice") { line=NR } END { print line }' "$KUBECTL_LOG")
+  kill_line=$(awk 'index($0, "mysql -uroot -N -B") && !index($0, "PROCESSLIST") { print NR; exit }' "$KUBECTL_LOG")
   [ "$endpoint_line" -lt "$kill_line" ] || fail 'api-errors must wait for endpoint propagation before killing sessions'
-  [ "$(cat "$tmp/state/current_port")" = "3307" ] || fail 'api-errors must leave the Service on 3307'
+  [ "$(service_port)" = "3307" ] || fail 'api-errors must leave the Service on 3307'
   [ "$(cat "$tmp/state/original_port")" = "mysql" ] || fail 'api-errors must record the original targetPort'
 }
 
@@ -257,10 +305,13 @@ test_api_errors_recovery() {
   printf '3307' > "$tmp/state/current_port"
   printf 'mysql' > "$tmp/state/original_port"
   run_fault recover api-errors >/dev/null
-  [ "$(cat "$tmp/state/current_port")" = "mysql" ] || fail 'api-errors recovery restores targetPort'
-  [ ! -f "$tmp/state/original_port" ] || fail 'api-errors recovery removes the annotation'
-  json_reads=$(grep -Fc 'get service mysql -o json' "$KUBECTL_LOG")
+  assert_service_restored 'api-errors recovery restores targetPort'
+  json_reads=$(line_count 'get service mysql -o json' "$KUBECTL_LOG")
   [ "$json_reads" -eq 1 ] || fail "api-errors recovery must read the Service once (got $json_reads)"
+  endpoint_calls=$(line_count 'get endpointslice' "$KUBECTL_LOG")
+  [ "$endpoint_calls" -eq 1 ] || fail "api-errors recovery must wait for endpoint propagation (got $endpoint_calls calls)"
+  bare_service_reads=$(awk 'index($0, "get service mysql") && !index($0, "-o json") { count++ } END { print count + 0 }' "$KUBECTL_LOG")
+  [ "$bare_service_reads" -eq 0 ] || fail 'api-errors recovery must not issue redundant Service existence probes'
 
   : > "$KUBECTL_LOG"
   run_fault recover api-errors >/dev/null
@@ -273,27 +324,34 @@ test_api_errors_recovery() {
   assert_not_contains "$KUBECTL_LOG" 'patch service mysql' 'api-errors recovery skips an unchanged Service'
   assert_contains "$KUBECTL_LOG" 'annotate service mysql fault-library/original-target-port-' 'api-errors recovery still clears the annotation'
   [ ! -f "$tmp/state/original_port" ] || fail 'api-errors recovery clears a stale annotation'
+  assert_not_contains "$KUBECTL_LOG" 'get endpointslice' 'api-errors recovery skips endpoint polling when no patch is needed'
 
   reset_case
   export SCENARIO=no-service
   run_fault recover api-errors >/dev/null
   assert_not_contains "$KUBECTL_LOG" 'patch service mysql' 'api-errors recovery tolerates a missing Service'
+
+  reset_case
+  export SCENARIO=service-read-fail
+  if run_fault recover api-errors >/dev/null 2>&1; then
+    fail 'api-errors recovery must surface a Service read failure'
+  fi
 }
 
 test_api_errors_failure_paths() {
   reset_case
   export SCENARIO=no-worker-pods
   if run_fault inject api-errors >/dev/null 2>&1; then
-    fail 'api-errors must fail when no worker pods exist'
+    fail 'api-errors must fail when no order-system pods exist'
   fi
-  assert_not_contains "$KUBECTL_LOG" 'patch service mysql' 'api-errors must not patch without worker pods'
+  assert_not_contains "$KUBECTL_LOG" 'patch service mysql' 'api-errors must not patch without order-system pods'
 
   reset_case
   export SCENARIO=pods-without-ip
   if run_fault inject api-errors >/dev/null 2>&1; then
-    fail 'api-errors must fail when worker pods have no IP'
+    fail 'api-errors must fail when order-system pods have no IP'
   fi
-  assert_not_contains "$KUBECTL_LOG" 'patch service mysql' 'api-errors must not patch without a worker pod IP'
+  assert_not_contains "$KUBECTL_LOG" 'patch service mysql' 'api-errors must not patch without an order-system pod IP'
 
   reset_case
   export SCENARIO=pods-list-fail
@@ -303,32 +361,60 @@ test_api_errors_failure_paths() {
   assert_not_contains "$KUBECTL_LOG" 'patch service mysql' 'api-errors must not patch after a pod list failure'
 
   reset_case
+  export SCENARIO=service-read-fail
+  if run_fault inject api-errors >/dev/null 2>&1; then
+    fail 'api-errors must surface a Service read failure'
+  fi
+
+  reset_case
+  export SCENARIO=patch-fail
+  if run_fault inject api-errors >/dev/null 2>&1; then
+    fail 'api-errors must surface a Service patch failure'
+  fi
+  assert_service_restored 'trap must clear state after a Service patch failure'
+
+  reset_case
+  export SCENARIO=secret-fail
+  if run_fault inject api-errors >/dev/null 2>&1; then
+    fail 'api-errors must surface a root secret read failure'
+  fi
+  assert_service_restored 'trap must restore state after a secret read failure'
+  assert_not_contains "$KILL_LOG" 'KILL ' 'api-errors must not kill sessions when the secret read fails'
+
+  reset_case
   export SCENARIO=processlist-fail
   if run_fault inject api-errors >/dev/null 2>&1; then
     fail 'api-errors must surface a processlist failure'
   fi
-  [ "$(cat "$tmp/state/current_port")" = "mysql" ] || fail 'trap must restore targetPort after a processlist failure'
-  [ ! -f "$tmp/state/original_port" ] || fail 'trap must clear the annotation after a processlist failure'
+  assert_service_restored 'trap must restore state after a processlist failure'
   assert_not_contains "$KILL_LOG" 'KILL ' 'api-errors must not run KILL when the processlist fails'
+
+  reset_case
+  export SCENARIO=no-sessions
+  if run_fault inject api-errors >/dev/null 2>&1; then
+    fail 'api-errors must fail when no order-system sessions are found'
+  fi
+  assert_service_restored 'trap must restore state when no sessions are found'
+  assert_not_contains "$KILL_LOG" 'KILL ' 'api-errors must not claim success without killing sessions'
 
   reset_case
   export SCENARIO=kill-fail
   if run_fault inject api-errors >/dev/null 2>&1; then
     fail 'api-errors must surface a KILL failure'
   fi
-  [ "$(cat "$tmp/state/current_port")" = "mysql" ] || fail 'trap must restore targetPort after a KILL failure'
-  [ ! -f "$tmp/state/original_port" ] || fail 'trap must clear the annotation after a KILL failure'
+  assert_service_restored 'trap must restore state after a KILL failure'
 
   reset_case
   export ENDPOINTS_NEVER_READY=1
   if run_fault inject api-errors >/dev/null 2>&1; then
     fail 'api-errors must fail when the endpoint port never propagates'
   fi
-  [ "$(cat "$tmp/state/current_port")" = "mysql" ] || fail 'trap must restore targetPort when endpoints stall'
+  assert_service_restored 'trap must restore state when endpoints stall'
   assert_not_contains "$KILL_LOG" 'KILL ' 'api-errors must not kill sessions before endpoints propagate'
 }
 
 test_kafka_recovery_waits_for_rollout
+test_kafka_injection
 test_api_errors_injection
 test_api_errors_recovery
 test_api_errors_failure_paths
