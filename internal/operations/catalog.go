@@ -547,7 +547,7 @@ var toolCatalog = []ToolDefinition{
 						{Name: "description", Type: "string", Required: true, MinLength: intPointer(1)},
 						{Name: "tool", Type: "string"},
 						{Name: "params", Type: "object", AllowAdditionalFields: true},
-						{Name: "risk", Type: "string", Enum: []string{"read", "high_risk"}},
+						{Name: "risk", Type: "string", Description: "可选；平台按 tool 重新分级"},
 						{Name: "requires_approval", Type: "boolean"},
 						{Name: "status", Type: "string", Enum: []string{"proposed"}},
 					},

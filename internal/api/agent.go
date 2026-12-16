@@ -1175,25 +1175,11 @@ func (s *server) buildAgentDiagnosis(
 	}
 	for index := range contract.Remediation {
 		proposal := &contract.Remediation[index]
-		if proposal.Description == "" && proposal.Title == "" {
+		if strings.TrimSpace(proposal.Description) == "" && strings.TrimSpace(proposal.Title) == "" {
 			return nil, errors.New("处置提议缺少 description")
 		}
-		proposal.Status = "proposed"
-		if proposal.Tool != "" {
-			proposal.RequiresApproval = true
-			if proposal.Risk == "" {
-				proposal.Risk = "high_risk"
-			}
-		}
-		if id := strings.TrimSpace(proposal.ID); id != "" {
-			definition, found := remediation.Lookup(id)
-			if found && (proposal.Tool == "" || proposal.Tool == definition.Tool) {
-				proposal.ID = definition.ID
-			} else {
-				proposal.ID = ""
-			}
-		}
 	}
+	remediation.NormalizeProposals(contract.Remediation)
 	detail, err := s.repo.GetIncident(ctx, run.IncidentID)
 	if err != nil {
 		return nil, errors.New("关联故障不存在")

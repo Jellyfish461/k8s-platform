@@ -36,29 +36,43 @@ func TestMCPSubmitDiagnosisSchemaValidation(t *testing.T) {
 		text, _ := result.Content[0]["text"].(string)
 		return text
 	}
+	type submittedRemediation struct {
+		ID               string         `json:"id"`
+		Tool             string         `json:"tool"`
+		Risk             string         `json:"risk"`
+		RequiresApproval bool           `json:"requires_approval"`
+		Params           map[string]any `json:"params"`
+	}
+	type submittedResult struct {
+		Data struct {
+			Accepted  bool `json:"accepted"`
+			Diagnosis struct {
+				Summary     string                 `json:"summary"`
+				Remediation []submittedRemediation `json:"remediation"`
+			} `json:"diagnosis"`
+		} `json:"data"`
+	}
+	decodeSubmitted := func(result toolResult) submittedResult {
+		t.Helper()
+		encoded, err := json.Marshal(result.StructuredContent)
+		if err != nil {
+			t.Fatalf("encode structured result: %v", err)
+		}
+		var submitted submittedResult
+		if err := json.Unmarshal(encoded, &submitted); err != nil {
+			t.Fatalf("decode structured result: %v", err)
+		}
+		return submitted
+	}
 
 	valid := `{"root_causes":[{"cause":"ConfigMap 缺少配置","confidence":0.9,"evidence":[{"kind":"event","summary":"CreateContainerConfigError","observed_at":"2026-12-16T09:00:00Z"}]}],"remediation":[{"description":"修复 ConfigMap 后重启","tool":"restart_workload","params":{"namespace":"business","workload":"checkout-api"}}],"summary":"ConfigMap 缺失导致启动失败"}`
 	result := call(valid)
 	if result.IsError {
 		t.Fatalf("valid diagnosis was rejected: %s", contentText(result))
 	}
-	encoded, err := json.Marshal(result.StructuredContent)
-	if err != nil {
-		t.Fatalf("encode structured result: %v", err)
-	}
-	var submitted struct {
-		Data struct {
-			Accepted  bool `json:"accepted"`
-			Diagnosis struct {
-				Summary string `json:"summary"`
-			} `json:"diagnosis"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(encoded, &submitted); err != nil {
-		t.Fatalf("decode structured result: %v", err)
-	}
+	submitted := decodeSubmitted(result)
 	if !submitted.Data.Accepted || submitted.Data.Diagnosis.Summary != "ConfigMap 缺失导致启动失败" {
-		t.Fatalf("unexpected submit_diagnosis result: %s", encoded)
+		t.Fatalf("unexpected submit_diagnosis result: %+v", submitted)
 	}
 	withPlatformFields := strings.Replace(
 		valid,
@@ -68,6 +82,83 @@ func TestMCPSubmitDiagnosisSchemaValidation(t *testing.T) {
 	)
 	if result := call(withPlatformFields); result.IsError {
 		t.Fatalf("submit_diagnosis rejected platform-generated fields: %s", contentText(result))
+	}
+
+	normalizationCases := []struct {
+		name             string
+		arguments        string
+		wantID           string
+		wantTool         string
+		wantRisk         string
+		wantApproval     bool
+		wantParamsRemain bool
+	}{
+		{
+			name: "known matching definition is retained",
+			arguments: strings.Replace(valid, `"description":"修复 ConfigMap 后重启"`,
+				`"id":"restart-and-verify","description":"修复 ConfigMap 后重启"`, 1),
+			wantID:           "restart-and-verify",
+			wantTool:         "restart_workload",
+			wantRisk:         "high_risk",
+			wantApproval:     true,
+			wantParamsRemain: true,
+		},
+		{
+			name: "unknown definition is downgraded",
+			arguments: strings.Replace(valid, `"description":"修复 ConfigMap 后重启"`,
+				`"id":"missing-definition","description":"修复 ConfigMap 后重启"`, 1),
+			wantTool:         "restart_workload",
+			wantRisk:         "high_risk",
+			wantApproval:     true,
+			wantParamsRemain: true,
+		},
+		{
+			name: "mismatched definition is downgraded",
+			arguments: strings.Replace(strings.Replace(valid, `"description":"修复 ConfigMap 后重启"`,
+				`"id":"restart-and-verify","description":"修复 ConfigMap 后重启"`, 1),
+				`"tool":"restart_workload"`, `"tool":"scale_workload"`, 1),
+			wantTool:         "scale_workload",
+			wantRisk:         "high_risk",
+			wantApproval:     true,
+			wantParamsRemain: true,
+		},
+		{
+			name: "unsupported tool becomes a text suggestion",
+			arguments: strings.Replace(strings.Replace(valid, `"description":"修复 ConfigMap 后重启"`,
+				`"id":"update-configmap","description":"修复 ConfigMap 后重启"`, 1),
+				`"tool":"restart_workload"`, `"tool":"update_configmap","risk":"high_risk"`, 1),
+			wantApproval:     false,
+			wantParamsRemain: false,
+		},
+		{
+			name: "arbitrary risk is normalized for an executable tool",
+			arguments: strings.Replace(valid, `"tool":"restart_workload"`,
+				`"tool":"restart_workload","risk":"medium"`, 1),
+			wantTool:         "restart_workload",
+			wantRisk:         "high_risk",
+			wantApproval:     true,
+			wantParamsRemain: true,
+		},
+	}
+	for _, testCase := range normalizationCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			result := call(testCase.arguments)
+			if result.IsError {
+				t.Fatalf("submit_diagnosis rejected a recoverable remediation: %s", contentText(result))
+			}
+			submitted := decodeSubmitted(result)
+			if len(submitted.Data.Diagnosis.Remediation) != 1 {
+				t.Fatalf("unexpected remediation count: %+v", submitted.Data.Diagnosis.Remediation)
+			}
+			remediation := submitted.Data.Diagnosis.Remediation[0]
+			if remediation.ID != testCase.wantID || remediation.Tool != testCase.wantTool ||
+				remediation.Risk != testCase.wantRisk || remediation.RequiresApproval != testCase.wantApproval {
+				t.Fatalf("unexpected normalized remediation: %+v", remediation)
+			}
+			if (remediation.Params != nil) != testCase.wantParamsRemain {
+				t.Fatalf("unexpected remediation params: %+v", remediation.Params)
+			}
+		})
 	}
 
 	cases := []struct {
@@ -105,12 +196,6 @@ func TestMCPSubmitDiagnosisSchemaValidation(t *testing.T) {
 			arguments:   strings.Replace(valid, `"confidence":0.9`, `"confidence":0.9,"extra":true`, 1),
 			want:        "root_causes[0]: extra 是未知字段",
 			wantExample: true,
-		},
-		{
-			name:        "unknown remediation definition",
-			arguments:   strings.Replace(valid, `"description":"修复 ConfigMap 后重启"`, `"id":"missing-definition","description":"修复 ConfigMap 后重启"`, 1),
-			want:        "内置处置定义",
-			wantExample: false,
 		},
 	}
 	for _, testCase := range cases {

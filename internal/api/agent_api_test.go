@@ -449,16 +449,28 @@ func TestAgentDiagnoseDowngradesUnverifiedRemediationDefinition(t *testing.T) {
 	incident := seedIncident(t, harness.repo, "invalid remediation definition", "open", "warning")
 	token := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
 	cases := []struct {
-		name        string
-		remediation string
+		name         string
+		remediation  string
+		wantTool     string
+		wantApproval bool
 	}{
 		{
-			name:        "unknown definition",
-			remediation: `{"id":"missing-definition","title":"重启","description":"重启工作负载","tool":"restart_workload"}`,
+			name:         "unknown definition",
+			remediation:  `{"id":"missing-definition","title":"重启","description":"重启工作负载","tool":"restart_workload"}`,
+			wantTool:     "restart_workload",
+			wantApproval: true,
 		},
 		{
-			name:        "mismatched tool",
-			remediation: `{"id":"restart-and-verify","title":"扩容","description":"扩容工作负载","tool":"scale_workload"}`,
+			name:         "mismatched tool",
+			remediation:  `{"id":"restart-and-verify","title":"扩容","description":"扩容工作负载","tool":"scale_workload"}`,
+			wantTool:     "scale_workload",
+			wantApproval: true,
+		},
+		{
+			name:         "unsupported tool",
+			remediation:  `{"id":"update-configmap","title":"修改配置","description":"修改 ConfigMap","tool":"update_configmap","params":{"name":"demo"},"risk":"high_risk"}`,
+			wantTool:     "",
+			wantApproval: false,
 		},
 	}
 	for _, testCase := range cases {
@@ -491,6 +503,10 @@ func TestAgentDiagnoseDowngradesUnverifiedRemediationDefinition(t *testing.T) {
 			remediation := detail.Diagnoses[0].Remediation
 			if len(remediation) != 1 || remediation[0].ID != "" {
 				t.Fatalf("unverified remediation definition was not downgraded: %+v", remediation)
+			}
+			if remediation[0].Tool != testCase.wantTool ||
+				remediation[0].RequiresApproval != testCase.wantApproval {
+				t.Fatalf("unexpected normalized remediation: %+v", remediation[0])
 			}
 		})
 	}

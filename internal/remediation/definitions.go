@@ -1,6 +1,11 @@
 package remediation
 
-import "strings"
+import (
+	"strings"
+
+	"k8s-platform/internal/operations"
+	"k8s-platform/internal/store"
+)
 
 const (
 	TypeWorkloadRollout = "workload_rollout"
@@ -61,6 +66,36 @@ func Lookup(id string) (Definition, bool) {
 		}
 	}
 	return Definition{}, false
+}
+
+func NormalizeProposals(proposals []store.Remediation) {
+	for index := range proposals {
+		proposal := &proposals[index]
+		proposal.ID = strings.TrimSpace(proposal.ID)
+		proposal.Title = strings.TrimSpace(proposal.Title)
+		proposal.Description = strings.TrimSpace(proposal.Description)
+		proposal.Tool = strings.TrimSpace(proposal.Tool)
+		proposal.Risk = strings.TrimSpace(proposal.Risk)
+		proposal.Status = "proposed"
+		if operations.IsWriteTool(proposal.Tool) {
+			proposal.RequiresApproval = true
+			proposal.Risk = operations.Risk(proposal.Tool)
+		} else {
+			proposal.Tool = ""
+			proposal.Params = nil
+			proposal.Risk = ""
+			proposal.RequiresApproval = false
+		}
+		if proposal.ID == "" {
+			continue
+		}
+		definition, found := Lookup(proposal.ID)
+		if found && (proposal.Tool == "" || proposal.Tool == definition.Tool) {
+			proposal.ID = definition.ID
+			continue
+		}
+		proposal.ID = ""
+	}
 }
 
 func Expand(definition Definition, values map[string]string) Definition {

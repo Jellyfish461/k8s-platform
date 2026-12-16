@@ -7,7 +7,6 @@ import (
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/kube"
-	"k8s-platform/internal/operations"
 	"k8s-platform/internal/remediation"
 	"k8s-platform/internal/store"
 	"strings"
@@ -355,32 +354,10 @@ func (s *Server) submitDiagnosis(_ context.Context, args submitDiagnosisArgument
 			}
 		}
 	}
+	remediation.NormalizeProposals(args.Remediation)
 	for index := range args.Remediation {
-		proposal := &args.Remediation[index]
-		proposal.ID = strings.TrimSpace(proposal.ID)
-		proposal.Description = strings.TrimSpace(proposal.Description)
-		proposal.Title = strings.TrimSpace(proposal.Title)
-		proposal.Tool = strings.TrimSpace(proposal.Tool)
-		proposal.Status = "proposed"
-		if proposal.Description == "" {
+		if args.Remediation[index].Description == "" {
 			return nil, "", fmt.Errorf("remediation[%d].description 必填", index)
-		}
-		if proposal.Tool != "" {
-			if !operations.IsWriteTool(proposal.Tool) {
-				return nil, "", fmt.Errorf("remediation[%d].tool 不是可执行写入工具", index)
-			}
-			proposal.RequiresApproval = true
-			if proposal.Risk == "" {
-				proposal.Risk = "high_risk"
-			}
-		} else {
-			proposal.RequiresApproval = false
-		}
-		if proposal.ID != "" {
-			definition, found := remediation.Lookup(proposal.ID)
-			if !found || (proposal.Tool != "" && proposal.Tool != definition.Tool) {
-				return nil, "", fmt.Errorf("remediation[%d].id 不在内置处置定义中或与 tool 不匹配", index)
-			}
 		}
 	}
 	diagnosis := submittedDiagnosis{
