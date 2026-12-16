@@ -278,6 +278,14 @@ func TestAgentDiagnoseStepsDerivedFromToolEvents(t *testing.T) {
 	}
 	waitForRunEvent(t, harness.repo, run.ID, "run.completed", nil)
 
+	completedRun, err := harness.repo.GetAgentRunInternal(context.Background(), run.ID)
+	if err != nil {
+		t.Fatalf("get completed run: %v", err)
+	}
+	if completedRun.ToolCallCount != 1 {
+		t.Fatalf("tool_call_count = %d, want 1 (submit_diagnosis must not count toward the tool budget)", completedRun.ToolCallCount)
+	}
+
 	detail, err := harness.repo.GetIncident(context.Background(), incident.ID)
 	if err != nil {
 		t.Fatalf("get incident: %v", err)

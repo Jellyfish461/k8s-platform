@@ -1002,7 +1002,9 @@ func (s *server) handleAgentEvent(ctx context.Context, runID, eventType string, 
 		var payload toolStartedData
 		var params map[string]any
 		if json.Unmarshal(data, &payload) == nil {
-			_ = s.repo.IncrementRunToolCalls(ctx, runID)
+			if strings.TrimPrefix(payload.Tool, "mcp__platform__") != "submit_diagnosis" {
+				_ = s.repo.IncrementRunToolCalls(ctx, runID)
+			}
 			_ = json.Unmarshal(payload.Params, &params)
 			if params == nil {
 				params = map[string]any{}
