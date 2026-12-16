@@ -54,6 +54,19 @@ func Cluster(ctx context.Context, provider Provider, targetID string) (store.Tar
 	}
 }
 
+func OwningCluster(ctx context.Context, provider Provider, targetID string) (store.Target, error) {
+	targetID = strings.TrimSpace(targetID)
+	if targetID != "" && provider != nil {
+		target, err := provider.GetTarget(ctx, targetID)
+		if err == nil && target.Kind != "cluster" {
+			if clusterID := strings.TrimSpace(target.ClusterID); clusterID != "" {
+				return Cluster(ctx, provider, clusterID)
+			}
+		}
+	}
+	return Cluster(ctx, provider, targetID)
+}
+
 func CandidateTargets(err error) ([]store.Target, bool) {
 	var ambiguous *AmbiguousError
 	if errors.As(err, &ambiguous) {

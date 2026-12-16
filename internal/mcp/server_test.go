@@ -145,8 +145,17 @@ func TestMCPQueryMetricsSuccessAndAudit(t *testing.T) {
 	}))
 	t.Cleanup(prometheus.Close)
 	handler, repo, _ := newTestMCPObservability(t, prometheus.URL, "")
+	middlewareTarget, err := repo.CreateTarget(context.Background(), store.TargetInput{
+		Name:      "mysql-owner-test",
+		Kind:      "middleware",
+		Type:      "mysql",
+		ClusterID: "tgt-business",
+	})
+	if err != nil {
+		t.Fatalf("create middleware target: %v", err)
+	}
 
-	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"promql_query","arguments":{"query":"up","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:10:00Z","step":"30s","target_id":"tgt-business"}}}`)
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"promql_query","arguments":{"query":"up","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:10:00Z","step":"30s","target_id":"`+middlewareTarget.ID+`"}}}`)
 	if call.Code != http.StatusOK {
 		t.Fatalf("promql_query status = %d, body = %s", call.Code, call.Body.String())
 	}

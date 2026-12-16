@@ -455,7 +455,7 @@ func (s *Service) getJSON(ctx context.Context, rawURL, timeoutHint string) ([]by
 }
 
 func (s *Service) resolveTarget(ctx context.Context, targetID string) (store.Target, error) {
-	return targetresolve.Cluster(ctx, s.targets, targetID)
+	return targetresolve.OwningCluster(ctx, s.targets, targetID)
 }
 
 func (s *Service) getIncident(ctx context.Context, id string) (store.IncidentDetail, error) {

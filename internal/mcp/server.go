@@ -689,7 +689,7 @@ func (s *Server) readClusterResource(ctx context.Context, tool string, args reso
 		return auditedResourceResult{Data: resolved.Candidate}, resolved.Summary, nil
 	}
 	args.TargetID = resolved.TargetID
-	target, err := resolveClusterTarget(ctx, s.opts.Targets, args.TargetID)
+	target, err := s.resolveReadClusterTarget(ctx, args.TargetID)
 	if err != nil {
 		return auditedResourceResult{}, err.Error(), err
 	}
@@ -705,6 +705,10 @@ func (s *Server) readClusterResource(ctx context.Context, tool string, args reso
 
 func resolveClusterTarget(ctx context.Context, provider TargetProvider, targetID string) (store.Target, error) {
 	return targetresolve.Cluster(ctx, provider, targetID)
+}
+
+func (s *Server) resolveReadClusterTarget(ctx context.Context, targetID string) (store.Target, error) {
+	return targetresolve.OwningCluster(ctx, s.opts.Targets, targetID)
 }
 
 func toolsForMode(mode auth.SessionMode) []map[string]any {

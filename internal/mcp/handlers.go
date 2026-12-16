@@ -70,7 +70,7 @@ func (s *Server) incidentChangesForTool(ctx context.Context, detail store.Incide
 		targetID = s.effectiveTargetID(ctx, "")
 	}
 	if targetID != "" && s.opts.Targets != nil {
-		if cluster, err := resolveClusterTarget(ctx, s.opts.Targets, targetID); err == nil {
+		if cluster, err := s.resolveReadClusterTarget(ctx, targetID); err == nil {
 			targetID = cluster.ID
 		}
 	}
@@ -426,7 +426,7 @@ func (s *Server) listResourcesToolCall(ctx context.Context, args listResourcesAr
 		return resolved.Candidate, resolved.Summary, nil
 	}
 	args.TargetID = resolved.TargetID
-	target, err := resolveClusterTarget(ctx, s.opts.Targets, s.effectiveTargetID(ctx, args.TargetID))
+	target, err := s.resolveReadClusterTarget(ctx, s.effectiveTargetID(ctx, args.TargetID))
 	if err != nil {
 		return nil, "", err
 	}
