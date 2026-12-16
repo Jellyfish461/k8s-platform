@@ -314,8 +314,9 @@ kill_order_system_mysql_sessions() {
     echo "order system pod IP is not available" >&2
     return 1
   fi
-  index=0
-  while [ "$index" -lt 5 ]; do
+  attempts=0
+  killed=0
+  while [ "$attempts" -lt 5 ]; do
     if ! processlist=$(
       k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$root_password" mysql -uroot -N -B \
         -e "SELECT ID, HOST FROM information_schema.PROCESSLIST WHERE USER='platform' AND DB='platform'"
@@ -328,9 +329,9 @@ kill_order_system_mysql_sessions() {
         awk -v ips="$order_ips" 'BEGIN { count=split(ips, podIPs, " ") } { for (i=1; i<=count; i++) if (index($2, podIPs[i] ":") == 1) print "KILL " $1 ";" }'
     )
     if [ -z "$kill_statements" ]; then
-      if [ "$index" -lt 4 ]; then
+      if [ "$killed" -eq 0 ] && [ "$attempts" -lt 4 ]; then
         drive_order_api_request
-        index=$((index + 1))
+        attempts=$((attempts + 1))
         sleep 1
         continue
       fi
@@ -341,29 +342,12 @@ kill_order_system_mysql_sessions() {
       echo "failed to kill order-system MySQL sessions" >&2
       return 1
     fi
-    verify=0
-    while [ "$verify" -lt 5 ]; do
-      sleep 1
-      if ! processlist=$(
-        k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$root_password" mysql -uroot -N -B \
-          -e "SELECT ID, HOST FROM information_schema.PROCESSLIST WHERE USER='platform' AND DB='platform'"
-      ); then
-        echo "failed to read MySQL processlist" >&2
-        return 1
-      fi
-      kill_statements=$(
-        printf '%s\n' "$processlist" |
-          awk -v ips="$order_ips" 'BEGIN { count=split(ips, podIPs, " ") } { for (i=1; i<=count; i++) if (index($2, podIPs[i] ":") == 1) print "KILL " $1 ";" }'
-      )
-      if [ -z "$kill_statements" ]; then
-        return 0
-      fi
-      verify=$((verify + 1))
-    done
-    echo "order-system MySQL sessions persisted after kill" >&2
-    return 1
+    killed=1
+    attempts=$((attempts + 1))
+    sleep 1
   done
-  return 0
+  echo "order-system MySQL sessions persisted after kill" >&2
+  return 1
 }
 
 cleanup_order_api_port_forwards() {

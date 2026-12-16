@@ -139,6 +139,13 @@ case "$*" in
     if [ "$SCENARIO" = "no-sessions" ] ||
       { [ "$SCENARIO" = "delayed-sessions" ] && [ ! -f "$SERVICE_STATE/sessions_ready" ]; }; then
       printf '103\t192.0.2.2:54321\n'
+    elif [ "$SCENARIO" = "sessions-retry" ]; then
+      if [ ! -f "$SERVICE_STATE/kill_calls" ] ||
+        [ "$(cat "$SERVICE_STATE/kill_calls")" -lt 2 ]; then
+        printf '101\t192.0.2.1:54321\n102\t192.0.2.10:54321\n103\t192.0.2.2:54321\n'
+      else
+        printf '103\t192.0.2.2:54321\n'
+      fi
     elif [ "$SCENARIO" != "sessions-persist" ] && [ -f "$SERVICE_STATE/killed" ]; then
       printf '103\t192.0.2.2:54321\n'
     else
@@ -151,6 +158,12 @@ case "$*" in
     fi
     cat >> "$KILL_LOG"
     printf '1' > "$SERVICE_STATE/killed"
+    kill_calls=0
+    if [ -f "$SERVICE_STATE/kill_calls" ]; then
+      kill_calls=$(cat "$SERVICE_STATE/kill_calls")
+    fi
+    kill_calls=$((kill_calls + 1))
+    printf '%s' "$kill_calls" > "$SERVICE_STATE/kill_calls"
     ;;
   *"get pods"*"app.kubernetes.io/name=fault-pvc-nearly-full"*)
     printf '%s\n' '{"items":[{"metadata":{"name":"fault-pvc-nearly-full-abc"}}]}'
@@ -514,6 +527,17 @@ test_api_errors_empty_and_delayed_sessions() {
   assert_forward_cleanup 'api-errors must stop port-forwards after delayed sessions'
 }
 
+test_api_errors_session_kill_retries() {
+  reset_case
+  export SCENARIO=sessions-retry
+  run_fault inject api-errors >/dev/null
+  retries=$(line_count 'KILL 101;' "$KILL_LOG")
+  [ "$retries" -eq 2 ] || fail "api-errors must retry KILL when sessions reappear (got $retries)"
+  assert_not_contains "$KILL_LOG" 'KILL 103;' 'api-errors must keep ignoring unrelated sessions while retrying'
+  [ "$(service_port)" = "3307" ] || fail 'api-errors must keep the broken port after retrying KILL'
+  assert_forward_cleanup 'api-errors must stop port-forwards after retrying KILL'
+}
+
 test_api_errors_waits_for_signal() {
   reset_case
   export SCENARIO=signal-delayed
@@ -649,6 +673,7 @@ test_kafka_recovery_waits_for_rollout
 test_kafka_injection
 test_api_errors_injection
 test_api_errors_empty_and_delayed_sessions
+test_api_errors_session_kill_retries
 test_api_errors_waits_for_signal
 test_pvc_nearly_full_injection
 test_api_errors_recovery
