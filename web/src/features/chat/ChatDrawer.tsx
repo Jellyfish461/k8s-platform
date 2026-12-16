@@ -231,7 +231,9 @@ export function ChatDrawer() {
   });
 
   const sortedConversations = useMemo(() => {
-    const items = conversations.data?.items ?? [];
+    const items = (conversations.data?.items ?? []).filter(
+      (item) => item.mode === "chat",
+    );
     return [...items].sort((a, b) => {
       const left = a.last_message_at ?? a.updated_at;
       const right = b.last_message_at ?? b.updated_at;

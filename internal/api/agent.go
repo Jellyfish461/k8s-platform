@@ -17,6 +17,7 @@ import (
 
 	"k8s-platform/internal/agentclient"
 	"k8s-platform/internal/auth"
+	"k8s-platform/internal/incidentcontext"
 	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/obs"
 	"k8s-platform/internal/operations"
@@ -352,50 +353,7 @@ func (s *server) agentIncidentChanges(
 			targetID = strings.TrimSpace(target.ClusterID)
 		}
 	}
-	namespace := strings.TrimSpace(detail.Incident.Namespace)
-	workload := strings.TrimSpace(detail.Incident.Workload)
-	node := strings.TrimSpace(detail.Incident.Node)
-	recent := make([]store.ChangeEvent, 0)
-	if targetID != "" && (namespace != "" || workload != "" || node != "") {
-		now := time.Now().UTC()
-		filter := store.ChangeFilter{
-			TargetID: targetID,
-			From:     now.Add(-time.Hour),
-			To:       now,
-			Limit:    50,
-		}
-		if workload != "" {
-			filter.Namespace = namespace
-			filter.Workload = workload
-		} else if node != "" {
-			filter.Limit = 500
-		} else {
-			filter.Namespace = namespace
-		}
-		if page, err := s.repo.ListChanges(ctx, filter); err == nil {
-			for _, change := range page.Items {
-				if workload == "" && node != "" &&
-					(!strings.EqualFold(strings.TrimSpace(change.ObjectKind), "node") ||
-						strings.TrimSpace(change.Name) != node) {
-					continue
-				}
-				recent = append(recent, change)
-				if len(recent) == 50 {
-					break
-				}
-			}
-		}
-	}
-	changes := make([]store.ChangeEvent, 0, len(recent)+len(detail.Changes))
-	seen := make(map[string]struct{}, len(recent)+len(detail.Changes))
-	for _, change := range append(recent, detail.Changes...) {
-		if _, exists := seen[change.ID]; exists {
-			continue
-		}
-		seen[change.ID] = struct{}{}
-		changes = append(changes, change)
-	}
-	return incidentChangePrompts(changes)
+	return incidentChangePrompts(incidentcontext.Changes(ctx, s.repo, detail, targetID, time.Now().UTC()))
 }
 
 func incidentChangePrompts(changes []store.ChangeEvent) []agentclient.ChangePrompt {
@@ -770,6 +728,10 @@ func (s *server) startAgentRun(c *gin.Context) {
 			return
 		}
 		conversation = loaded
+	}
+	if conversation.Mode != request.Mode {
+		writeError(c, http.StatusConflict, "conversation_mode_mismatch", "会话模式与请求模式不一致")
+		return
 	}
 
 	scope, err := s.resolveScope(c.Request.Context(), request.Scope, request.PageContext, &conversation, request.IncidentID)

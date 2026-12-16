@@ -90,6 +90,64 @@ export async function apiJSON<T>(page: Page, path: string): Promise<T> {
   }, path);
 }
 
+export async function apiSend<T>(
+  page: Page,
+  method: "POST" | "PUT" | "PATCH" | "DELETE",
+  path: string,
+  body?: unknown,
+): Promise<T> {
+  return page.evaluate(
+    async ({ method, path, body }) => {
+      const token = window.localStorage.getItem("kubesignal.token");
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+      const response = await fetch(path, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const payload = await response.json();
+      if (!response.ok) {
+        throw new Error(
+          `${response.status} ${response.statusText}: ${JSON.stringify(payload)}`,
+        );
+      }
+      return payload;
+    },
+    { method, path, body },
+  ) as Promise<T>;
+}
+
+export interface ApiRequestResult<T> {
+  status: number;
+  ok: boolean;
+  body: T;
+}
+
+export async function apiRequest<T>(
+  page: Page,
+  method: "POST" | "PUT" | "PATCH" | "DELETE",
+  path: string,
+  body?: unknown,
+): Promise<ApiRequestResult<T>> {
+  const token = await page.evaluate(() =>
+    window.localStorage.getItem("kubesignal.token"),
+  );
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await page.request.fetch(path, {
+    method,
+    headers,
+    data: body,
+  });
+  return {
+    status: response.status(),
+    ok: response.ok(),
+    body: (await response.json()) as T,
+  };
+}
+
 export async function capture(
   page: Page,
   name: string,

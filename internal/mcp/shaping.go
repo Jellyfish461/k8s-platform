@@ -16,6 +16,24 @@ const (
 	defaultReadListLimit     = 10
 )
 
+type diagnosisObjectBudget struct {
+	listLimit   int
+	stringLimit int
+}
+
+var diagnosisObjectBudgets = []diagnosisObjectBudget{
+	{50, 400},
+	{30, 260},
+	{20, 180},
+	{12, 120},
+	{8, 80},
+}
+
+func fitsDiagnosisBytes(value any) bool {
+	encoded, err := json.Marshal(value)
+	return err == nil && len(encoded) <= diagnosisReadResultBytes
+}
+
 type readShapeOptions struct {
 	full  bool
 	limit int
@@ -235,8 +253,7 @@ func compactDiagnosisMetricsResult(root map[string]any) (map[string]any, bool) {
 		}
 	}
 	for pass := 0; pass < 4; pass++ {
-		encoded, err := json.Marshal(result)
-		if err == nil && len(encoded) <= diagnosisReadResultBytes {
+		if fitsDiagnosisBytes(result) {
 			return result, true
 		}
 		switch pass {
@@ -267,8 +284,7 @@ func compactDiagnosisMetricsResult(root map[string]any) (map[string]any, bool) {
 			}
 		}
 	}
-	encoded, err := json.Marshal(result)
-	return result, err == nil && len(encoded) <= diagnosisReadResultBytes
+	return result, fitsDiagnosisBytes(result)
 }
 
 func metricSummary(points []any) (
@@ -312,17 +328,7 @@ func compactDiagnosisResourceResult(root map[string]any) (map[string]any, bool) 
 	if _, ok := root["resource"]; !ok {
 		return nil, false
 	}
-	budgets := []struct {
-		listLimit   int
-		stringLimit int
-	}{
-		{50, 400},
-		{30, 260},
-		{20, 180},
-		{12, 120},
-		{8, 80},
-	}
-	for _, budget := range budgets {
+	for _, budget := range diagnosisObjectBudgets {
 		result := map[string]any{}
 		for key, value := range root {
 			if key == "resource" || key == "related_pods" || key == "events" {
@@ -340,8 +346,7 @@ func compactDiagnosisResourceResult(root map[string]any) (map[string]any, bool) 
 			result["events_count"] = len(events)
 		}
 		result["hint"] = "以上已列出对象关键字段、全部相关 Pod 与事件标识，其余无需重复查询。"
-		encoded, err := json.Marshal(result)
-		if err == nil && len(encoded) <= diagnosisReadResultBytes {
+		if fitsDiagnosisBytes(result) {
 			return result, true
 		}
 	}
@@ -424,7 +429,7 @@ func compactDiagnosisListResult(root map[string]any) map[string]any {
 		if !ok {
 			continue
 		}
-		if name := firstString(item, "name"); name != "" {
+		if name := firstString(item, "name", "id", "title", "object"); name != "" {
 			names = append(names, name)
 		}
 		if status := firstString(item, "status", "phase"); status != "" && status != "-" {
@@ -449,11 +454,11 @@ func compactDiagnosisListResult(root map[string]any) map[string]any {
 		result["object_counts"] = objectCounts
 	}
 	result["hint"] = "以上已列出全部资源的名称与状态分布，其余已全部列在此处，不要重复查询。"
-	if encoded, err := json.Marshal(result); err == nil && len(encoded) <= diagnosisReadResultBytes {
+	if fitsDiagnosisBytes(result) {
 		return result
 	}
 	delete(result, "object_counts")
-	if encoded, err := json.Marshal(result); err == nil && len(encoded) <= diagnosisReadResultBytes {
+	if fitsDiagnosisBytes(result) {
 		return result
 	}
 	delete(result, "reason_counts")
@@ -463,17 +468,7 @@ func compactDiagnosisListResult(root map[string]any) map[string]any {
 }
 
 func compactDiagnosisIncidentResult(root map[string]any) (map[string]any, bool) {
-	budgets := []struct {
-		listLimit   int
-		stringLimit int
-	}{
-		{50, 400},
-		{30, 260},
-		{20, 180},
-		{12, 120},
-		{8, 80},
-	}
-	for _, budget := range budgets {
+	for _, budget := range diagnosisObjectBudgets {
 		result := make(map[string]any, len(root))
 		for key, value := range root {
 			if list, ok := value.([]any); ok {
@@ -484,8 +479,7 @@ func compactDiagnosisIncidentResult(root map[string]any) (map[string]any, bool) 
 			result[key] = compactDiagnosisValue(value, budget.listLimit, budget.stringLimit)
 		}
 		result["hint"] = "已列出故障全部核心字段与关联对象摘要，不要重复查询。"
-		encoded, err := json.Marshal(result)
-		if err == nil && len(encoded) <= diagnosisReadResultBytes {
+		if fitsDiagnosisBytes(result) {
 			return result, true
 		}
 	}
@@ -516,8 +510,7 @@ func compactDiagnosisKnowledgeResult(root map[string]any) (map[string]any, bool)
 	}
 	for _, budget := range budgets {
 		compact, bodyOmitted := compactKnowledgeItems(root, items, budget.title, budget.heading, budget.snippet, budget.highlight, budget.chunk)
-		encoded, err := json.Marshal(compact)
-		if err == nil && len(encoded) <= diagnosisReadResultBytes {
+		if fitsDiagnosisBytes(compact) {
 			if bodyOmitted > 0 {
 				compact["body_omitted_count"] = bodyOmitted
 			}

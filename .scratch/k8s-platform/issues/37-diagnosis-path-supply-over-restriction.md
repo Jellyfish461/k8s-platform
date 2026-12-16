@@ -133,3 +133,4 @@
   - 清理前先备份 `signals`：`/home/admin1/backups/signals-20261216T124948Z.dump`，SHA-256 `d36cd0a2b039147735c89d6628fe303febb4f89b86548d0943538099d276cc30`（pg_dump custom 格式，1,163,931 字节）。关闭 2 条未关闭故障后执行清理：按更新的 resolved 关联 5 条、按已关闭故障关联 275 条，`active_total` 280→0，`open_incidents` 0；`active_with_newer_resolved` 0。临时冒烟执行器已删除。
   - 清理后健康检查：`k8s-master`/`k8s-worker1`/`k8s-worker2` 均 Ready；无 `fault-*` 资源、无异常运行 Pod、无未绑定 PVC、无空 Endpoints（排除 kubernetes）、无运行中的 agent run；5 个目标（business 与 4 个 middleware）均为 `connected`；运维机 4 个平台容器及 PG/Redis 均 healthy。
   - 仍未满足/未完成：`pvc-nearly-full` 未闭环；`api-errors` 第 3 次注入失败且有一次 20 调用，难故障 ≤14 的对照不能完整判定；红名单冒烟未全绿；五镜像未统一 SHA；CI 整体未绿；工单中的阶段 0 基线表、逐 skill 对照、20/40 最终并排对照、用户亲手验收等仍未完成或未勾选。不将这些项标为完成；本轮不改工单 36，也不代用户验收。
+- 2026-12-16 22:10 +08:00: 补充阶段 3 知识检索替代关系：`get_knowledge_entry` 已按 ADR-0012 由 `search_knowledge` 取代，不恢复旧工具；`search_knowledge` 的每段结果返回 `entry_id`，显示文本带 `[<entry_id>]` 前缀，已由 MCP 调用面测试确认。工单 37 状态保持 `ready-for-human`，最终结论仍由用户亲手验收。

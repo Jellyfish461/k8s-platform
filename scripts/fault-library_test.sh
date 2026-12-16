@@ -8,12 +8,21 @@ trap 'rm -rf "$tmp"' EXIT
 KUBECTL_LOG="$tmp/kubectl.log"
 KILL_LOG="$tmp/kill.log"
 SLEEP_LOG="$tmp/sleep.log"
+CURL_LOG="$tmp/curl.log"
 
 cat > "$tmp/kubectl" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >> "$KUBECTL_LOG"
 
 case "$*" in
+  *"port-forward svc/order-web-api"*)
+    printf '%s' "$$" > "$SERVICE_STATE/order_api_forward_pid"
+    exec /bin/sleep 300
+    ;;
+  *"port-forward svc/kps-kube-prometheus-stack-prometheus"*)
+    printf '%s' "$$" > "$SERVICE_STATE/prometheus_forward_pid"
+    exec /bin/sleep 300
+    ;;
   *"get service mysql"*)
     if [ "$SCENARIO" = "no-service" ]; then
       case "$*" in
@@ -127,7 +136,8 @@ case "$*" in
     if [ "$SCENARIO" = "processlist-fail" ]; then
       exit 1
     fi
-    if [ "$SCENARIO" = "no-sessions" ]; then
+    if [ "$SCENARIO" = "no-sessions" ] ||
+      { [ "$SCENARIO" = "delayed-sessions" ] && [ ! -f "$SERVICE_STATE/sessions_ready" ]; }; then
       printf '103\t192.0.2.2:54321\n'
     elif [ "$SCENARIO" != "sessions-persist" ] && [ -f "$SERVICE_STATE/killed" ]; then
       printf '103\t192.0.2.2:54321\n'
@@ -141,6 +151,12 @@ case "$*" in
     fi
     cat >> "$KILL_LOG"
     printf '1' > "$SERVICE_STATE/killed"
+    ;;
+  *"get pods"*"app.kubernetes.io/name=fault-pvc-nearly-full"*)
+    printf '%s\n' '{"items":[{"metadata":{"name":"fault-pvc-nearly-full-abc"}}]}'
+    ;;
+  *"exec deployment/fault-pvc-nearly-full"*)
+    printf '240000000\n'
     ;;
   *"get deployment order-worker"*"-o json"*)
     if [ "$SCENARIO" = "deployment-missing" ]; then
@@ -216,12 +232,67 @@ EOF
 
 chmod +x "$tmp/kubectl" "$tmp/sleep"
 
+cat > "$tmp/curl" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$CURL_LOG"
+
+case "$*" in
+  *"/api/orders"*)
+    count=0
+    if [ -f "$SERVICE_STATE/order_requests" ]; then
+      count=$(cat "$SERVICE_STATE/order_requests")
+    fi
+    count=$((count + 1))
+    printf '%s' "$count" > "$SERVICE_STATE/order_requests"
+    if [ "$SCENARIO" = "delayed-sessions" ] && [ "$count" -ge 1 ]; then
+      printf '1' > "$SERVICE_STATE/sessions_ready"
+    fi
+    exit 0
+    ;;
+  *"/api/v1/query"*)
+    calls=0
+    if [ -f "$SERVICE_STATE/prometheus_calls" ]; then
+      calls=$(cat "$SERVICE_STATE/prometheus_calls")
+    fi
+    calls=$((calls + 1))
+    printf '%s' "$calls" > "$SERVICE_STATE/prometheus_calls"
+    case "$SCENARIO" in
+      signal-fail)
+        printf '%s\n' '{"status":"success","data":{"result":[]}}'
+        ;;
+      pvc-metric-fail)
+        printf '%s\n' '{"status":"success","data":{"result":[]}}'
+        ;;
+      signal-delayed)
+        if [ "$calls" -lt 2 ]; then
+          printf '%s\n' '{"status":"success","data":{"result":[]}}'
+        else
+          printf '%s\n' '{"status":"success","data":{"result":[{"metric":{"alertname":"OrderDatabaseErrorRateHigh","alertstate":"firing"},"value":[0,"1"]}]}}'
+        fi
+        ;;
+      signal-wrong-value)
+        printf '%s\n' '{"status":"success","data":{"result":[{"metric":{"alertname":"OrderDatabaseErrorRateHigh","alertstate":"firing"},"value":[0,"0"]}]}}'
+        ;;
+      *)
+        printf '%s\n' '{"status":"success","data":{"result":[{"metric":{"alertname":"OrderDatabaseErrorRateHigh","alertstate":"firing"},"value":[0,"1"]}]}}'
+        ;;
+    esac
+    exit 0
+    ;;
+esac
+exit 0
+EOF
+
+chmod +x "$tmp/curl"
+
 reset_case() {
+  cleanup_test_forwards
   rm -rf "$tmp/state"
   mkdir -p "$tmp/state"
   : > "$KUBECTL_LOG"
   : > "$KILL_LOG"
   : > "$SLEEP_LOG"
+  : > "$CURL_LOG"
   export SCENARIO=ok
   unset ORIGINAL_REPLICAS CURRENT_REPLICAS ENDPOINTS_NOT_READY_CALLS ENDPOINTS_STUCK_PORT
 }
@@ -231,8 +302,57 @@ run_fault() {
     KUBECTL_LOG="$KUBECTL_LOG" \
     KILL_LOG="$KILL_LOG" \
     SLEEP_LOG="$SLEEP_LOG" \
+    CURL_LOG="$CURL_LOG" \
     SERVICE_STATE="$tmp/state" \
     sh "$root/scripts/fault-library.sh" "$@"
+}
+
+cleanup_test_forwards() {
+  for file in order_api_forward_pid prometheus_forward_pid; do
+    if [ -f "$tmp/state/$file" ]; then
+      pid=$(cat "$tmp/state/$file")
+      kill "$pid" 2>/dev/null || true
+    fi
+  done
+}
+
+assert_forward_cleanup() {
+  message=$1
+  index=0
+  while [ "$index" -lt 50 ]; do
+    if [ -f "$tmp/state/order_api_forward_pid" ] && [ -f "$tmp/state/prometheus_forward_pid" ]; then
+      break
+    fi
+    sleep 0.05
+    index=$((index + 1))
+  done
+  for file in order_api_forward_pid prometheus_forward_pid; do
+    [ -f "$tmp/state/$file" ] || fail "$message ($file was never started)"
+    pid=$(cat "$tmp/state/$file")
+    if kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+      fail "$message ($file is still running)"
+    fi
+  done
+}
+
+assert_single_forward_cleanup() {
+  file=$1
+  message=$2
+  index=0
+  while [ "$index" -lt 50 ]; do
+    if [ -f "$tmp/state/$file" ]; then
+      break
+    fi
+    sleep 0.05
+    index=$((index + 1))
+  done
+  [ -f "$tmp/state/$file" ] || fail "$message ($file was never started)"
+  pid=$(cat "$tmp/state/$file")
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    fail "$message ($file is still running)"
+  fi
 }
 
 service_port() {
@@ -367,6 +487,67 @@ test_api_errors_injection() {
   [ "$processlist_calls" -eq 2 ] || fail "api-errors must verify no sessions remain (got $processlist_calls processlist reads)"
   [ "$(service_port)" = "3307" ] || fail 'api-errors must leave the Service on 3307'
   [ "$(cat "$tmp/state/original_port")" = "mysql" ] || fail 'api-errors must record the original targetPort'
+  assert_contains "$KUBECTL_LOG" 'port-forward svc/order-web-api' 'api-errors must drive requests through the order API'
+  assert_contains "$KUBECTL_LOG" 'port-forward svc/kps-kube-prometheus-stack-prometheus' 'api-errors must query Prometheus'
+  assert_contains "$CURL_LOG" '/api/orders' 'api-errors must drive order-system requests'
+  assert_contains "$CURL_LOG" '/api/v1/query' 'api-errors must confirm the Prometheus alert signal'
+  assert_forward_cleanup 'api-errors must stop its port-forwards'
+}
+
+test_api_errors_empty_and_delayed_sessions() {
+  reset_case
+  export SCENARIO=no-sessions
+  run_fault inject api-errors >/dev/null
+  [ "$(service_port)" = "3307" ] || fail 'api-errors must keep the broken port without existing sessions'
+  assert_not_contains "$KILL_LOG" 'KILL ' 'api-errors must not kill unrelated sessions when none match'
+  assert_contains "$CURL_LOG" '/api/orders' 'api-errors must drive requests when no sessions exist'
+  assert_contains "$CURL_LOG" '/api/v1/query' 'api-errors must confirm the signal without existing sessions'
+  assert_forward_cleanup 'api-errors must stop port-forwards without existing sessions'
+
+  reset_case
+  export SCENARIO=delayed-sessions
+  run_fault inject api-errors >/dev/null
+  assert_contains "$KILL_LOG" 'KILL 101;' 'api-errors must kill sessions that appear after requests'
+  assert_contains "$KILL_LOG" 'KILL 102;' 'api-errors must kill delayed order-web-api sessions'
+  assert_not_contains "$KILL_LOG" 'KILL 103;' 'api-errors must leave unrelated delayed sessions alone'
+  assert_contains "$CURL_LOG" '/api/orders' 'api-errors must drive requests while waiting for sessions'
+  assert_forward_cleanup 'api-errors must stop port-forwards after delayed sessions'
+}
+
+test_api_errors_waits_for_signal() {
+  reset_case
+  export SCENARIO=signal-delayed
+  run_fault inject api-errors >/dev/null
+  prometheus_calls=$(cat "$tmp/state/prometheus_calls")
+  [ "$prometheus_calls" -ge 2 ] || fail "api-errors must wait for the fault signal (got $prometheus_calls queries)"
+  [ "$(service_port)" = "3307" ] || fail 'api-errors must keep the broken port after confirming the signal'
+  assert_forward_cleanup 'api-errors must stop port-forwards after confirming the signal'
+}
+
+test_pvc_nearly_full_injection() {
+  reset_case
+  run_fault inject pvc-nearly-full >/dev/null
+  assert_contains "$KUBECTL_LOG" 'apply -f ' 'pvc-nearly-full must apply its manifest'
+  assert_contains "$KUBECTL_LOG" 'fault-pvc-nearly-full.yaml' 'pvc-nearly-full must use the chaos manifest'
+  assert_contains "$KUBECTL_LOG" 'rollout status deployment/fault-pvc-nearly-full' 'pvc-nearly-full must wait for the writer'
+  assert_contains "$KUBECTL_LOG" 'exec deployment/fault-pvc-nearly-full' 'pvc-nearly-full must verify the file fill'
+  assert_contains "$KUBECTL_LOG" 'port-forward svc/kps-kube-prometheus-stack-prometheus' 'pvc-nearly-full must confirm its exported volume metric'
+  assert_contains "$CURL_LOG" 'fault-pvc-nearly-full' 'pvc-nearly-full must query the exported volume metric'
+  assert_single_forward_cleanup prometheus_forward_pid 'pvc-nearly-full must stop its Prometheus port-forward'
+
+  run_fault recover pvc-nearly-full >/dev/null
+  assert_contains "$KUBECTL_LOG" 'delete deployment fault-pvc-nearly-full' 'pvc-nearly-full recovery must delete the writer'
+  assert_contains "$KUBECTL_LOG" 'delete pvc fault-pvc-nearly-full' 'pvc-nearly-full recovery must delete the PVC'
+  assert_contains "$KUBECTL_LOG" 'delete podmonitor fault-pvc-nearly-full' 'pvc-nearly-full recovery must delete the PodMonitor'
+
+  reset_case
+  export SCENARIO=pvc-metric-fail
+  if run_fault inject pvc-nearly-full >/dev/null 2>&1; then
+    fail 'pvc-nearly-full must fail when Prometheus does not scrape the exported metric'
+  fi
+  assert_contains "$KUBECTL_LOG" 'delete deployment fault-pvc-nearly-full' 'pvc-nearly-full failure must clean up the writer'
+  assert_contains "$KUBECTL_LOG" 'delete podmonitor fault-pvc-nearly-full' 'pvc-nearly-full failure must clean up the PodMonitor'
+  assert_single_forward_cleanup prometheus_forward_pid 'pvc-nearly-full failure must stop its Prometheus port-forward'
 }
 
 test_api_errors_recovery() {
@@ -441,15 +622,19 @@ test_api_errors_failure_paths() {
   assert_service_restored 'trap must restore state after a processlist failure'
   assert_not_contains "$KILL_LOG" 'KILL ' 'api-errors must not run KILL when the processlist fails'
 
-  expect_inject_api_errors_failure no-sessions 'api-errors must fail when no order-system sessions are found'
-  assert_service_restored 'trap must restore state when no sessions are found'
-  assert_not_contains "$KILL_LOG" 'KILL ' 'api-errors must not claim success without killing sessions'
-
   expect_inject_api_errors_failure kill-fail 'api-errors must surface a KILL failure'
   assert_service_restored 'trap must restore state after a KILL failure'
 
   expect_inject_api_errors_failure sessions-persist 'api-errors must fail when sessions persist after KILL'
   assert_service_restored 'trap must restore state when sessions persist'
+
+  expect_inject_api_errors_failure signal-fail 'api-errors must fail when the fault signal never appears'
+  assert_service_restored 'trap must restore state when the fault signal never appears'
+  assert_forward_cleanup 'api-errors must stop port-forwards when signal confirmation fails'
+
+  expect_inject_api_errors_failure signal-wrong-value 'api-errors must fail when the Prometheus alert is not firing'
+  assert_service_restored 'trap must restore state when the Prometheus alert is not firing'
+  assert_forward_cleanup 'api-errors must stop port-forwards when the alert value is wrong'
 
   reset_case
   export ENDPOINTS_STUCK_PORT=3306
@@ -463,6 +648,9 @@ test_api_errors_failure_paths() {
 test_kafka_recovery_waits_for_rollout
 test_kafka_injection
 test_api_errors_injection
+test_api_errors_empty_and_delayed_sessions
+test_api_errors_waits_for_signal
+test_pvc_nearly_full_injection
 test_api_errors_recovery
 test_api_errors_failure_paths
 

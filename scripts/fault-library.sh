@@ -9,6 +9,9 @@ fault=${2:-}
 target_port_annotation=fault-library/original-target-port
 replicas_annotation=fault-library/original-replicas
 broken_mysql_port=3307
+order_api_forward_port=${ORDER_API_FORWARD_PORT:-18081}
+prometheus_forward_port=${ORDER_PROM_FORWARD_PORT:-19091}
+prometheus_service=${PROMETHEUS_SERVICE:-svc/kps-kube-prometheus-stack-prometheus}
 
 k() {
   kubectl --context "$context" "$@"
@@ -62,44 +65,47 @@ mysql_root_password() {
   middleware_secret mysql-root-password
 }
 
-wait_mysql_endpoint_port() {
+mysql_endpoint_port_matches() {
+  expected_port=$1
+  mode=$2
+  k -n middleware get endpointslice -l kubernetes.io/service-name=mysql -o json 2>/dev/null |
+    jq -e --arg expected "$expected_port" --arg mode "$mode" '
+      [.items[]?.ports[]? | (.port | tostring)] as $ports |
+      ($ports | length) > 0 and
+      (if $mode == "present" then
+        ($ports | unique) == [$expected]
+      else
+        ($ports | index($expected)) == null
+      end)
+    ' >/dev/null 2>&1
+}
+
+wait_mysql_endpoint_port_state() {
   expected_port=$1
   timeout=${2:-30}
+  mode=${3:-present}
   index=0
   while [ "$index" -lt "$timeout" ]; do
-    if k -n middleware get endpointslice -l kubernetes.io/service-name=mysql -o json 2>/dev/null |
-      jq -e --arg expected "$expected_port" '
-        (.items | length) > 0 and
-        ([.items[]?.ports[]? | (.port | tostring)] | length) > 0 and
-        all(.items[]?.ports[]?; (.port | tostring) == $expected)
-      ' >/dev/null 2>&1; then
+    if mysql_endpoint_port_matches "$expected_port" "$mode"; then
       return 0
     fi
     index=$((index + 1))
     sleep 1
   done
-  echo "mysql endpoint port did not become $expected_port" >&2
+  if [ "$mode" = "present" ]; then
+    echo "mysql endpoint port did not become $expected_port" >&2
+  else
+    echo "mysql endpoint port is still $expected_port" >&2
+  fi
   return 1
 }
 
+wait_mysql_endpoint_port() {
+  wait_mysql_endpoint_port_state "$1" "${2:-30}" present
+}
+
 wait_mysql_endpoint_not_port() {
-  forbidden_port=$1
-  timeout=${2:-30}
-  index=0
-  while [ "$index" -lt "$timeout" ]; do
-    if k -n middleware get endpointslice -l kubernetes.io/service-name=mysql -o json 2>/dev/null |
-      jq -e --arg forbidden "$forbidden_port" '
-        (.items | length) > 0 and
-        ([.items[]?.ports[]? | (.port | tostring)] | length) > 0 and
-        (any(.items[]?.ports[]?; (.port | tostring) == $forbidden) | not)
-      ' >/dev/null 2>&1; then
-      return 0
-    fi
-    index=$((index + 1))
-    sleep 1
-  done
-  echo "mysql endpoint port is still $forbidden_port" >&2
-  return 1
+  wait_mysql_endpoint_port_state "$1" "${2:-30}" absent
 }
 
 drop_slow_tables() {
@@ -226,6 +232,7 @@ recover_node_disk_pressure() {
 recover_pvc_nearly_full() {
   k -n business delete deployment fault-pvc-nearly-full --ignore-not-found --wait=true >/dev/null 2>&1 || true
   k -n business delete pvc fault-pvc-nearly-full --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  k -n business delete podmonitor fault-pvc-nearly-full --ignore-not-found --wait=true >/dev/null 2>&1 || true
 }
 
 recover_crashloop_no_alert() {
@@ -302,16 +309,13 @@ order_system_pod_ips() {
 
 kill_order_system_mysql_sessions() {
   order_ips=$1
+  root_password=$2
   if [ -z "$order_ips" ]; then
     echo "order system pod IP is not available" >&2
     return 1
   fi
-  if ! root_password=$(mysql_root_password); then
-    echo "failed to read MySQL root password" >&2
-    return 1
-  fi
-  attempt=0
-  while :; do
+  index=0
+  while [ "$index" -lt 5 ]; do
     if ! processlist=$(
       k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$root_password" mysql -uroot -N -B \
         -e "SELECT ID, HOST FROM information_schema.PROCESSLIST WHERE USER='platform' AND DB='platform'"
@@ -324,27 +328,104 @@ kill_order_system_mysql_sessions() {
         awk -v ips="$order_ips" 'BEGIN { count=split(ips, podIPs, " ") } { for (i=1; i<=count; i++) if (index($2, podIPs[i] ":") == 1) print "KILL " $1 ";" }'
     )
     if [ -z "$kill_statements" ]; then
-      if [ "$attempt" -eq 0 ]; then
-        echo "no order-system MySQL sessions found to kill" >&2
-        return 1
+      if [ "$index" -lt 4 ]; then
+        drive_order_api_request
+        index=$((index + 1))
+        sleep 1
+        continue
       fi
       return 0
-    fi
-    if [ "$attempt" -ge 5 ]; then
-      echo "order-system MySQL sessions persisted after kill" >&2
-      return 1
     fi
     if ! printf '%s\n' "$kill_statements" |
       k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$root_password" mysql -uroot -N -B >/dev/null; then
       echo "failed to kill order-system MySQL sessions" >&2
       return 1
     fi
-    attempt=$((attempt + 1))
-    sleep 1
+    verify=0
+    while [ "$verify" -lt 5 ]; do
+      sleep 1
+      if ! processlist=$(
+        k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$root_password" mysql -uroot -N -B \
+          -e "SELECT ID, HOST FROM information_schema.PROCESSLIST WHERE USER='platform' AND DB='platform'"
+      ); then
+        echo "failed to read MySQL processlist" >&2
+        return 1
+      fi
+      kill_statements=$(
+        printf '%s\n' "$processlist" |
+          awk -v ips="$order_ips" 'BEGIN { count=split(ips, podIPs, " ") } { for (i=1; i<=count; i++) if (index($2, podIPs[i] ":") == 1) print "KILL " $1 ";" }'
+      )
+      if [ -z "$kill_statements" ]; then
+        return 0
+      fi
+      verify=$((verify + 1))
+    done
+    echo "order-system MySQL sessions persisted after kill" >&2
+    return 1
+  done
+  return 0
+}
+
+cleanup_order_api_port_forwards() {
+  if [ -n "${order_api_forward_pid:-}" ]; then
+    kill "$order_api_forward_pid" 2>/dev/null || true
+    wait "$order_api_forward_pid" 2>/dev/null || true
+    order_api_forward_pid=
+  fi
+  if [ -n "${prometheus_forward_pid:-}" ]; then
+    kill "$prometheus_forward_pid" 2>/dev/null || true
+    wait "$prometheus_forward_pid" 2>/dev/null || true
+    prometheus_forward_pid=
+  fi
+}
+
+start_order_api_port_forward() {
+  kubectl --context "$context" -n business port-forward svc/order-web-api "${order_api_forward_port}:80" >/dev/null 2>&1 &
+  order_api_forward_pid=$!
+}
+
+start_prometheus_port_forward() {
+  kubectl --context "$context" -n monitoring port-forward "$prometheus_service" "${prometheus_forward_port}:9090" >/dev/null 2>&1 &
+  prometheus_forward_pid=$!
+}
+
+drive_order_api_request() {
+  curl -sS --max-time 5 -o /dev/null -X POST \
+    -H 'Content-Type: application/json' \
+    --data '{"customer_id":"fault-api-errors","product_id":"sku-book","quantity":1}' \
+    "http://127.0.0.1:${order_api_forward_port}/api/orders" >/dev/null 2>&1 || true
+}
+
+drive_order_api_requests() {
+  request_index=0
+  while [ "$request_index" -lt 5 ]; do
+    drive_order_api_request
+    request_index=$((request_index + 1))
   done
 }
 
-inject_api_errors() {
+wait_order_db_error_signal() {
+  index=0
+  while [ "$index" -lt 60 ]; do
+    drive_order_api_requests
+    if response=$(curl -fsS --max-time 5 --get \
+      --data-urlencode 'query=ALERTS{alertname="OrderDatabaseErrorRateHigh",alertstate="firing"}' \
+      "http://127.0.0.1:${prometheus_forward_port}/api/v1/query" 2>/dev/null) &&
+      printf '%s' "$response" |
+        jq -e '.status == "success" and (.data.result | length > 0) and ([.data.result[].value[1]] | any(. == "1"))' >/dev/null 2>&1; then
+      return 0
+    fi
+    index=$((index + 1))
+    sleep 5
+  done
+  echo "OrderDatabaseErrorRateHigh did not fire after api-errors injection" >&2
+  return 1
+}
+
+inject_api_errors() (
+  order_api_forward_pid=
+  prometheus_forward_pid=
+  trap cleanup_order_api_port_forwards EXIT INT TERM
   if ! order_ips=$(order_system_pod_ips); then
     echo "failed to list order system pods" >&2
     return 1
@@ -370,8 +451,15 @@ inject_api_errors() {
   k -n middleware patch service mysql --type=json \
     -p "[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":$broken_mysql_port}]" >/dev/null
   wait_mysql_endpoint_port "$broken_mysql_port" 30
-  kill_order_system_mysql_sessions "$order_ips"
-}
+  if ! root_password=$(mysql_root_password); then
+    echo "failed to read MySQL root password" >&2
+    return 1
+  fi
+  start_order_api_port_forward
+  start_prometheus_port_forward
+  kill_order_system_mysql_sessions "$order_ips" "$root_password"
+  wait_order_db_error_signal
+)
 
 inject_oom_killed() {
   k apply -f "$chaos_dir/fault-oom.yaml" >/dev/null
@@ -396,11 +484,42 @@ wait_pvc_filled() {
   return 1
 }
 
-inject_pvc_nearly_full() {
+wait_pvc_prometheus_metric() {
+  pod_name=$1
+  index=0
+  while [ "$index" -lt 30 ]; do
+    if response=$(curl -fsS --max-time 5 --get \
+      --data-urlencode "query=max(kubelet_volume_stats_used_bytes{namespace=\"business\",persistentvolumeclaim=\"fault-pvc-nearly-full\",source=\"fault-library\",fault_instance=\"$pod_name\"} / kubelet_volume_stats_capacity_bytes{namespace=\"business\",persistentvolumeclaim=\"fault-pvc-nearly-full\",source=\"fault-library\",fault_instance=\"$pod_name\"} * 100) >= 90" \
+      "http://127.0.0.1:${prometheus_forward_port}/api/v1/query" 2>/dev/null) &&
+      printf '%s' "$response" |
+        jq -e '.status == "success" and (.data.result | length > 0)' >/dev/null 2>&1; then
+      return 0
+    fi
+    index=$((index + 1))
+    sleep 5
+  done
+  echo "fault PVC usage metric did not reach 90% in Prometheus" >&2
+  return 1
+}
+
+inject_pvc_nearly_full() (
+  prometheus_forward_pid=
+  trap cleanup_order_api_port_forwards EXIT INT TERM
   k apply -f "$chaos_dir/fault-pvc-nearly-full.yaml" >/dev/null
   wait_deployment business fault-pvc-nearly-full
   wait_pvc_filled
-}
+  if ! pod_name=$(k -n business get pods -l app.kubernetes.io/name=fault-pvc-nearly-full -o json |
+    jq -r '.items[0].metadata.name // empty'); then
+    echo "failed to read fault-pvc-nearly-full pod" >&2
+    return 1
+  fi
+  if [ -z "$pod_name" ]; then
+    echo "fault-pvc-nearly-full pod is not available" >&2
+    return 1
+  fi
+  start_prometheus_port_forward
+  wait_pvc_prometheus_metric "$pod_name"
+)
 
 wait_crashloop_backoff() {
   index=0

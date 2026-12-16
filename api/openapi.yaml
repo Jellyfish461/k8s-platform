@@ -1634,7 +1634,7 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
         "409":
-          description: 并发额度已满
+          description: 并发额度已满，或复用会话与请求模式不一致
           content:
             application/json:
               schema:

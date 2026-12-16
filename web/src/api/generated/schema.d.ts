@@ -4083,7 +4083,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            /** @description 并发额度已满 */
+            /** @description 并发额度已满，或复用会话与请求模式不一致 */
             409: {
                 headers: {
                     [name: string]: unknown;

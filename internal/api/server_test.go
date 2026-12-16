@@ -843,6 +843,62 @@ func fetchIncidentDetail(t *testing.T, router http.Handler, incidentID string) s
 	return detail
 }
 
+type noNamespaceObservabilityProvider struct {
+	detail store.IncidentDetail
+}
+
+func (p noNamespaceObservabilityProvider) GetIncident(_ context.Context, _ string) (store.IncidentDetail, error) {
+	return p.detail, nil
+}
+
+func (p noNamespaceObservabilityProvider) GetTarget(_ context.Context, id string) (store.Target, error) {
+	return store.Target{ID: id, Kind: "cluster"}, nil
+}
+
+func (p noNamespaceObservabilityProvider) ListTargets(_ context.Context, _ store.TargetFilter) (store.TargetPage, error) {
+	return store.TargetPage{Items: []store.Target{{ID: p.detail.Incident.TargetID, Kind: "cluster"}}, Total: 1}, nil
+}
+
+func TestIncidentObservabilityWithoutNamespacePreservesInvalidQuery(t *testing.T) {
+	now := time.Now().UTC()
+	provider := noNamespaceObservabilityProvider{detail: store.IncidentDetail{
+		Incident: store.Incident{
+			ID:           "inc-no-namespace",
+			TargetID:     "tgt-business",
+			OpenedAt:     now,
+			LastSignalAt: now,
+		},
+	}}
+	harness := newTestHarness(t, time.Hour, now, func(options *Options) {
+		options.Observability = obs.NewService(provider, provider)
+	})
+	token := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
+	for _, suffix := range []string{"/logs", "/metrics"} {
+		response := performRequest(
+			harness.router,
+			http.MethodGet,
+			"/api/v1/incidents/inc-no-namespace"+suffix,
+			token,
+			"",
+		)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("%s status = %d, want 400, body = %s", suffix, response.Code, response.Body.String())
+		}
+		var failure struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
+			t.Fatalf("decode %s error: %v", suffix, err)
+		}
+		if failure.Error.Code != "invalid_query" || !strings.Contains(failure.Error.Message, "namespace") {
+			t.Fatalf("unexpected %s error: %+v", suffix, failure)
+		}
+	}
+}
+
 func TestIncidentObservabilityScopedProxy(t *testing.T) {
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
 	token := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")

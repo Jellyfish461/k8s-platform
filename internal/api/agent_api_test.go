@@ -84,6 +84,133 @@ func TestConversationOwnershipAndMessageRestore(t *testing.T) {
 	}
 }
 
+func TestConversationModeMismatchReturnsConflictWithoutSideEffects(t *testing.T) {
+	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	router := harness.router
+	viewer := loginToken(t, router, "viewer@example.invalid", "viewer-password")
+
+	created := performRequest(router, http.MethodPost, "/api/v1/conversations", viewer, `{
+		"title":"诊断会话",
+		"mode":"diagnose",
+		"scope":{"target_id":"tgt-business","namespace":"business"}
+	}`)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create diagnose conversation status = %d, body = %s", created.Code, created.Body.String())
+	}
+	var conversation store.Conversation
+	if err := json.Unmarshal(created.Body.Bytes(), &conversation); err != nil {
+		t.Fatalf("decode diagnose conversation: %v", err)
+	}
+
+	attempt := performRequest(router, http.MethodPost, "/api/v1/runs", viewer, `{
+		"conversation_id":"`+conversation.ID+`",
+		"mode":"chat",
+		"prompt":"误用诊断会话",
+		"scope":{"target_id":"tgt-business","namespace":"other"}
+	}`)
+	if attempt.Code != http.StatusConflict {
+		t.Fatalf("mode mismatch status = %d, want 409, body = %s", attempt.Code, attempt.Body.String())
+	}
+	var failure struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(attempt.Body.Bytes(), &failure); err != nil {
+		t.Fatalf("decode mode mismatch error: %v", err)
+	}
+	if failure.Error.Code != "conversation_mode_mismatch" || failure.Error.Message == "" {
+		t.Fatalf("unexpected mode mismatch error: %+v", failure)
+	}
+
+	after := performRequest(router, http.MethodGet, "/api/v1/conversations/"+conversation.ID, viewer, "")
+	if after.Code != http.StatusOK {
+		t.Fatalf("get conversation status = %d, body = %s", after.Code, after.Body.String())
+	}
+	var unchanged store.Conversation
+	if err := json.Unmarshal(after.Body.Bytes(), &unchanged); err != nil {
+		t.Fatalf("decode unchanged conversation: %v", err)
+	}
+	if unchanged.Mode != "diagnose" || unchanged.Scope == nil ||
+		unchanged.Scope.TargetID != "tgt-business" || unchanged.Scope.Namespace != "business" ||
+		unchanged.ActiveRunID != "" || unchanged.MessageCount != 0 {
+		t.Fatalf("mode mismatch changed conversation: %+v", unchanged)
+	}
+
+	messages := performRequest(router, http.MethodGet, "/api/v1/conversations/"+conversation.ID+"/messages", viewer, "")
+	if messages.Code != http.StatusOK {
+		t.Fatalf("list messages status = %d, body = %s", messages.Code, messages.Body.String())
+	}
+	var page store.MessagePage
+	if err := json.Unmarshal(messages.Body.Bytes(), &page); err != nil {
+		t.Fatalf("decode messages: %v", err)
+	}
+	if page.Total != 0 || len(page.Items) != 0 {
+		t.Fatalf("mode mismatch wrote messages: %+v", page)
+	}
+}
+
+func TestChatRunCreatesAndReusesConversation(t *testing.T) {
+	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	router := harness.router
+	viewer := loginToken(t, router, "viewer@example.invalid", "viewer-password")
+
+	first := performRequest(router, http.MethodPost, "/api/v1/runs", viewer, `{
+		"mode":"chat",
+		"prompt":"第一轮聊天"
+	}`)
+	if first.Code != http.StatusAccepted {
+		t.Fatalf("first chat run status = %d, body = %s", first.Code, first.Body.String())
+	}
+	var firstRun store.AgentRun
+	if err := json.Unmarshal(first.Body.Bytes(), &firstRun); err != nil {
+		t.Fatalf("decode first chat run: %v", err)
+	}
+	if firstRun.ConversationID == "" || firstRun.Mode != "chat" {
+		t.Fatalf("unexpected first chat run: %+v", firstRun)
+	}
+	waitFor(t, 2*time.Second, func() bool {
+		response := performRequest(router, http.MethodGet, "/api/v1/runs/"+firstRun.ID, viewer, "")
+		if response.Code != http.StatusOK {
+			return false
+		}
+		var current store.AgentRun
+		if err := json.Unmarshal(response.Body.Bytes(), &current); err != nil {
+			return false
+		}
+		return current.Status != "running" && current.Status != "queued"
+	})
+
+	second := performRequest(router, http.MethodPost, "/api/v1/runs", viewer, `{
+		"conversation_id":"`+firstRun.ConversationID+`",
+		"mode":"chat",
+		"prompt":"第二轮聊天"
+	}`)
+	if second.Code != http.StatusAccepted {
+		t.Fatalf("reused chat run status = %d, body = %s", second.Code, second.Body.String())
+	}
+	var secondRun store.AgentRun
+	if err := json.Unmarshal(second.Body.Bytes(), &secondRun); err != nil {
+		t.Fatalf("decode reused chat run: %v", err)
+	}
+	if secondRun.ConversationID != firstRun.ConversationID || secondRun.Mode != "chat" {
+		t.Fatalf("unexpected reused chat run: %+v", secondRun)
+	}
+
+	fetched := performRequest(router, http.MethodGet, "/api/v1/runs/"+secondRun.ID, viewer, "")
+	if fetched.Code != http.StatusOK {
+		t.Fatalf("get reused chat run status = %d, body = %s", fetched.Code, fetched.Body.String())
+	}
+	var persisted store.AgentRun
+	if err := json.Unmarshal(fetched.Body.Bytes(), &persisted); err != nil {
+		t.Fatalf("decode persisted chat run: %v", err)
+	}
+	if persisted.ConversationID != firstRun.ConversationID || persisted.Mode != "chat" {
+		t.Fatalf("unexpected persisted chat run: %+v", persisted)
+	}
+}
+
 func TestAgentRunPersistsEventsMessagesAndReplaysSSE(t *testing.T) {
 	harness := newTestHarness(t, time.Hour, time.Now().UTC())
 	router := harness.router

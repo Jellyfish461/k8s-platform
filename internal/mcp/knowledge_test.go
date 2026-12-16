@@ -190,6 +190,11 @@ func TestMCPSearchKnowledgeReturnsChunkAndFullText(t *testing.T) {
 	if len(page.Items) == 0 {
 		t.Fatal("search returned no chunk")
 	}
+	for _, item := range page.Items {
+		if item.EntryID == "" || !strings.HasPrefix(item.Display, "["+item.EntryID+"]") {
+			t.Fatalf("search item is missing entry_id or display prefix: %+v", item)
+		}
+	}
 	hit := page.Items[0]
 	if hit.EntryID != entry.ID || hit.ChunkID == "" || !strings.HasPrefix(hit.Heading, "排查步骤") ||
 		!strings.Contains(hit.Heading, "检查 Redis 监听地址") {

@@ -37,6 +37,80 @@ func TestMCPRequiresToken(t *testing.T) {
 	}
 }
 
+func TestMCPListIncidentsDiagnosisSummaryKeepsIDs(t *testing.T) {
+	handler, repo, signer, _ := newTestMCP(t)
+	ctx := context.Background()
+	observedAt := time.Now().UTC()
+	seededIDs := make([]string, 0, 20)
+	for index := 0; index < 20; index++ {
+		groupKey := fmt.Sprintf("business/long-incident-%02d", index)
+		incident, _, err := repo.CreateIncidentWithSignal(ctx, store.AlertInput{
+			Fingerprint: fmt.Sprintf("fp-long-incident-%02d", index),
+			Kind:        "alert",
+			Source:      "alertmanager",
+			Name:        fmt.Sprintf("LongIncidentAlert-%02d", index),
+			Summary:     fmt.Sprintf("故障标题-%02d ", index) + strings.Repeat("长摘要", 700),
+			Message:     strings.Repeat("信号消息", 150),
+			Severity:    "warning",
+			Status:      "firing",
+			GroupKey:    groupKey,
+			Namespace:   "business",
+			Workload:    fmt.Sprintf("workload-%02d", index),
+			TargetID:    "tgt-business",
+			StartsAt:    observedAt,
+			LastSeen:    observedAt,
+		}, groupKey, nil, observedAt)
+		if err != nil {
+			t.Fatalf("create long incident %d: %v", index, err)
+		}
+		seededIDs = append(seededIDs, incident.ID)
+	}
+	token, _, err := signer.Sign(auth.SessionIdentity{
+		ConversationID: "conv-list-summary",
+		UserID:         "user-1",
+		Mode:           auth.SessionModeDiagnose,
+		Scope:          auth.SessionScope{TargetID: "tgt-business"},
+	})
+	if err != nil {
+		t.Fatalf("sign diagnose session: %v", err)
+	}
+	call := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"list_incidents","arguments":{"page_size":100}}}`)
+	result := decodeToolResult(t, call)
+	if result.IsError {
+		t.Fatalf("list_incidents failed: %+v", result.Content)
+	}
+	var summary struct {
+		Total    int      `json:"total"`
+		Returned int      `json:"returned"`
+		Names    []string `json:"names"`
+		Hint     string   `json:"hint"`
+	}
+	if err := json.Unmarshal(toolData(t, result), &summary); err != nil {
+		t.Fatalf("decode compact incident summary: %v", err)
+	}
+	if summary.Total < len(seededIDs) || summary.Returned != summary.Total {
+		t.Fatalf("unexpected compact incident counts: %+v", summary)
+	}
+	if len(summary.Names) != summary.Returned {
+		t.Fatalf("compact incident summary has %d names for %d items", len(summary.Names), summary.Returned)
+	}
+	names := make(map[string]struct{}, len(summary.Names))
+	for _, name := range summary.Names {
+		if strings.TrimSpace(name) == "" {
+			t.Fatalf("compact incident summary contains an empty name: %+v", summary.Names)
+		}
+		names[name] = struct{}{}
+	}
+	for _, id := range seededIDs {
+		if _, ok := names[id]; !ok {
+			t.Fatalf("compact incident summary dropped incident %s: %+v", id, summary.Names)
+		}
+	}
+	if !strings.Contains(summary.Hint, "不要重复查询") {
+		t.Fatalf("unexpected compact incident hint: %q", summary.Hint)
+	}
+}
+
 func TestMCPInitializeAndToolsList(t *testing.T) {
 	handler, _, _, _ := newTestMCP(t)
 
@@ -144,7 +218,7 @@ func TestMCPQueryMetricsSuccessAndAudit(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"success","data":{"result":[{"metric":{"pod":"checkout-api-1"},"values":[["1","2"],["2","4"]]}]}}`))
 	}))
 	t.Cleanup(prometheus.Close)
-	handler, repo, _ := newTestMCPObservability(t, prometheus.URL, "")
+	handler, repo, _, _ := newTestMCPObservability(t, prometheus.URL, "")
 	middlewareTarget, err := repo.CreateTarget(context.Background(), store.TargetInput{
 		Name:      "mysql-owner-test",
 		Kind:      "middleware",
@@ -185,7 +259,7 @@ func TestMCPQueryMetricsAndLogsResolveIncidentTarget(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"success","data":{"result":[]}}`))
 	}))
 	t.Cleanup(loki.Close)
-	handler, repo, _ := newTestMCPObservability(t, prometheus.URL, loki.URL)
+	handler, repo, _, _ := newTestMCPObservability(t, prometheus.URL, loki.URL)
 	opened := time.Now().UTC().Add(-5 * time.Minute)
 	incident, _, err := repo.CreateIncidentWithSignal(context.Background(), store.AlertInput{
 		Fingerprint: "fp-metrics-incident-target", Kind: "alert", Source: "alertmanager",
@@ -561,7 +635,7 @@ func TestMCPQueryMetricsInvalidPromQL(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": parse error"}`))
 	}))
 	t.Cleanup(prometheus.Close)
-	handler, repo, _ := newTestMCPObservability(t, prometheus.URL, "")
+	handler, repo, _, _ := newTestMCPObservability(t, prometheus.URL, "")
 
 	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"promql_query","arguments":{"query":"up{","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:01:00Z","step":"30s"}}}`)
 	response := decodeRPC(t, call)
@@ -591,7 +665,7 @@ func TestMCPQueryMetricsTimeout(t *testing.T) {
 		<-release
 	}))
 	t.Cleanup(func() { close(release); prometheus.Close() })
-	handler, _, _ := newTestMCPObservability(t, prometheus.URL, "", obs.WithTimeout(10*time.Millisecond))
+	handler, _, _, _ := newTestMCPObservability(t, prometheus.URL, "", obs.WithTimeout(10*time.Millisecond))
 
 	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"promql_query","arguments":{"query":"up","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:01:00Z","step":"30s"}}}`)
 	response := decodeRPC(t, call)
@@ -615,7 +689,7 @@ func TestMCPQueryLogsSuccessInvalidLogQLAndUnreachable(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"success","data":{"result":[{"stream":{"pod":"checkout-api-1","namespace":"business"},"values":[["1733712000000000000","ready"]]}]}}`))
 	}))
 	t.Cleanup(loki.Close)
-	handler, repo, _ := newTestMCPObservability(t, "", loki.URL)
+	handler, repo, _, _ := newTestMCPObservability(t, "", loki.URL)
 
 	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"logql_query","arguments":{"query":"{job=\"pods\"}","namespace":"business","pod":"checkout-api-1","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:10:00Z","limit":100}}}`)
 	response := decodeRPC(t, call)
@@ -643,7 +717,7 @@ func TestMCPQueryLogsSuccessInvalidLogQLAndUnreachable(t *testing.T) {
 		t.Fatal("expected structured LogQL error")
 	}
 
-	unreachable, _, _ := newTestMCPObservability(t, "", "")
+	unreachable, _, _, _ := newTestMCPObservability(t, "", "")
 	unreachableCall := performMCP(t, unreachable, testInternalToken, `{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"logql_query","arguments":{"query":"{job=\"pods\"}","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:10:00Z"}}}`)
 	unreachableResponse := decodeRPC(t, unreachableCall)
 	var unreachableResult toolResult
@@ -794,7 +868,7 @@ func newTestMCPObservability(
 	prometheusURL string,
 	lokiURL string,
 	options ...obs.Option,
-) (http.Handler, *mcpFixture, *obs.Service) {
+) (http.Handler, *mcpFixture, *auth.SessionSigner, *obs.Service) {
 	t.Helper()
 	repository := teststore.Repository(t)
 	if err := repository.EnsureClusterTarget(context.Background(), store.BootstrapClusterTarget{ID: "tgt-business", Name: "business", KubeconfigPath: "/tmp/business-kubeconfig", PrometheusURL: prometheusURL, LokiURL: lokiURL}); err != nil {
@@ -813,7 +887,7 @@ func newTestMCPObservability(
 		Targets:       repository,
 		Observability: observability,
 	})
-	return handler, repo, observability
+	return handler, repo, sessionSigner, observability
 }
 
 func latestOperation(t *testing.T, repo *mcpFixture) store.Operation {

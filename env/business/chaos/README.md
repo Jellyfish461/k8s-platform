@@ -30,10 +30,12 @@
 - `kafka-lag` 会暂停 `order-worker` Deployment，注入前把原始副本数记录在对象注解里，恢复时
   写回副本数、等待 Deployment 滚动收敛并移除注解，避免恢复期的 Pending 状态干扰下一轮评测。
 - `api-errors` 只把 MySQL Service 的 `targetPort` 改为 3307，等待 EndpointSlice 端口传播后
-  终止 `order-web-api` 与 `order-worker` 已有的 MySQL 会话，让数据库错误立即暴露；它不重启
-  或滚动重启任何工作负载。恢复时把原 `targetPort` 写回 Service，等待端口恢复传播并移除注解。
+  驱动订单请求并终止 `order-web-api` 与 `order-worker` 已有的 MySQL 会话，等待
+  `OrderDatabaseErrorRateHigh` 告警确认后返回；它不重启或滚动重启任何工作负载。恢复时把原
+  `targetPort` 写回 Service，等待端口恢复传播并移除注解。
 - `pvc-nearly-full` 只使用 `business` 下 256Mi 的临时 PVC，在 `k8s-worker2` 写入 235Mi
-  后由巡检读取真实 kubelet 容量指标；恢复时删除工作负载与 PVC。
+  后由故障自带的导出器和 PodMonitor 暴露按 PVC 声明的容量与用量，巡检据此读取超过 90% 的
+  指标；恢复时删除工作负载、PVC 与 PodMonitor。
 - `crashloop-no-alert` 只创建会退出失败的 Deployment，不创建额外告警规则，用来验证
   Kubernetes Warning 事件与 CrashLoop 巡检发现链路。
 

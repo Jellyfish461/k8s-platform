@@ -9,12 +9,152 @@ import (
 	"time"
 
 	"k8s-platform/internal/store"
-	"k8s-platform/internal/targets"
-	"k8s.io/client-go/kubernetes/fake"
 )
 
-func TestBuildAgentRunContextSuppliesIncidentEvidence(t *testing.T) {
-	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+type sseContractEvent struct {
+	Type string
+	Data json.RawMessage
+}
+
+func parseSSEContractEvents(body string) []sseContractEvent {
+	events := make([]sseContractEvent, 0)
+	for _, block := range strings.Split(strings.TrimSpace(body), "\n\n") {
+		var eventType, data string
+		for _, line := range strings.Split(block, "\n") {
+			switch {
+			case strings.HasPrefix(line, "event:"):
+				eventType = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+			case strings.HasPrefix(line, "data:"):
+				data = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			}
+		}
+		if eventType == "" || data == "" {
+			continue
+		}
+		events = append(events, sseContractEvent{
+			Type: eventType,
+			Data: json.RawMessage(data),
+		})
+	}
+	return events
+}
+
+func startDiagnosisRun(t *testing.T, harness *testHarness, token, incidentID string) store.AgentRun {
+	t.Helper()
+	start := performRequest(
+		harness.router,
+		http.MethodPost,
+		"/api/v1/runs",
+		token,
+		`{"mode":"diagnose","prompt":"诊断","incident_id":"`+incidentID+`"}`,
+	)
+	if start.Code != http.StatusAccepted {
+		t.Fatalf("start diagnose status = %d, body = %s", start.Code, start.Body.String())
+	}
+	var run store.AgentRun
+	if err := json.Unmarshal(start.Body.Bytes(), &run); err != nil {
+		t.Fatalf("decode diagnose run: %v", err)
+	}
+	return run
+}
+
+func waitForRunStatus(
+	t *testing.T,
+	harness *testHarness,
+	token, runID, status string,
+) store.AgentRun {
+	t.Helper()
+	var latest store.AgentRun
+	waitFor(t, 3*time.Second, func() bool {
+		response := performRequest(
+			harness.router,
+			http.MethodGet,
+			"/api/v1/runs/"+runID,
+			token,
+			"",
+		)
+		if response.Code != http.StatusOK {
+			return false
+		}
+		var run store.AgentRun
+		if err := json.Unmarshal(response.Body.Bytes(), &run); err != nil {
+			return false
+		}
+		latest = run
+		return run.Status == status
+	})
+	return latest
+}
+
+func waitForRunContractEvent(
+	t *testing.T,
+	harness *testHarness,
+	token, runID, eventType string,
+) json.RawMessage {
+	t.Helper()
+	var payload json.RawMessage
+	waitFor(t, 3*time.Second, func() bool {
+		response := performRequest(
+			harness.router,
+			http.MethodGet,
+			"/api/v1/runs/"+runID+"/events",
+			token,
+			"",
+		)
+		if response.Code != http.StatusOK {
+			return false
+		}
+		for _, event := range parseSSEContractEvents(response.Body.String()) {
+			if event.Type != eventType {
+				continue
+			}
+			var envelope struct {
+				Type string          `json:"type"`
+				Data json.RawMessage `json:"data"`
+			}
+			if err := json.Unmarshal(event.Data, &envelope); err != nil ||
+				envelope.Type != eventType || len(envelope.Data) == 0 {
+				continue
+			}
+			payload = append(json.RawMessage(nil), envelope.Data...)
+			return true
+		}
+		return false
+	})
+	return payload
+}
+
+func seedTargetIncident(
+	t *testing.T,
+	repo *store.Postgres,
+	title, targetID string,
+) store.Incident {
+	t.Helper()
+	now := time.Now().UTC()
+	incident, _, err := repo.CreateIncidentWithSignal(context.Background(), store.AlertInput{
+		Fingerprint: "fp-" + title,
+		Name:        "KubePodCrashLooping",
+		Summary:     title,
+		Message:     "Pod 反复重启",
+		Severity:    "warning",
+		Status:      "firing",
+		GroupKey:    targetID + "/" + title,
+		Namespace:   "business",
+		Workload:    "checkout-api",
+		TargetID:    targetID,
+		StartsAt:    now.Add(-5 * time.Minute),
+		LastSeen:    now.Add(-time.Minute),
+	}, targetID+"/"+title, nil, now)
+	if err != nil {
+		t.Fatalf("create incident: %v", err)
+	}
+	return incident
+}
+
+func TestAgentRunContextSuppliesIncidentEvidence(t *testing.T) {
+	harness := newTestHarness(t, time.Hour, time.Now().UTC(), func(options *Options) {
+		options.DisableResearch = true
+	})
 	ctx := context.Background()
 	now := time.Now().UTC()
 	incident, _, err := harness.repo.CreateIncidentWithSignal(ctx, store.AlertInput{
@@ -110,11 +250,13 @@ func TestBuildAgentRunContextSuppliesIncidentEvidence(t *testing.T) {
 		t.Fatalf("create unrelated target: %v", err)
 	}
 
-	targetService := targets.NewService(harness.repo, fixedTargetProvider{client: fake.NewSimpleClientset()}, nil)
-	srv := &server{repo: harness.repo, opts: Options{Targets: targetService}}
-	runContext := srv.buildAgentRunContext(ctx, createRunRequest{IncidentID: incident.ID})
-
-	if runContext.Incident == nil {
+	token := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
+	startDiagnosisRun(t, harness, token, incident.ID)
+	if len(harness.agentClient.starts) != 1 {
+		t.Fatalf("agent starts = %d, want 1", len(harness.agentClient.starts))
+	}
+	runContext := harness.agentClient.starts[0].Context
+	if runContext == nil || runContext.Incident == nil {
 		t.Fatal("run context is missing the incident")
 	}
 	if len(runContext.Incident.Signals) == 0 {
@@ -137,16 +279,14 @@ func TestBuildAgentRunContextSuppliesIncidentEvidence(t *testing.T) {
 	if sources["rules"] != "规则诊断标记" || sources["agent"] != "Agent 诊断标记" {
 		t.Fatalf("existing diagnoses were not supplied: %+v", runContext.Incident.Diagnoses)
 	}
-	if runContext.Incident.RuleDiagnosis == nil || runContext.Incident.RuleDiagnosis.Summary != "规则诊断标记" {
+	if runContext.Incident.RuleDiagnosis == nil ||
+		runContext.Incident.RuleDiagnosis.Summary != "规则诊断标记" {
 		t.Fatalf("rule diagnosis was not separated for the prompt: %+v", runContext.Incident.RuleDiagnosis)
 	}
 	if len(runContext.Incident.Operations) != 1 ||
 		runContext.Incident.Operations[0].ID != operation.ID ||
 		runContext.Incident.Operations[0].ResultSummary != "已有操作标记" {
 		t.Fatalf("incident operations were not supplied: %+v", runContext.Incident.Operations)
-	}
-	if len(runContext.RemediationDefinitions) == 0 {
-		t.Fatal("built-in remediation definitions were not supplied")
 	}
 	foundDefinition := false
 	for _, definition := range runContext.RemediationDefinitions {
@@ -192,7 +332,14 @@ func TestBuildAgentRunContextSuppliesIncidentEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create node incident: %v", err)
 	}
-	nodeContext := srv.buildAgentRunContext(ctx, createRunRequest{IncidentID: nodeIncident.ID})
+	startDiagnosisRun(t, harness, token, nodeIncident.ID)
+	if len(harness.agentClient.starts) != 2 {
+		t.Fatalf("agent starts = %d, want 2", len(harness.agentClient.starts))
+	}
+	nodeContext := harness.agentClient.starts[1].Context
+	if nodeContext == nil || nodeContext.Incident == nil {
+		t.Fatal("node run context is missing the incident")
+	}
 	if len(nodeContext.Incident.Changes) != 1 ||
 		nodeContext.Incident.Changes[0].Summary != "目标节点变更标记" {
 		t.Fatalf("node incident received unrelated changes: %+v", nodeContext.Incident.Changes)
@@ -200,44 +347,79 @@ func TestBuildAgentRunContextSuppliesIncidentEvidence(t *testing.T) {
 }
 
 func TestMetricTemplatesAndTargetsFollowScope(t *testing.T) {
-	targetList := []store.Target{
-		{ID: "tgt-business", Name: "business", Kind: "cluster", Status: "connected"},
-		{ID: "tgt-redis", Name: "order-redis", Kind: "middleware", Type: "redis", ClusterID: "tgt-business", Status: "connected"},
-		{ID: "tgt-mysql", Name: "order-mysql", Kind: "middleware", Type: "mysql", ClusterID: "tgt-business", Status: "connected"},
-		{ID: "tgt-other", Name: "other", Kind: "cluster", Status: "connected"},
+	harness := newTestHarness(t, time.Hour, time.Now().UTC(), func(options *Options) {
+		options.DisableResearch = true
+	})
+	ctx := context.Background()
+	redis, err := harness.repo.CreateTarget(ctx, store.TargetInput{
+		Name: "order-redis", Kind: "middleware", Type: "redis", ClusterID: "tgt-business",
+	})
+	if err != nil {
+		t.Fatalf("create redis target: %v", err)
+	}
+	mysql, err := harness.repo.CreateTarget(ctx, store.TargetInput{
+		Name: "order-mysql", Kind: "middleware", Type: "mysql", ClusterID: "tgt-business",
+	})
+	if err != nil {
+		t.Fatalf("create mysql target: %v", err)
+	}
+	other, err := harness.repo.CreateTarget(ctx, store.TargetInput{
+		Name: "other", Kind: "cluster", KubeconfigPath: "/tmp/other-cluster",
+	})
+	if err != nil {
+		t.Fatalf("create unrelated target: %v", err)
 	}
 
-	clusterMetrics := metricTemplatesForTargets(targetList, "tgt-business", "tgt-business")
-	clusterKeys := map[string]bool{}
-	for _, metric := range clusterMetrics {
-		clusterKeys[metric.Key] = true
-	}
-	if !clusterKeys["restarts"] || !clusterKeys["cpu"] || !clusterKeys["memory"] ||
-		clusterKeys["redis_memory"] || clusterKeys["mysql_slow_queries"] {
-		t.Fatalf("unexpected cluster metric templates: %+v", clusterMetrics)
-	}
-	redisMetrics := metricTemplatesForTargets(targetList, "tgt-redis", "")
-	if len(redisMetrics) != 1 || redisMetrics[0].Key != "redis_memory" {
-		t.Fatalf("unexpected redis metric templates: %+v", redisMetrics)
+	clusterIncident := seedTargetIncident(t, harness.repo, "cluster scope", "tgt-business")
+	redisIncident := seedTargetIncident(t, harness.repo, "redis scope", redis.ID)
+	token := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
+
+	startDiagnosisRun(t, harness, token, clusterIncident.ID)
+	startDiagnosisRun(t, harness, token, redisIncident.ID)
+	if len(harness.agentClient.starts) != 2 {
+		t.Fatalf("agent starts = %d, want 2", len(harness.agentClient.starts))
 	}
 
-	related := scopeRelatedTargets(targetList, "tgt-business")
-	relatedIDs := map[string]bool{}
-	for _, target := range related {
-		relatedIDs[target.ID] = true
+	clusterContext := harness.agentClient.starts[0].Context
+	if clusterContext == nil {
+		t.Fatal("cluster run context is missing")
 	}
-	if !relatedIDs["tgt-business"] || !relatedIDs["tgt-redis"] || !relatedIDs["tgt-mysql"] || relatedIDs["tgt-other"] {
-		t.Fatalf("unexpected scope targets: %+v", related)
+	clusterTargets := map[string]bool{}
+	for _, target := range clusterContext.Targets {
+		clusterTargets[target.ID] = true
 	}
-	redisRelated := scopeRelatedTargets(targetList, "tgt-redis")
-	if len(redisRelated) != 2 || redisRelated[0].ID != "tgt-business" ||
-		redisRelated[1].ID != "tgt-redis" {
-		t.Fatalf("middleware scope should include only its cluster and itself: %+v", redisRelated)
+	if !clusterTargets["tgt-business"] || !clusterTargets[redis.ID] ||
+		!clusterTargets[mysql.ID] || clusterTargets[other.ID] {
+		t.Fatalf("unexpected cluster scope targets: %+v", clusterContext.Targets)
+	}
+	clusterMetrics := map[string]bool{}
+	for _, metric := range clusterContext.MetricCatalog {
+		clusterMetrics[metric.Key] = true
+	}
+	if !clusterMetrics["restarts"] || !clusterMetrics["cpu"] || !clusterMetrics["memory"] ||
+		clusterMetrics["redis_memory"] || clusterMetrics["mysql_slow_queries"] {
+		t.Fatalf("unexpected cluster metric templates: %+v", clusterContext.MetricCatalog)
+	}
+
+	redisContext := harness.agentClient.starts[1].Context
+	if redisContext == nil {
+		t.Fatal("redis run context is missing")
+	}
+	if len(redisContext.MetricCatalog) != 1 ||
+		redisContext.MetricCatalog[0].Key != "redis_memory" {
+		t.Fatalf("unexpected redis metric templates: %+v", redisContext.MetricCatalog)
+	}
+	for _, target := range redisContext.Targets {
+		if target.ID == other.ID {
+			t.Fatalf("unrelated cluster leaked into redis scope: %+v", redisContext.Targets)
+		}
 	}
 }
 
 func TestAgentDiagnoseStepsDerivedFromToolEvents(t *testing.T) {
-	harness := newTestHarness(t, time.Hour, time.Now().UTC())
+	harness := newTestHarness(t, time.Hour, time.Now().UTC(), func(options *Options) {
+		options.DisableResearch = true
+	})
 	incident := seedIncident(t, harness.repo, "steps from events", "open", "warning")
 	contractRaw := `{"root_causes":[{"cause":"配置错误","confidence":0.9,"evidence":[]}],"steps_taken":[{"order":1,"title":"模型编造步骤","tool":"fabricated_tool","status":"completed"}],"remediation":[],"summary":"配置错误导致启动失败"}`
 	payload, _ := json.Marshal(map[string]any{
@@ -267,28 +449,25 @@ func TestAgentDiagnoseStepsDerivedFromToolEvents(t *testing.T) {
 	}, "\n")
 
 	token := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
-	start := performRequest(harness.router, http.MethodPost, "/api/v1/runs", token,
-		`{"mode":"diagnose","prompt":"诊断","incident_id":"`+incident.ID+`"}`)
-	if start.Code != http.StatusAccepted {
-		t.Fatalf("start diagnose status = %d, body = %s", start.Code, start.Body.String())
-	}
-	var run store.AgentRun
-	if err := json.Unmarshal(start.Body.Bytes(), &run); err != nil {
-		t.Fatalf("decode run: %v", err)
-	}
-	waitForRunEvent(t, harness.repo, run.ID, "run.completed", nil)
-
-	completedRun, err := harness.repo.GetAgentRunInternal(context.Background(), run.ID)
-	if err != nil {
-		t.Fatalf("get completed run: %v", err)
-	}
+	run := startDiagnosisRun(t, harness, token, incident.ID)
+	completedRun := waitForRunStatus(t, harness, token, run.ID, "completed")
 	if completedRun.ToolCallCount != 1 {
 		t.Fatalf("tool_call_count = %d, want 1 (submit_diagnosis must not count toward the tool budget)", completedRun.ToolCallCount)
 	}
 
-	detail, err := harness.repo.GetIncident(context.Background(), incident.ID)
-	if err != nil {
-		t.Fatalf("get incident: %v", err)
+	detailResponse := performRequest(
+		harness.router,
+		http.MethodGet,
+		"/api/v1/incidents/"+incident.ID,
+		token,
+		"",
+	)
+	if detailResponse.Code != http.StatusOK {
+		t.Fatalf("get incident status = %d, body = %s", detailResponse.Code, detailResponse.Body.String())
+	}
+	var detail store.IncidentDetail
+	if err := json.Unmarshal(detailResponse.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decode incident detail: %v", err)
 	}
 	if len(detail.Diagnoses) != 1 {
 		t.Fatalf("diagnoses = %+v", detail.Diagnoses)
@@ -304,28 +483,16 @@ func TestAgentDiagnoseStepsDerivedFromToolEvents(t *testing.T) {
 		}
 	}
 
-	events, err := harness.repo.ListRunEventsAfter(context.Background(), run.ID, -1)
-	if err != nil {
-		t.Fatalf("list run events: %v", err)
+	eventPayload := waitForRunContractEvent(t, harness, token, run.ID, "run.completed")
+	var completed struct {
+		StepsTaken []store.DiagnosisStep `json:"steps_taken"`
 	}
-	for _, event := range events {
-		if event.Type != "run.completed" {
-			continue
-		}
-		var completed runCompletedData
-		if err := json.Unmarshal(event.Payload, &completed); err != nil {
-			t.Fatalf("decode run.completed event: %v", err)
-		}
-		var published []store.DiagnosisStep
-		if err := json.Unmarshal(completed.StepsTaken, &published); err != nil {
-			t.Fatalf("decode published steps: %v", err)
-		}
-		if len(published) != 1 || published[0].Tool != "k8s_get" {
-			t.Fatalf("run.completed steps_taken = %+v", published)
-		}
-		return
+	if err := json.Unmarshal(eventPayload, &completed); err != nil {
+		t.Fatalf("decode run.completed event: %v", err)
 	}
-	t.Fatal("run.completed event not found")
+	if len(completed.StepsTaken) != 1 || completed.StepsTaken[0].Tool != "k8s_get" {
+		t.Fatalf("run.completed steps_taken = %+v", completed.StepsTaken)
+	}
 }
 
 func TestRunFailedAlwaysHasReadableReason(t *testing.T) {
@@ -340,10 +507,9 @@ func TestRunFailedAlwaysHasReadableReason(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			if message := readableRunFailure(testCase.errorCode); !strings.Contains(message, testCase.wantText) {
-				t.Fatalf("readableRunFailure(%q) = %q, want %q", testCase.errorCode, message, testCase.wantText)
-			}
-			harness := newTestHarness(t, time.Hour, time.Now().UTC())
+			harness := newTestHarness(t, time.Hour, time.Now().UTC(), func(options *Options) {
+				options.DisableResearch = true
+			})
 			incident := seedIncident(t, harness.repo, "readable failure", "open", "warning")
 			harness.agentClient.stream = strings.Join([]string{
 				`event: run.failed`,
@@ -351,42 +517,20 @@ func TestRunFailedAlwaysHasReadableReason(t *testing.T) {
 				``,
 			}, "\n")
 			token := loginToken(t, harness.router, "viewer@example.invalid", "viewer-password")
-			start := performRequest(harness.router, http.MethodPost, "/api/v1/runs", token,
-				`{"mode":"diagnose","prompt":"诊断","incident_id":"`+incident.ID+`"}`)
-			if start.Code != http.StatusAccepted {
-				t.Fatalf("start diagnose status = %d, body = %s", start.Code, start.Body.String())
-			}
-			var run store.AgentRun
-			if err := json.Unmarshal(start.Body.Bytes(), &run); err != nil {
-				t.Fatalf("decode run: %v", err)
-			}
-			waitForRunEvent(t, harness.repo, run.ID, "run.failed", func(event store.StoredRunEvent) bool {
-				finished, _ := harness.repo.GetAgentRunInternal(context.Background(), run.ID)
-				return finished.Status == "failed"
-			})
-			finished, err := harness.repo.GetAgentRunInternal(context.Background(), run.ID)
-			if err != nil {
-				t.Fatalf("get finished run: %v", err)
-			}
+			run := startDiagnosisRun(t, harness, token, incident.ID)
+			finished := waitForRunStatus(t, harness, token, run.ID, "failed")
 			if finished.AbortedReason == "" || !strings.Contains(finished.AbortedReason, testCase.wantText) {
 				t.Fatalf("aborted_reason = %q, want %q", finished.AbortedReason, testCase.wantText)
 			}
-			events, err := harness.repo.ListRunEventsAfter(context.Background(), run.ID, -1)
-			if err != nil {
-				t.Fatalf("list events: %v", err)
+			eventPayload := waitForRunContractEvent(t, harness, token, run.ID, "run.failed")
+			var payload struct {
+				Message string `json:"message"`
 			}
-			for _, event := range events {
-				if event.Type != "run.failed" {
-					continue
-				}
-				var payload runFailedData
-				if err := json.Unmarshal(event.Payload, &payload); err != nil {
-					t.Fatalf("decode run.failed event: %v", err)
-				}
-				if strings.TrimSpace(payload.Message) == "" {
-					t.Fatalf("run.failed event has empty readable message: %s", event.Payload)
-				}
-				break
+			if err := json.Unmarshal(eventPayload, &payload); err != nil {
+				t.Fatalf("decode run.failed event: %v", err)
+			}
+			if strings.TrimSpace(payload.Message) == "" {
+				t.Fatalf("run.failed event has empty readable message: %s", eventPayload)
 			}
 		})
 	}

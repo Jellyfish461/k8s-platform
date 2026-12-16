@@ -6,9 +6,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 
 	"k8s-platform/internal/auth"
 	"k8s-platform/internal/knowledge"
@@ -18,10 +24,65 @@ import (
 	"k8s-platform/internal/teststore"
 )
 
+type pagedDynamicClient struct {
+	dynamic.Interface
+	items     []unstructured.Unstructured
+	listCalls int
+}
+
+func (c *pagedDynamicClient) Resource(_ schema.GroupVersionResource) dynamic.NamespaceableResourceInterface {
+	return &pagedResourceClient{client: c}
+}
+
+type pagedResourceClient struct {
+	dynamic.NamespaceableResourceInterface
+	client *pagedDynamicClient
+}
+
+func (r *pagedResourceClient) Namespace(_ string) dynamic.ResourceInterface {
+	return r
+}
+
+func (r *pagedResourceClient) List(_ context.Context, options metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+	r.client.listCalls++
+	start := 0
+	if options.Continue != "" {
+		parsed, err := strconv.Atoi(options.Continue)
+		if err != nil {
+			return nil, err
+		}
+		start = parsed
+	}
+	limit := len(r.client.items)
+	if options.Limit > 0 && int(options.Limit) < limit {
+		limit = int(options.Limit)
+	}
+	end := start + limit
+	if end > len(r.client.items) {
+		end = len(r.client.items)
+	}
+	result := &unstructured.UnstructuredList{
+		Items: append([]unstructured.Unstructured(nil), r.client.items[start:end]...),
+	}
+	if end < len(r.client.items) {
+		result.SetContinue(strconv.Itoa(end))
+	}
+	return result, nil
+}
+
+type dynamicResourceProvider struct {
+	client dynamic.Interface
+}
+
+func (p dynamicResourceProvider) DynamicClient(_ string, _ ...string) (dynamic.Interface, error) {
+	return p.client, nil
+}
+
 type fakeResourceProvider struct {
 	getCalled      bool
 	describeCalled bool
 	describeErr    error
+	describeResult *kube.ResourceDescription
 	kubeconfig     string
 	listResult     kube.ResourceList
 }
@@ -37,6 +98,9 @@ func (f *fakeResourceProvider) DescribeResource(_ context.Context, kubeconfigPat
 	f.kubeconfig = kubeconfigPath
 	if f.describeErr != nil {
 		return kube.ResourceDescription{}, f.describeErr
+	}
+	if f.describeResult != nil {
+		return *f.describeResult, nil
 	}
 	return kube.ResourceDescription{
 		Resource:    kube.ResourceResult{Kind: "Deployment", Metadata: map[string]any{"name": "checkout-api"}},
@@ -70,6 +134,30 @@ func newResourceMCP(t *testing.T) (http.Handler, *mcpFixture, *fakeResourceProvi
 		Knowledge:     knowledge.NewService(repo, nil, time.Second),
 	})
 	return handler, repo, resources, signer
+}
+
+func newDynamicResourceMCP(t *testing.T, client dynamic.Interface) (http.Handler, *mcpFixture) {
+	t.Helper()
+	repository := teststore.Repository(t)
+	if err := repository.EnsureClusterTarget(context.Background(), store.BootstrapClusterTarget{
+		ID: "tgt-business", Name: "business", KubeconfigPath: "/tmp/business-kubeconfig",
+	}); err != nil {
+		t.Fatalf("ensure business target: %v", err)
+	}
+	repo := &mcpFixture{Postgres: repository}
+	signer, err := auth.NewSessionSigner(strings.Repeat("t", 32), "k8s-platform-test", time.Hour)
+	if err != nil {
+		t.Fatalf("new session signer: %v", err)
+	}
+	handler := NewServer(repo, Options{
+		Version:       "test",
+		InternalToken: testInternalToken,
+		SessionSigner: signer,
+		Targets:       repository,
+		Resources:     kube.NewResourceService(dynamicResourceProvider{client: client}),
+		Knowledge:     knowledge.NewService(repo, nil, time.Second),
+	})
+	return handler, repo
 }
 
 func TestMCPGetResourceNotFoundReturnsReadableResult(t *testing.T) {
@@ -158,6 +246,84 @@ func TestMCPResourceToolsListAndCallAudit(t *testing.T) {
 	if operation.Tool != "k8s_get" || operation.Status != "succeeded" || operation.ID != audited.OperationID ||
 		operation.IncidentID == nil || *operation.IncidentID != "inc-test-1" {
 		t.Fatalf("operation audit mismatch: %+v / %+v", operation, audited)
+	}
+}
+
+func TestMCPListResourcesPaginatesPastTwoHundred(t *testing.T) {
+	items := make([]unstructured.Unstructured, 0, 205)
+	for index := 0; index < 205; index++ {
+		items = append(items, unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1",
+			"kind":       "Pod",
+			"metadata": map[string]any{
+				"name":      fmt.Sprintf("pod-%03d", index),
+				"namespace": "business",
+			},
+			"status": map[string]any{"phase": "Running"},
+		}})
+	}
+	client := &pagedDynamicClient{items: items}
+	handler, _ := newDynamicResourceMCP(t, client)
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":205,"method":"tools/call","params":{"name":"k8s_list","arguments":{"kind":"pods","namespace":"business","full":true}}}`)
+	result := decodeToolResult(t, call)
+	if result.IsError {
+		t.Fatalf("k8s_list failed: %+v", result.Content)
+	}
+	var list kube.ResourceList
+	if err := json.Unmarshal(toolData(t, result), &list); err != nil {
+		t.Fatalf("decode paginated resource list: %v", err)
+	}
+	if list.Total != 205 || len(list.Items) != 205 {
+		t.Fatalf("paginated k8s_list returned total=%d items=%d, want 205", list.Total, len(list.Items))
+	}
+	if list.Items[0].Name != "pod-000" || list.Items[204].Name != "pod-204" {
+		t.Fatalf("paginated k8s_list lost rows: first=%q last=%q", list.Items[0].Name, list.Items[204].Name)
+	}
+	if client.listCalls < 2 {
+		t.Fatalf("fake cluster observed %d list calls, want at least 2", client.listCalls)
+	}
+}
+
+func TestMCPListResourcesRendersEventFields(t *testing.T) {
+	client := &pagedDynamicClient{items: []unstructured.Unstructured{{
+		Object: map[string]any{
+			"apiVersion": "v1",
+			"kind":       "Event",
+			"metadata": map[string]any{
+				"name":      "checkout-backoff",
+				"namespace": "business",
+			},
+			"involvedObject": map[string]any{
+				"kind":      "Pod",
+				"namespace": "business",
+				"name":      "checkout-api-1",
+			},
+			"type":          "Warning",
+			"reason":        "BackOff",
+			"message":       "Back-off restarting failed container",
+			"count":         int64(4),
+			"lastTimestamp": time.Now().UTC().Format(time.RFC3339),
+		},
+	}}}
+	handler, _ := newDynamicResourceMCP(t, client)
+
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":206,"method":"tools/call","params":{"name":"k8s_list","arguments":{"kind":"events","namespace":"business"}}}`)
+	result := decodeToolResult(t, call)
+	if result.IsError {
+		t.Fatalf("k8s_list events failed: %+v", result.Content)
+	}
+	var list kube.ResourceList
+	if err := json.Unmarshal(toolData(t, result), &list); err != nil {
+		t.Fatalf("decode event list: %v", err)
+	}
+	if len(list.Items) != 1 {
+		t.Fatalf("event list returned %d rows, want 1", len(list.Items))
+	}
+	row := list.Items[0]
+	if row.Status != "Warning" || row.Reason != "BackOff" ||
+		row.Object != "Pod/business/checkout-api-1" ||
+		row.Message != "Back-off restarting failed container" || row.Count != 4 {
+		t.Fatalf("unexpected event row: %+v", row)
 	}
 }
 

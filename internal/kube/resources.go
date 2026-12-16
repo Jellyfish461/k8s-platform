@@ -222,13 +222,23 @@ func (s *ResourceService) ListResources(
 	if !clusterScoped {
 		readable = client.Resource(gvr).Namespace(namespace)
 	}
-	objects, err := readable.List(ctx, metav1.ListOptions{LabelSelector: strings.TrimSpace(labelSelector), Limit: 200})
-	if err != nil {
-		return ResourceList{}, fmt.Errorf("list Kubernetes resources: %w", err)
+	options := metav1.ListOptions{LabelSelector: strings.TrimSpace(labelSelector), Limit: 200}
+	items := make([]unstructured.Unstructured, 0)
+	for {
+		objects, listErr := readable.List(ctx, options)
+		if listErr != nil {
+			return ResourceList{}, fmt.Errorf("list Kubernetes resources: %w", listErr)
+		}
+		items = append(items, objects.Items...)
+		continuation := strings.TrimSpace(objects.GetContinue())
+		if continuation == "" {
+			break
+		}
+		options.Continue = continuation
 	}
-	rows := make([]ResourceRow, 0, len(objects.Items))
-	for index := range objects.Items {
-		rows = append(rows, resourceRow(objects.Items[index].Object, canonicalKind))
+	rows := make([]ResourceRow, 0, len(items))
+	for index := range items {
+		rows = append(rows, resourceRow(items[index].Object, canonicalKind))
 	}
 	return ResourceList{Kind: canonicalKind, Namespace: namespace, Total: len(rows), Items: rows}, nil
 }

@@ -1,6 +1,13 @@
 import { expect, type Page } from "@playwright/test";
 
-import { apiJSON, capture, login, test } from "./fixtures";
+import {
+  apiJSON,
+  apiRequest,
+  apiSend,
+  capture,
+  login,
+  test,
+} from "./fixtures";
 import {
   findClusterFinding,
   findPositionedIncident,
@@ -21,6 +28,17 @@ interface Target {
 interface TargetPage {
   items: Target[];
   total?: number;
+}
+
+interface CreatedConversation {
+  id: string;
+  title: string;
+  mode: string;
+  scope?: {
+    target_id?: string;
+    namespace?: string;
+    incident_id?: string;
+  };
 }
 
 async function listIncidentDetails(
@@ -155,11 +173,70 @@ test("login and every user-facing page use the real stack", async ({
 
 test("chat drawer calls the real Agent and MCP", async ({ page }) => {
   await login(page);
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const diagnoseConversation = await apiSend<CreatedConversation>(
+    page,
+    "POST",
+    "/api/v1/conversations",
+    { title: `诊断会话-${suffix}`, mode: "diagnose" },
+  );
+  const chatConversation = await apiSend<CreatedConversation>(
+    page,
+    "POST",
+    "/api/v1/conversations",
+    { title: `聊天会话-${suffix}`, mode: "chat" },
+  );
+  const mismatch = await apiRequest<{
+    error?: { code?: string; message?: string };
+  }>(page, "POST", "/api/v1/runs", {
+    conversation_id: diagnoseConversation.id,
+    mode: "chat",
+    prompt: "错误地复用诊断会话",
+    scope: { namespace: "fault-mode-mismatch" },
+  });
+  expect(mismatch.status).toBe(409);
+  expect(mismatch.body.error?.code).toBe("conversation_mode_mismatch");
+  expect(mismatch.body.error?.message).toBeTruthy();
+  const afterDiagnose = await apiJSON<
+    CreatedConversation & {
+      active_run_id?: string;
+      message_count?: number;
+    }
+  >(page, `/api/v1/conversations/${diagnoseConversation.id}`);
+  expect(afterDiagnose.mode).toBe("diagnose");
+  expect(afterDiagnose.scope).toEqual(diagnoseConversation.scope);
+  expect(afterDiagnose.active_run_id ?? "").toBe("");
+  expect(afterDiagnose.message_count ?? 0).toBe(0);
+  const diagnoseMessages = await apiJSON<{ total: number; items: unknown[] }>(
+    page,
+    `/api/v1/conversations/${diagnoseConversation.id}/messages`,
+  );
+  expect(diagnoseMessages.total).toBe(0);
+  expect(diagnoseMessages.items).toHaveLength(0);
   await page.locator(".chat-trigger").click();
   await expect.soft(page.locator(".ant-drawer-content")).toBeVisible();
+  await expect
+    .soft(page.locator(".chat-conversation-list"))
+    .not.toContainText(diagnoseConversation.title);
+  await expect
+    .soft(page.locator(".chat-conversation-list"))
+    .toContainText(chatConversation.title);
+  await page
+    .locator(".chat-conv-item", { hasText: chatConversation.title })
+    .click();
   const input = page.getByPlaceholder(/问 Agent/);
+  const runRequestPromise = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === "/api/v1/runs",
+  );
   await input.fill("现在有哪些故障？请调用 list_incidents 并用中文简要回答。");
   await input.press("Enter");
+  const runRequest = await runRequestPromise;
+  expect(runRequest.postDataJSON()).toMatchObject({
+    conversation_id: chatConversation.id,
+    mode: "chat",
+  });
   await page.waitForFunction(
     () => {
       if (document.querySelector(".chat-error")) return true;
@@ -208,6 +285,13 @@ test("unpositioned PVC finding detail stays free of 4xx", async ({ page }) => {
   expect.soft(finding, "需要一条无位置的 PVC 巡检发现故障").toBeTruthy();
   if (!finding) return;
   await openIncidentDetail(page, finding, "incident-unpositioned");
+  await expect.soft(page.locator(".error-state")).toHaveCount(0);
+  await expect
+    .soft(page.getByText("缺少命名空间，日志查询不可用"))
+    .toBeVisible();
+  await expect
+    .soft(page.getByText("缺少命名空间，指标查询不可用"))
+    .toBeVisible();
 });
 
 test("cluster-level CrashLoop finding detail renders", async ({ page }) => {
@@ -220,6 +304,13 @@ test("cluster-level CrashLoop finding detail renders", async ({ page }) => {
   expect.soft(finding, "需要一条 CrashLoop Top N 集群级巡检发现").toBeTruthy();
   if (!finding) return;
   await openIncidentDetail(page, finding, "incident-cluster-finding");
+  await expect.soft(page.locator(".error-state")).toHaveCount(0);
+  await expect
+    .soft(page.getByText("缺少命名空间，日志查询不可用"))
+    .toBeVisible();
+  await expect
+    .soft(page.getByText("缺少命名空间，指标查询不可用"))
+    .toBeVisible();
 });
 
 test("second cluster incident is visible and uses the selected target", async ({

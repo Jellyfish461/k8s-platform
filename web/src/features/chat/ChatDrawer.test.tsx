@@ -51,6 +51,18 @@ const targetPage: TargetPage = {
 const conversationPage: ConversationPage = {
   items: [
     {
+      id: "conv-diagnose",
+      title: "故障诊断会话",
+      user_id: "user-admin",
+      mode: "diagnose",
+      scope: { target_id: "tgt-a", namespace: "business" },
+      status: "active",
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:05:00Z",
+      last_message_at: "2026-12-01T00:05:00Z",
+      message_count: 4,
+    },
+    {
       id: "conv-1",
       title: "已有会话",
       user_id: "user-admin",
@@ -63,7 +75,7 @@ const conversationPage: ConversationPage = {
       message_count: 1,
     },
   ],
-  total: 1,
+  total: 2,
   page: 1,
   page_size: 30,
 };
@@ -254,6 +266,25 @@ describe("ChatDrawer scope switching", () => {
           target_id: "tgt-b",
           incident_id: undefined,
         }),
+      }),
+    );
+  });
+
+  it("only lists and reuses chat conversations", async () => {
+    renderDrawer({ type: "none", label: "全局工作台" }, "/incidents");
+
+    expect(await screen.findByText("已有会话")).toBeInTheDocument();
+    expect(screen.queryByText("故障诊断会话")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText(/问 Agent/), {
+      target: { value: "继续聊天" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /发送/ }));
+
+    await waitFor(() => expect(startRun).toHaveBeenCalledTimes(1));
+    expect(startRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversation_id: "conv-1",
+        mode: "chat",
       }),
     );
   });

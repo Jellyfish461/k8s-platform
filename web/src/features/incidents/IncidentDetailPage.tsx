@@ -721,15 +721,19 @@ function OperationsSection({
 
 function LogsSection({
   incidentId,
+  namespace,
   openedAt,
 }: {
   incidentId: string;
+  namespace?: string;
   openedAt: string;
 }) {
   const [windowKey, setWindowKey] = useState<"30m" | "1h" | "3h">("1h");
   const minutes = windowKey === "30m" ? 30 : windowKey === "3h" ? 180 : 60;
+  const hasNamespace = Boolean(namespace?.trim());
   const logsQuery = useQuery({
     queryKey: ["incident", incidentId, "logs", windowKey],
+    enabled: hasNamespace,
     queryFn: () =>
       api.getIncidentLogs(incidentId, {
         from: dayjs(openedAt).subtract(minutes, "minute").toISOString(),
@@ -778,12 +782,14 @@ function LogsSection({
             ]}
             value={windowKey}
             onChange={(value) => setWindowKey(value as typeof windowKey)}
+            disabled={!hasNamespace}
           />
           <Button
             size="small"
             type="text"
             icon={<ReloadOutlined />}
             loading={logsQuery.isFetching}
+            disabled={!hasNamespace}
             onClick={() => void logsQuery.refetch()}
           />
         </div>
@@ -792,7 +798,12 @@ function LogsSection({
       help="按 Pod 与时间窗查询 Loki 日志，用于核对崩溃、重启或异常退出前的最后输出。"
       className="logs-section"
     >
-      {logsQuery.isLoading ? (
+      {!hasNamespace ? (
+        <EmptyState
+          title="缺少命名空间，日志查询不可用"
+          copy="该故障未关联命名空间，平台不会发送 Loki 日志查询。"
+        />
+      ) : logsQuery.isLoading ? (
         <LoadingState rows={4} />
       ) : logsQuery.isError ? (
         <ErrorState
@@ -836,15 +847,19 @@ function LogsSection({
 
 function MetricsSection({
   incidentId,
+  namespace,
   openedAt,
 }: {
   incidentId: string;
+  namespace?: string;
   openedAt: string;
 }) {
   const [windowKey, setWindowKey] = useState<"30m" | "1h" | "3h">("1h");
   const minutes = windowKey === "30m" ? 30 : windowKey === "3h" ? 180 : 60;
+  const hasNamespace = Boolean(namespace?.trim());
   const metricsQuery = useQuery({
     queryKey: ["incident", incidentId, "metrics", windowKey],
+    enabled: hasNamespace,
     queryFn: () =>
       api.getIncidentMetrics(incidentId, {
         from: dayjs(openedAt).subtract(minutes, "minute").toISOString(),
@@ -867,12 +882,14 @@ function MetricsSection({
             ]}
             value={windowKey}
             onChange={(value) => setWindowKey(value as typeof windowKey)}
+            disabled={!hasNamespace}
           />
           <Button
             size="small"
             type="text"
             icon={<ReloadOutlined />}
             loading={metricsQuery.isFetching}
+            disabled={!hasNamespace}
             onClick={() => void metricsQuery.refetch()}
           />
         </div>
@@ -881,7 +898,12 @@ function MetricsSection({
       help="展示与故障最相关的 Prometheus 指标。时间窗切换只影响当前面板，不改变诊断结论。"
       className="metrics-section"
     >
-      {metricsQuery.isLoading ? (
+      {!hasNamespace ? (
+        <EmptyState
+          title="缺少命名空间，指标查询不可用"
+          copy="该故障未关联命名空间，平台不会发送 Prometheus 指标查询。"
+        />
+      ) : metricsQuery.isLoading ? (
         <LoadingState rows={4} />
       ) : metricsQuery.isError ? (
         <ErrorState
@@ -1857,8 +1879,16 @@ export function IncidentDetailPage() {
       />
 
       <div className="observability-grid">
-        <LogsSection incidentId={incident.id} openedAt={incident.opened_at} />
-        <MetricsSection incidentId={incident.id} openedAt={incident.opened_at} />
+        <LogsSection
+          incidentId={incident.id}
+          namespace={incident.namespace}
+          openedAt={incident.opened_at}
+        />
+        <MetricsSection
+          incidentId={incident.id}
+          namespace={incident.namespace}
+          openedAt={incident.opened_at}
+        />
       </div>
 
       <div className="detail-bottom-grid">
