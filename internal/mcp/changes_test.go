@@ -12,8 +12,8 @@ import (
 	"k8s-platform/internal/store"
 )
 
-func TestMCPListChangesUsesSessionScope(t *testing.T) {
-	handler, repo, signer, _ := newTestMCP(t)
+func TestMCPGetIncidentIncludesRecentChanges(t *testing.T) {
+	handler, repo, _, _ := newTestMCP(t)
 	now := time.Now().UTC()
 	if _, err := repo.RecordChange(context.Background(), store.ChangeInput{
 		TargetID: "tgt-business", Kind: "workload", ObjectKind: "Deployment",
@@ -22,79 +22,80 @@ func TestMCPListChangesUsesSessionScope(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("record change: %v", err)
 	}
-	token, _, err := signer.Sign(auth.SessionIdentity{
-		ConversationID: "conv-changes",
-		UserID:         "user-1",
-		Mode:           auth.SessionModeChat,
-		Scope:          auth.SessionScope{TargetID: "tgt-business"},
-	})
-	if err != nil {
-		t.Fatalf("sign session: %v", err)
+	if _, err := repo.RecordChange(context.Background(), store.ChangeInput{
+		TargetID: "tgt-business", Kind: "workload", ObjectKind: "Deployment",
+		Namespace: "business", Name: "checkout-api", ChangeType: "updated",
+		Summary: "两小时前的旧变更", OccurredAt: now.Add(-2 * time.Hour),
+	}); err != nil {
+		t.Fatalf("record old change: %v", err)
 	}
-	from := now.Add(-time.Hour).Format(time.RFC3339)
-	to := now.Add(time.Hour).Format(time.RFC3339)
-	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_changes","arguments":{"kind":"workload","from":"` + from + `","to":"` + to + `"}}}`
-	response := performMCP(t, handler, token, body)
-	if response.Code != http.StatusOK {
-		t.Fatalf("list_changes status = %d, body = %s", response.Code, response.Body.String())
+
+	call := performMCP(t, handler, testInternalToken,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_incident","arguments":{"incident_id":"`+repo.incident.ID+`"}}}`)
+	if call.Code != http.StatusOK {
+		t.Fatalf("get_incident status = %d, body = %s", call.Code, call.Body.String())
 	}
-	rpc := decodeRPC(t, response)
+	rpc := decodeRPC(t, call)
 	var result toolResult
 	if err := json.Unmarshal(rpc.Result, &result); err != nil {
 		t.Fatalf("decode result: %v", err)
 	}
 	if result.IsError {
-		t.Fatalf("list_changes returned error: %+v", result.Content)
+		t.Fatalf("get_incident returned error: %+v", result.Content)
 	}
-	encoded, _ := json.Marshal(result.StructuredContent)
-	var payload struct {
-		Data struct {
-			Items []store.ChangeEvent `json:"items"`
-		} `json:"data"`
+	var detail struct {
+		Changes []store.ChangeEvent `json:"changes"`
 	}
-	if err := json.Unmarshal(encoded, &payload); err != nil {
-		t.Fatalf("decode changes payload: %v; body = %s", err, encoded)
+	if err := json.Unmarshal(toolData(t, result), &detail); err != nil {
+		t.Fatalf("decode incident detail: %v", err)
 	}
-	if len(payload.Data.Items) != 1 || !strings.Contains(payload.Data.Items[0].Summary, "v1 -> v2") {
-		t.Fatalf("change not returned: %s", encoded)
+	if len(detail.Changes) != 1 || !strings.Contains(detail.Changes[0].Summary, "v1 -> v2") {
+		t.Fatalf("recent change not returned: %+v", detail.Changes)
 	}
 }
 
-func TestMCPListChangesReturnsCandidatesWhenScopeAmbiguous(t *testing.T) {
+func TestMCPGetIncidentUsesIncidentTargetWhenSessionScopeIsAmbiguous(t *testing.T) {
 	handler, repo, signer, _ := newTestMCP(t)
 	if _, err := repo.CreateTarget(context.Background(), store.TargetInput{
 		Name: "second", Kind: "cluster", KubeconfigPath: "/tmp/second-kubeconfig",
 	}); err != nil {
 		t.Fatalf("create second cluster: %v", err)
 	}
+	if _, err := repo.RecordChange(context.Background(), store.ChangeInput{
+		TargetID: "tgt-business", Kind: "workload", ObjectKind: "Deployment",
+		Namespace: "business", Name: "checkout-api", ChangeType: "updated",
+		Summary: "故障对象的最近变更", OccurredAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("record change: %v", err)
+	}
 	token, _, err := signer.Sign(auth.SessionIdentity{
-		ConversationID: "conv-changes-ambiguous",
+		ConversationID: "conv-incident-changes-ambiguous",
 		UserID:         "user-1",
 		Mode:           auth.SessionModeChat,
 	})
 	if err != nil {
 		t.Fatalf("sign session: %v", err)
 	}
-	response := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_changes","arguments":{}}}`)
-	if response.Code != http.StatusOK {
-		t.Fatalf("list_changes status = %d, body = %s", response.Code, response.Body.String())
+	call := performMCP(t, handler, token,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_incident","arguments":{"incident_id":"`+repo.incident.ID+`"}}}`)
+	if call.Code != http.StatusOK {
+		t.Fatalf("get_incident status = %d, body = %s", call.Code, call.Body.String())
 	}
-	rpc := decodeRPC(t, response)
+	rpc := decodeRPC(t, call)
 	var result toolResult
 	if err := json.Unmarshal(rpc.Result, &result); err != nil {
 		t.Fatalf("decode result: %v", err)
 	}
 	if result.IsError {
-		t.Fatalf("list_changes returned error: %+v", result.Content)
+		t.Fatalf("get_incident returned error: %+v", result.Content)
 	}
-	var candidate struct {
-		Status     string              `json:"status"`
-		Candidates []map[string]string `json:"candidates"`
+	var detail struct {
+		Changes []store.ChangeEvent `json:"changes"`
 	}
-	if err := json.Unmarshal(toolData(t, result), &candidate); err != nil {
-		t.Fatalf("decode candidate result: %v", err)
+	if err := json.Unmarshal(toolData(t, result), &detail); err != nil {
+		t.Fatalf("decode incident detail: %v", err)
 	}
-	if candidate.Status != "needs_target" || len(candidate.Candidates) != 2 {
-		t.Fatalf("unexpected candidate result: %+v", candidate)
+	if len(detail.Changes) != 1 || detail.Changes[0].Name != "checkout-api" {
+		t.Fatalf("incident target changes not returned: %+v", detail.Changes)
 	}
 }

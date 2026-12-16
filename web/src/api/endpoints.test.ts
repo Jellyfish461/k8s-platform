@@ -54,3 +54,24 @@ describe("health endpoint", () => {
     expect(fetcher.mock.calls[0][0]).toBe("/healthz");
   });
 });
+
+describe("run event streaming", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("sends Last-Event-ID when resuming a run stream", async () => {
+    const fetcher = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(null, { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+
+    await api.streamAgentRunEvents("run-real", undefined, "7");
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [input, init] = fetcher.mock.calls[0];
+    expect(input).toBe("/api/v1/runs/run-real/events");
+    expect(init?.headers).toMatchObject({ "Last-Event-ID": "7" });
+  });
+});

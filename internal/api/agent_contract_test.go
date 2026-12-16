@@ -229,21 +229,17 @@ func TestSerializedAgentContractMatchesOpenAPI(t *testing.T) {
 		}
 	}
 	started := toolStartedData{
-		ToolCallID: "tc-contract", Tool: "get_incident", Params: json.RawMessage(`{"incident_id":"inc-contract"}`),
+		ToolCallID: "tc-contract", Tool: "k8s_get", Params: json.RawMessage(`{"namespace":"business","kind":"Pod","name":"checkout-api-1"}`),
 		Status: "running", Risk: "read", RequiresApproval: false,
 	}
 	finished := toolFinishedData{
-		ToolCallID: "tc-contract", Tool: "get_incident", Params: json.RawMessage(`{"incident_id":"inc-contract"}`),
-		Status: "executed", Summary: "返回故障", OperationID: operationID, RequiresApproval: false,
+		ToolCallID: "tc-contract", Tool: "k8s_get", Params: json.RawMessage(`{"namespace":"business","kind":"Pod","name":"checkout-api-1"}`),
+		Status: "executed", Summary: "读取 Pod", OperationID: operationID, RequiresApproval: false,
 	}
 	contract := diagnosisContract{
 		RootCauses: []store.RootCauseCandidate{{
 			Cause: "配置引用缺失", Confidence: 0.9,
-			Evidence: []store.RootCauseEvidence{{Kind: "resource", Summary: "ConfigMap 不存在", Ref: "describe_resource", ObservedAt: &observedAt}},
-		}},
-		StepsTaken: []store.DiagnosisStep{{
-			Order: 1, Title: "读取故障", Tool: "get_incident", ToolCallID: "tc-contract",
-			OperationID: operationID, Status: "completed", StartedAt: &observedAt, FinishedAt: &observedAt,
+			Evidence: []store.RootCauseEvidence{{Kind: "resource", Summary: "ConfigMap 不存在", Ref: "k8s_get", ObservedAt: &observedAt}},
 		}},
 		Remediation: []store.Remediation{{
 			Description: "回滚 workload", Tool: "rollback_workload",
@@ -252,13 +248,17 @@ func TestSerializedAgentContractMatchesOpenAPI(t *testing.T) {
 		}},
 		Summary: "配置引用缺失",
 	}
+	steps := []store.DiagnosisStep{{
+		Order: 1, Title: "调用 k8s_get", Tool: "k8s_get", ToolCallID: "tc-contract",
+		OperationID: operationID, Status: "completed", StartedAt: &observedAt, FinishedAt: &observedAt,
+	}}
 	completed := runCompletedData{
 		Message: &store.Message{
 			ID: "msg-contract", ConversationID: "conv-contract", Role: "assistant",
 			Content: "已完成检查", Status: "complete", CreatedAt: observedAt,
 		},
 		Contract:   mustContractJSON(t, contract),
-		StepsTaken: mustContractJSON(t, contract.StepsTaken),
+		StepsTaken: mustContractJSON(t, steps),
 		Summary:    contract.Summary,
 	}
 

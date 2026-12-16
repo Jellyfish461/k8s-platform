@@ -1,4 +1,3 @@
-import { getToken } from "@/api/client";
 import { api } from "@/api/endpoints";
 import type { CreateRunRequest, RunEvent } from "@/api/types";
 import { mockEnabled } from "@/env";
@@ -58,32 +57,74 @@ async function consumeSse(
   signal: AbortSignal,
   onEvent: (event: RunEvent) => void,
 ) {
-  const token = getToken();
-  const response = await api.streamAgentRunEvents(runId, signal);
+  let lastEventId = "";
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const terminal = await consumeSseOnce(runId, signal, lastEventId, (id, event) => {
+        if (id) lastEventId = id;
+        onEvent(event);
+      });
+      if (terminal) return;
+    } catch (error) {
+      if (signal.aborted || attempt === 1 ||
+          (typeof error === "object" && error !== null && "retryable" in error &&
+           (error as { retryable?: boolean }).retryable === false)) {
+        throw error;
+      }
+      continue;
+    }
+    if (signal.aborted) return;
+  }
+  throw new Error("事件流中断");
+}
+
+async function consumeSseOnce(
+  runId: string,
+  signal: AbortSignal,
+  lastEventId: string,
+  onEvent: (id: string | undefined, event: RunEvent) => void,
+) {
+  const response = await api.streamAgentRunEvents(runId, signal, lastEventId || undefined);
   if (!response.ok || !response.body) {
-    throw new Error(`事件流连接失败 (${response.status})`);
+    const error = new Error(`事件流连接失败 (${response.status})`);
+    if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+      throw Object.assign(error, { retryable: false });
+    }
+    throw error;
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let sawTerminal = false;
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-    const frames = buffer.split("\n\n");
+    const frames = buffer.replace(/\r\n/g, "\n").split("\n\n");
     buffer = frames.pop() ?? "";
     for (const frame of frames) {
+      let frameId: string | undefined;
       const data = frame
         .split("\n")
-        .filter((line) => line.startsWith("data:"))
-        .map((line) => line.slice(5).trimStart())
+        .flatMap((line) => {
+          if (line.startsWith("id:")) {
+            frameId = line.slice(3).trim();
+            return [];
+          }
+          return line.startsWith("data:") ? [line.slice(5).trimStart()] : [];
+        })
         .join("\n");
       if (!data) continue;
       try {
-        onEvent(JSON.parse(data) as RunEvent);
+        const event = JSON.parse(data) as RunEvent;
+        onEvent(frameId || String(event.seq ?? ""), event);
+        if (event.type === "run.completed" || event.type === "run.failed" || event.type === "run.aborted") {
+          sawTerminal = true;
+        }
       } catch {
         // A malformed frame is ignored; the next event can still be rendered.
       }
     }
   }
+  return sawTerminal;
 }

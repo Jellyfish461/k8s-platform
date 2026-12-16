@@ -66,7 +66,7 @@ func TestMCPGetTargetStatusAllMiddlewareTypes(t *testing.T) {
 			t.Fatalf("%s status: %v", middlewareType, err)
 		}
 		statuses[target.ID] = status
-		requests[target.ID] = fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_target_status","arguments":{"target_id":%q}}}`, target.ID)
+		requests[target.ID] = fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"middleware_status","arguments":{"target_id":%q}}}`, target.ID)
 	}
 	repo := &mcpFixture{Postgres: repository}
 	signer, err := auth.NewSessionSigner(strings.Repeat("t", 32), "k8s-platform-test", time.Hour)
@@ -112,7 +112,7 @@ func TestMCPGetTargetStatusAllMiddlewareTypes(t *testing.T) {
 			t.Fatalf("%s status mismatch: got %+v, want %+v", expected.TargetID, status, expected)
 		}
 		operation := latestOperation(t, repo)
-		if operation.Tool != "get_target_status" || operation.Status != "succeeded" {
+		if operation.Tool != "middleware_status" || operation.Status != "succeeded" {
 			t.Fatalf("%s audit mismatch: %+v", expected.TargetID, operation)
 		}
 	}
@@ -130,8 +130,8 @@ func TestMCPGetTargetStatusErrors(t *testing.T) {
 		TargetStatus:  targetService,
 	})
 	calls := []string{
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_target_status","arguments":{}}}`,
-		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_target_status","arguments":{"target_id":"missing"}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"middleware_status","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"middleware_status","arguments":{"target_id":"missing"}}}`,
 	}
 	for _, request := range calls {
 		call := performMCP(t, handler, testInternalToken, request)

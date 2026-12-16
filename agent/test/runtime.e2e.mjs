@@ -10,6 +10,8 @@ let diagnosePhase = 0;
 let llmPrompt = "";
 let unauditedCalls = 0;
 let mcpInitializes = 0;
+let submitCalls = 0;
+const submitAttemptsByMarker = new Map();
 let lastMcpAuthorization = "";
 let lastLlmMessages = [];
 let invalidBoundaryPhase = 0;
@@ -77,10 +79,24 @@ async function startFakeMcp() {
           tools: [{
             name: "slow_probe",
             description: "Always succeeds; used by the boundary test.",
+            annotations: { readOnlyHint: true },
             inputSchema: {
               type: "object",
               properties: { probe: { type: "string" } },
               required: ["probe"],
+            },
+          }, {
+            name: "submit_diagnosis",
+            description: "Submit one diagnosis result.",
+            annotations: { readOnlyHint: true },
+            inputSchema: {
+              type: "object",
+              properties: {
+                root_causes: { type: "array" },
+                remediation: { type: "array" },
+                summary: { type: "string" },
+              },
+              required: ["root_causes", "remediation", "summary"],
             },
           }],
         },
@@ -88,6 +104,44 @@ async function startFakeMcp() {
       return;
     }
     if (rpc.method === "tools/call") {
+      const tool = rpc.params?.name;
+      const args = rpc.params?.arguments ?? {};
+      if (tool === "submit_diagnosis") {
+        submitCalls += 1;
+        const marker = ["submit-fail-twice", "submit-correct-once"]
+          .find((name) => llmPrompt.includes(name)) ?? "default";
+        const attempt = (submitAttemptsByMarker.get(marker) ?? 0) + 1;
+        submitAttemptsByMarker.set(marker, attempt);
+        let failure = "";
+        if (llmPrompt.includes("submit-fail-twice")) {
+          failure = "summary 必填";
+        } else if (llmPrompt.includes("submit-correct-once") && attempt === 1) {
+          failure = "summary 必填";
+        }
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: failure
+            ? {
+                content: [{ type: "text", text: `${failure}。正确示例：{"root_causes":[],"remediation":[],"summary":"结论"}` }],
+                isError: true,
+              }
+            : {
+                content: [{ type: "text", text: "诊断已提交" }],
+                structuredContent: {
+                  accepted: true,
+                  diagnosis: {
+                    root_causes: args.root_causes,
+                    remediation: args.remediation,
+                    summary: args.summary,
+                  },
+                },
+                isError: false,
+              },
+        }));
+        return;
+      }
       mcpCalls += 1;
       if (llmPrompt.includes("audit-filter") && unauditedCalls === 0) {
         unauditedCalls += 1;
@@ -142,7 +196,12 @@ async function startFakeLlm() {
     llmPrompt = JSON.stringify(body);
     const prompt = llmPrompt;
     const isResearch = prompt.includes("<mode>research</mode>");
-    const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
+    const offeredTools = new Set(
+      (body.tools ?? []).map((tool) => tool?.function?.name).filter(Boolean),
+    );
+    const hasSlowProbe = offeredTools.has("mcp__platform__slow_probe");
+    const hasSubmitDiagnosis = offeredTools.has("mcp__platform__submit_diagnosis");
+    const hasToolResult = prompt.includes('"role":"tool"');
     response.writeHead(200, {
       "content-type": "text/event-stream",
       "cache-control": "no-cache",
@@ -158,29 +217,53 @@ async function startFakeLlm() {
       request.on("close", () => clearTimeout(timer));
       return;
     }
-    const wantsToolCall = hasTools && (prompt.includes("boundary-probe") || prompt.includes("parallel-boundary-probe") ||
-      prompt.includes("invalid-boundary-probe") ||
-      prompt.includes("diagnose-limit-probe") ||
-      prompt.includes("timeout-probe") ||
-      prompt.includes("context-scope-change") ||
-      (prompt.includes("diagnose-probe") && !prompt.includes('"role":"tool"')) ||
-      (isResearch && !prompt.includes('"role":"tool"')));
     const parallelToolCalls = prompt.includes("parallel-boundary-probe");
     const invalidBoundaryProbe = prompt.includes("invalid-boundary-probe") && invalidBoundaryPhase === 0;
     if (invalidBoundaryProbe) invalidBoundaryPhase += 1;
-    const toolCalls = Array.from({ length: parallelToolCalls ? 3 : 1 }, (_, index) => ({
+    const call = (name, args, index = 0) => ({
       index,
       id: `call_${llmRequests}_${index}`,
       type: "function",
-      function: {
-        name: "mcp__platform__slow_probe",
-        arguments: JSON.stringify({
-          ...(prompt.includes("diagnose-probe") ? { incident_id: "inc-diagnose" } : {}),
-          ...(invalidBoundaryProbe ? {} : { probe: "ok" }),
-        }),
-      },
-    }));
-    if (wantsToolCall) {
+      function: { name, arguments: JSON.stringify(args) },
+    });
+    const submitDiagnosisCall = () => call("mcp__platform__submit_diagnosis", {
+      root_causes: [{
+        cause: "submitted diagnosis",
+        confidence: 0.9,
+        evidence: [{ kind: "resource", summary: "checked workload state" }],
+      }],
+      remediation: [],
+      summary: "submitted diagnosis summary",
+    });
+    const slowProbeCalls = () => Array.from(
+      { length: parallelToolCalls ? 3 : 1 },
+      (_, index) => call("mcp__platform__slow_probe", {
+        ...(prompt.includes("diagnose-probe") ? { incident_id: "inc-diagnose" } : {}),
+        ...(invalidBoundaryProbe ? {} : { probe: "ok" }),
+      }, index),
+    );
+    let toolCalls = [];
+    if (hasSubmitDiagnosis && prompt.includes("submit-correct-once")) {
+      toolCalls = [submitDiagnosisCall()];
+    } else if (hasSubmitDiagnosis && prompt.includes("submit-fail-twice")) {
+      toolCalls = [submitDiagnosisCall()];
+    } else if (prompt.includes("diagnose-limit-probe")) {
+      if (hasSlowProbe) toolCalls = slowProbeCalls();
+      else if (hasSubmitDiagnosis) toolCalls = [submitDiagnosisCall()];
+    } else if (prompt.includes("diagnose-submit")) {
+      if (hasSlowProbe && !hasToolResult) toolCalls = slowProbeCalls();
+      else if (hasSubmitDiagnosis) toolCalls = [submitDiagnosisCall()];
+    } else if (hasSlowProbe && (prompt.includes("boundary-probe") || prompt.includes("parallel-boundary-probe") ||
+      prompt.includes("invalid-boundary-probe"))) {
+      toolCalls = slowProbeCalls();
+    } else if (hasSlowProbe && prompt.includes("context-scope-change") && !hasToolResult) {
+      toolCalls = slowProbeCalls();
+    } else if (hasSlowProbe && prompt.includes("diagnose-probe") && !hasToolResult) {
+      toolCalls = slowProbeCalls();
+    } else if (hasSlowProbe && isResearch) {
+      toolCalls = slowProbeCalls();
+    }
+    if (toolCalls.length > 0) {
       response.write(`data: ${chatChunk({ role: "assistant", tool_calls: toolCalls })}\n\n`);
       response.write(`data: ${chatChunk({}, "tool_calls")}\n\n`);
     } else if (isResearch) {
@@ -210,7 +293,6 @@ async function startFakeLlm() {
     } else if (prompt.includes("diagnose-limit-probe")) {
       response.write(`data: ${chatChunk({ role: "assistant", content: JSON.stringify({
         root_causes: [{ cause: "limit finalization", confidence: 0.7, evidence: [] }],
-        steps_taken: [],
         remediation: [],
         summary: "diagnosis after tool limit",
       }) })}\n\n`);
@@ -218,7 +300,6 @@ async function startFakeLlm() {
     } else if (prompt.includes("audit-filter")) {
       response.write(`data: ${chatChunk({ role: "assistant", content: JSON.stringify({
         root_causes: [{ cause: "unaudited probe", confidence: 1, evidence: [] }],
-        steps_taken: [],
         remediation: [],
         summary: "unaudited tool call filtered",
       }) })}\n\n`);
@@ -226,7 +307,6 @@ async function startFakeLlm() {
     } else if (prompt.includes("audit-global")) {
       response.write(`data: ${chatChunk({ role: "assistant", content: JSON.stringify({
         root_causes: [{ cause: "unassociated probe", confidence: 1, evidence: [] }],
-        steps_taken: [],
         remediation: [],
         summary: "unassociated tool call filtered",
       }) })}\n\n`);
@@ -456,9 +536,140 @@ try {
   const diagnose = await waitForTerminal(diagnoseSubscription, "diagnose retry run");
   assert.equal(diagnose.terminal.type, "run.completed");
   assert.equal(diagnose.terminal.data.contract.summary, "retry contract passed");
-  assert.equal(diagnose.terminal.data.steps_taken.length, 1);
-  assert.match(String(diagnose.terminal.data.steps_taken[0].operation_id), /^op-/);
-  assert.equal(diagnose.terminal.data.steps_taken[0].tool, "slow_probe");
+  assert.equal("steps_taken" in diagnose.terminal.data.contract, false);
+  assert.equal(diagnose.terminal.data.steps_taken, undefined);
+
+  const submitCallsBefore = submitCalls;
+  const diagnoseSubmitRun = {
+    run_id: "run-diagnose-submit",
+    conversation_id: "conv-diagnose-submit",
+    mode: "diagnose",
+    prompt: "diagnose-submit",
+    user_id: "user-1",
+    incident_id: "inc-submit",
+    mcp_token: "session-token",
+    context: {
+      targets: [{ id: "tgt-business", name: "business", kind: "cluster", status: "connected" }],
+      remediation_definitions: [{
+        id: "restart-and-verify",
+        title: "重启并验证",
+        description: "滚动重启并验证恢复",
+        tool: "restart_workload",
+        params: { namespace: "business", workload: "checkout-api" },
+        postconditions: [],
+      }],
+      incident: {
+        id: "inc-submit",
+        title: "checkout-api CrashLoopBackOff",
+        status: "open",
+        severity: "critical",
+        namespace: "business",
+        workload: "checkout-api",
+        node: "k8s-worker1",
+        signals: [{
+          kind: "alert",
+          name: "KubePodCrashLooping",
+          message: "Pod 正在反复重启",
+          labels: { alertname: "ContextLabel" },
+          annotations: { summary: "ContextAnnotation" },
+        }],
+        diagnoses: [{
+          id: "diag-existing",
+          source: "rules",
+          summary: "已有诊断上下文标记",
+          root_causes: [],
+          remediation: [],
+        }],
+        changes: [{
+          id: "change-1",
+          kind: "workload",
+          object_kind: "Deployment",
+          namespace: "business",
+          name: "checkout-api",
+          change_type: "updated",
+          summary: "最近变更上下文标记",
+          occurred_at: "2026-12-16T09:00:00Z",
+        }],
+        operations: [{
+          id: "operation-1",
+          tool: "k8s_get",
+          status: "succeeded",
+          result_summary: "已有操作上下文标记",
+          params: { namespace: "business" },
+        }],
+      },
+    },
+  };
+  await runtime.startRun(diagnoseSubmitRun);
+  const submitSubscription = collectEvents();
+  runtime.subscribeRunEvents(diagnoseSubmitRun.run_id, submitSubscription.client);
+  const submit = await waitForTerminal(submitSubscription, "diagnose submit run");
+  assert.equal(submit.terminal.type, "run.completed");
+  assert.equal(submit.terminal.data.contract.summary, "submitted diagnosis summary");
+  assert.equal(submitCalls - submitCallsBefore, 1);
+  assert.ok(submit.events.some((event) => event.type === "tool.started" && event.data.tool === "submit_diagnosis"));
+  const submitPrompt = JSON.stringify(lastLlmMessages);
+  for (const expected of [
+    "ContextLabel",
+    "ContextAnnotation",
+    "最近变更上下文标记",
+    "已有诊断上下文标记",
+    "已有操作上下文标记",
+    "restart-and-verify",
+    "起始对象：对象是 business/checkout-api",
+    "停止规则：两个独立证据指向同一对象即停止并输出",
+  ]) {
+    assert.ok(submitPrompt.includes(expected), `missing diagnosis context: ${expected}`);
+  }
+  for (const skill of [
+    "k8s-tools",
+    "observability-tools",
+    "middleware-tools",
+    "diagnose-crashloop",
+    "diagnose-image-pull",
+    "diagnose-oom",
+    "diagnose-hpa",
+    "diagnose-pvc",
+    "diagnose-middleware-lag",
+    "diagnose-api-errors",
+  ]) {
+    assert.ok(systemPrompt.includes(skill), `system prompt missing packaged skill: ${skill}`);
+  }
+  assert.equal(systemPrompt.includes("先调用 list_remediation_definitions"), false);
+
+  const correctionCallsBefore = submitCalls;
+  await runtime.startRun({
+    run_id: "run-submit-correct-once",
+    conversation_id: "conv-submit-correct-once",
+    mode: "diagnose",
+    prompt: "submit-correct-once",
+    user_id: "user-1",
+    incident_id: "inc-submit-correct",
+    mcp_token: "session-token",
+  });
+  const correctionSubscription = collectEvents();
+  runtime.subscribeRunEvents("run-submit-correct-once", correctionSubscription.client);
+  const correction = await waitForTerminal(correctionSubscription, "submit correction run");
+  assert.equal(correction.terminal.type, "run.completed");
+  assert.equal(submitCalls - correctionCallsBefore, 2);
+
+  const failedSubmitCallsBefore = submitCalls;
+  await runtime.startRun({
+    run_id: "run-submit-fail-twice",
+    conversation_id: "conv-submit-fail-twice",
+    mode: "diagnose",
+    prompt: "submit-fail-twice",
+    user_id: "user-1",
+    incident_id: "inc-submit-fail",
+    mcp_token: "session-token",
+  });
+  const failedSubmitSubscription = collectEvents();
+  runtime.subscribeRunEvents("run-submit-fail-twice", failedSubmitSubscription.client);
+  const failedSubmit = await waitForTerminal(failedSubmitSubscription, "submit failure run");
+  assert.equal(failedSubmit.terminal.type, "run.failed");
+  assert.equal(failedSubmit.terminal.data.error, "diagnosis_contract_invalid");
+  assert.match(String(failedSubmit.terminal.data.message), /连续两次|格式校验/);
+  assert.equal(submitCalls - failedSubmitCallsBefore, 2);
 
   await runtime.startRun({
     ...diagnoseRun,
@@ -470,7 +681,7 @@ try {
   runtime.subscribeRunEvents("run-diagnose-audit-filter", auditSubscription.client);
   const audit = await waitForTerminal(auditSubscription, "diagnose audit-filter run");
   assert.equal(audit.terminal.type, "run.completed");
-  assert.deepEqual(audit.terminal.data.steps_taken, []);
+  assert.equal(audit.terminal.data.steps_taken, undefined);
 
   await runtime.startRun({
     ...diagnoseRun,
@@ -483,7 +694,7 @@ try {
   runtime.subscribeRunEvents("run-diagnose-unassociated", unassociatedSubscription.client);
   const unassociated = await waitForTerminal(unassociatedSubscription, "diagnose unassociated run");
   assert.equal(unassociated.terminal.type, "run.completed");
-  assert.deepEqual(unassociated.terminal.data.steps_taken, []);
+  assert.equal(unassociated.terminal.data.steps_taken, undefined);
 
   const researchRun = {
     run_id: "run-research",
@@ -507,6 +718,7 @@ try {
   assert.match(systemPrompt, /建议总工具调用控制在 6 次以内（硬上限 8 次）/);
   assert.match(systemPrompt, /知识库与故障史/);
 
+  const diagnoseLimitMcpBefore = mcpCalls;
   const diagnoseLimitRun = {
     run_id: "run-diagnose-limit",
     conversation_id: "conv-diagnose-limit",
@@ -521,8 +733,18 @@ try {
   runtime.subscribeRunEvents(diagnoseLimitRun.run_id, diagnoseLimitSubscription.client);
   const diagnoseLimit = await waitForTerminal(diagnoseLimitSubscription, "diagnose limit run");
   assert.equal(diagnoseLimit.terminal.type, "run.completed");
-  assert.equal(diagnoseLimit.terminal.data.contract.summary, "diagnosis after tool limit");
-  assert.equal(diagnoseLimit.events.filter((event) => event.type === "tool.started").length, 20);
+  assert.equal(diagnoseLimit.terminal.data.contract.summary, "submitted diagnosis summary");
+  assert.equal(
+    diagnoseLimit.events.filter((event) =>
+      event.type === "tool.started" && event.data.tool !== "submit_diagnosis").length,
+    20,
+  );
+  assert.equal(
+    diagnoseLimit.events.filter((event) =>
+      event.type === "tool.started" && event.data.tool === "submit_diagnosis").length,
+    1,
+  );
+  assert.equal(mcpCalls - diagnoseLimitMcpBefore, 20);
   assert.equal(diagnoseLimit.events.filter((event) => event.type === "run.aborted").length, 0);
 
   const parallelMcpBefore = mcpCalls;
@@ -541,6 +763,18 @@ try {
   assert.equal(parallelLimit.terminal.type, "run.completed");
   assert.equal(parallelLimit.events.filter((event) => event.type === "tool.started").length, 20);
   assert.equal(mcpCalls - parallelMcpBefore, 20);
+  const finishedToolCalls = new Map(
+    parallelLimit.events
+      .filter((event) => event.type === "tool.finished")
+      .map((event) => [event.data.tool_call_id, event.data.status]),
+  );
+  for (const started of parallelLimit.events.filter((event) => event.type === "tool.started")) {
+    assert.equal(
+      finishedToolCalls.get(started.data.tool_call_id),
+      "executed",
+      `in-flight tool ${started.data.tool_call_id} was not allowed to finish`,
+    );
+  }
 
   const invalidMcpBefore = mcpCalls;
   const invalidLimitRun = {

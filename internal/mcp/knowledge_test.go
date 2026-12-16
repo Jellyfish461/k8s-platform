@@ -183,41 +183,30 @@ func TestMCPSearchKnowledgeReturnsChunkAndFullText(t *testing.T) {
 	if result.IsError || len(result.Content) == 0 {
 		t.Fatalf("unexpected search result: %+v", result)
 	}
-	var page store.KnowledgePage
+	var page knowledgeSearchToolResult
 	if err := json.Unmarshal([]byte(result.Content[0]["text"].(string)), &page); err != nil {
-		t.Fatalf("decode knowledge page: %v", err)
+		t.Fatalf("decode knowledge search result: %v", err)
 	}
 	if len(page.Items) == 0 {
 		t.Fatal("search returned no chunk")
 	}
 	hit := page.Items[0]
-	if hit.ID != entry.ID || hit.ChunkID == "" || !strings.HasPrefix(hit.Heading, "排查步骤") ||
+	if hit.EntryID != entry.ID || hit.ChunkID == "" || !strings.HasPrefix(hit.Heading, "排查步骤") ||
 		!strings.Contains(hit.Heading, "检查 Redis 监听地址") {
 		t.Fatalf("unexpected chunk hit: %+v", hit)
 	}
 	if !strings.Contains(hit.Snippet, "监听地址") || len(hit.MatchChannels) == 0 {
 		t.Fatalf("unexpected snippet/channels: %+v", hit)
 	}
-
-	full := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_knowledge_entry","arguments":{"entry_id":"`+entry.ID+`"}}}`)
-	if full.Code != http.StatusOK {
-		t.Fatalf("get_knowledge_entry status = %d, body = %s", full.Code, full.Body.String())
+	if !strings.HasPrefix(hit.Display, "["+entry.ID+"]") {
+		t.Fatalf("search result does not start with entry id: %q", hit.Display)
 	}
-	fullResponse := decodeRPC(t, full)
-	var fullResult toolResult
-	if err := json.Unmarshal(fullResponse.Result, &fullResult); err != nil {
-		t.Fatalf("decode full result: %v", err)
-	}
-	if fullResult.IsError || len(fullResult.Content) == 0 {
-		t.Fatalf("unexpected full result: %+v", fullResult)
-	}
-	text := fullResult.Content[0]["text"].(string)
-	if !strings.Contains(text, "恢复实例后验证写入与读取") || !strings.Contains(text, `"chunks"`) {
-		t.Fatalf("full text missing body or chunks: %s", text)
+	if !strings.Contains(hit.Body, "恢复实例后验证写入与读取") {
+		t.Fatalf("search result missing full body: %s", hit.Body)
 	}
 }
 
-func TestMCPGetKnowledgeEntryEnforcesScopeAndPublished(t *testing.T) {
+func TestMCPSearchKnowledgeEnforcesScopeAndPublished(t *testing.T) {
 	handler, repo, signer, _ := newTestMCP(t)
 	targetA, err := repo.CreateTarget(context.Background(), store.TargetInput{
 		Name: "get-cluster-a", Kind: "cluster", KubeconfigPath: "/tmp/get-cluster-a",
@@ -247,7 +236,7 @@ func TestMCPGetKnowledgeEntryEnforcesScopeAndPublished(t *testing.T) {
 		t.Fatalf("create draft entry: %v", err)
 	}
 
-	call := func(targetID, entryID string) toolResult {
+	call := func(targetID, query string) toolResult {
 		t.Helper()
 		token, _, err := signer.Sign(auth.SessionIdentity{
 			ConversationID: "conv-get-" + targetID,
@@ -258,30 +247,46 @@ func TestMCPGetKnowledgeEntryEnforcesScopeAndPublished(t *testing.T) {
 		if err != nil {
 			t.Fatalf("sign session: %v", err)
 		}
-		response := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_knowledge_entry","arguments":{"entry_id":"`+entryID+`"}}}`)
+		response := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_knowledge","arguments":{"q":"`+query+`","page_size":20}}}`)
 		if response.Code != http.StatusOK {
-			t.Fatalf("get_knowledge_entry status = %d, body = %s", response.Code, response.Body.String())
+			t.Fatalf("search_knowledge status = %d, body = %s", response.Code, response.Body.String())
 		}
 		rpc := decodeRPC(t, response)
 		var result toolResult
 		if err := json.Unmarshal(rpc.Result, &result); err != nil {
-			t.Fatalf("decode get result: %v", err)
+			t.Fatalf("decode search result: %v", err)
 		}
 		return result
 	}
 
-	if result := call(targetA.ID, scoped.ID); result.IsError {
-		t.Fatalf("cluster A should read its scoped entry: %+v", result.Content)
+	containsEntry := func(result toolResult, entryID string) bool {
+		t.Helper()
+		if result.IsError {
+			t.Fatalf("search failed: %+v", result.Content)
+		}
+		var page knowledgeSearchToolResult
+		if err := json.Unmarshal(toolData(t, result), &page); err != nil {
+			t.Fatalf("decode search result: %v", err)
+		}
+		for _, item := range page.Items {
+			if item.EntryID == entryID {
+				return true
+			}
+		}
+		return false
 	}
-	if result := call(targetB.ID, scoped.ID); !result.IsError {
-		t.Fatalf("cluster B leaked cluster A entry: %+v", result.Content)
+	if !containsEntry(call(targetA.ID, "A 集群专属全文"), scoped.ID) {
+		t.Fatal("cluster A search did not return its scoped entry")
 	}
-	if result := call(targetA.ID, draft.ID); !result.IsError {
-		t.Fatalf("draft entry was readable: %+v", result.Content)
+	if containsEntry(call(targetB.ID, "A 集群专属全文"), scoped.ID) {
+		t.Fatal("cluster B search leaked cluster A entry")
+	}
+	if containsEntry(call(targetA.ID, "未发布全文"), draft.ID) {
+		t.Fatal("search returned an unpublished draft")
 	}
 }
 
-func TestMCPGetKnowledgeEntryResolvesUniqueClusterAndReturnsCandidates(t *testing.T) {
+func TestMCPSearchKnowledgeResolvesUniqueClusterAndReturnsCandidates(t *testing.T) {
 	handler, repo, signer, _ := newTestMCP(t)
 	entry, err := repo.CreateKnowledgeEntry(context.Background(), store.KnowledgeInput{
 		Type: "sop", Title: "business scoped entry", Body: "business only",
@@ -300,11 +305,14 @@ func TestMCPGetKnowledgeEntryResolvesUniqueClusterAndReturnsCandidates(t *testin
 	}
 	call := func() toolResult {
 		t.Helper()
-		response := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_knowledge_entry","arguments":{"entry_id":"`+entry.ID+`"}}}`)
+		response := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_knowledge","arguments":{"q":"business scoped entry","page_size":5}}}`)
 		return decodeToolResult(t, response)
 	}
 	if result := call(); result.IsError {
-		t.Fatalf("unique cluster should resolve get_knowledge_entry: %+v", result.Content)
+		t.Fatalf("unique cluster should resolve search_knowledge: %+v", result.Content)
+	}
+	if result := call(); !strings.Contains(result.Content[0]["text"].(string), entry.ID) {
+		t.Fatalf("search result missing entry ID %s: %+v", entry.ID, result.Content)
 	}
 
 	if _, err := repo.CreateTarget(context.Background(), store.TargetInput{

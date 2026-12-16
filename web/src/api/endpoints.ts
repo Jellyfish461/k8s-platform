@@ -539,11 +539,18 @@ export const api = {
     );
   },
 
-  streamAgentRunEvents(runId: string, signal?: AbortSignal) {
+  streamAgentRunEvents(
+    runId: string,
+    signal?: AbortSignal,
+    lastEventId?: string,
+  ) {
     const token = getToken();
     return fetch(operationPath("streamAgentRunEvents", { runId }), {
       signal,
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(lastEventId ? { "Last-Event-ID": lastEventId } : {}),
+      },
     });
   },
 };

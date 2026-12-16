@@ -58,12 +58,18 @@ assert.equal(normalizeLLMBaseURL("https://llm.example.invalid/v1/"), "https://ll
 
 const validContract = {
   root_causes: [{ cause: "synthetic signal", confidence: 0.8, evidence: [] }],
-  steps_taken: [],
   remediation: [],
   summary: "诊断契约可从说明文字中恢复",
 };
 assert.deepEqual(
   jsonContract(`结论已${JSON.stringify(validContract)}`),
+  validContract,
+);
+assert.deepEqual(
+  jsonContract(JSON.stringify({
+    ...validContract,
+    steps_taken: [{ order: 1, title: "模型不应复述的步骤", status: "completed" }],
+  })),
   validContract,
 );
 const stringEvidenceContract = {
@@ -91,7 +97,7 @@ assert.deepEqual(
 );
 assert.equal(jsonContract("not json"), undefined);
 assert.equal(
-  jsonContract(`结论 ${JSON.stringify({ summary: "", root_causes: [], steps_taken: [], remediation: [] })}`),
+  jsonContract(`结论 ${JSON.stringify({ summary: "", root_causes: [], remediation: [] })}`),
   undefined,
 );
 

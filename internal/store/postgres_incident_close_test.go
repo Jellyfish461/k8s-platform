@@ -137,3 +137,70 @@ func TestFindGroupIncidentPrefersMostRecentActive(t *testing.T) {
 		t.Fatalf("joined incident=%+v want=%s err=%v", joined, latest.ID, err)
 	}
 }
+
+func TestResolvedAlertClosesAllActiveSignalsForFingerprint(t *testing.T) {
+	ctx := context.Background()
+	dsn := testsupport.Postgres(t)
+	repository, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open isolated postgres: %v", err)
+	}
+	t.Cleanup(func() { _ = repository.Close() })
+
+	base := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	alert := AlertInput{
+		Fingerprint: "duplicate-active-fingerprint",
+		Name:        "PodUnavailable",
+		Summary:     "Pod unavailable",
+		Message:     "checkout-api is unavailable",
+		Severity:    "warning",
+		Status:      "firing",
+		Namespace:   "business",
+		Workload:    "checkout-api",
+		TargetID:    "tgt-business",
+		Labels:      map[string]string{"alertname": "PodUnavailable"},
+	}
+	first, _, err := repository.CreateIncidentWithSignal(ctx, alert, "duplicate-group-a", nil, base)
+	if err != nil {
+		t.Fatalf("create first incident: %v", err)
+	}
+	secondAlert := alert
+	secondAlert.Summary = "Pod unavailable again"
+	second, _, err := repository.CreateIncidentWithSignal(ctx, secondAlert, "duplicate-group-b", nil, base.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("create second incident: %v", err)
+	}
+
+	resolvedAt := base.Add(3 * time.Minute)
+	if _, err := repository.IngestAlert(ctx, AlertInput{
+		Fingerprint: alert.Fingerprint,
+		Name:        alert.Name,
+		Status:      "resolved",
+		StartsAt:    base,
+		EndsAt:      resolvedAt,
+	}); err != nil {
+		t.Fatalf("resolve alert: %v", err)
+	}
+
+	for _, incident := range []Incident{first, second} {
+		detail, err := repository.GetIncident(ctx, incident.ID)
+		if err != nil {
+			t.Fatalf("get incident %s: %v", incident.ID, err)
+		}
+		if !detail.Incident.LastSignalAt.Equal(resolvedAt) {
+			t.Fatalf("incident %s last_signal_at = %s, want %s", incident.ID, detail.Incident.LastSignalAt, resolvedAt)
+		}
+		foundResolved := false
+		for _, signal := range detail.Signals {
+			if signal.Status == "active" {
+				t.Fatalf("incident %s still has active signal %+v", incident.ID, signal)
+			}
+			if signal.Fingerprint == alert.Fingerprint && signal.Status == "resolved" && signal.ResolvedAt != nil {
+				foundResolved = true
+			}
+		}
+		if !foundResolved {
+			t.Fatalf("incident %s has no resolved signal for fingerprint %q", incident.ID, alert.Fingerprint)
+		}
+	}
+}

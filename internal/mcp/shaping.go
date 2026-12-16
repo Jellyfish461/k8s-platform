@@ -3,12 +3,17 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 	"unicode/utf8"
+
+	"k8s-platform/internal/auth"
 )
 
 const (
-	defaultReadResultBytes = 12 << 10
-	defaultReadListLimit   = 10
+	defaultReadResultBytes   = 12 << 10
+	diagnosisReadResultBytes = 64 << 10
+	defaultReadListLimit     = 10
 )
 
 type readShapeOptions struct {
@@ -77,6 +82,108 @@ func shapeReadResult(value any, arguments json.RawMessage) any {
 		}
 	}
 	return value
+}
+
+func shapeReadResultForMode(value any, arguments json.RawMessage, mode auth.SessionMode) any {
+	if mode == auth.SessionModeDiagnose {
+		return shapeDiagnosisReadResult(value)
+	}
+	return shapeReadResult(value, arguments)
+}
+
+func shapeDiagnosisReadResult(value any) any {
+	if value == nil {
+		return value
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil || len(encoded) <= diagnosisReadResultBytes {
+		return value
+	}
+	var node any
+	if err := json.Unmarshal(encoded, &node); err != nil {
+		return value
+	}
+	statusCounts := map[string]int{}
+	names := make([]string, 0)
+	var collect func(any)
+	collect = func(current any) {
+		switch item := current.(type) {
+		case map[string]any:
+			keys := make([]string, 0, len(item))
+			for key := range item {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				child := item[key]
+				if list, ok := child.([]any); ok {
+					for _, entry := range list {
+						record, ok := entry.(map[string]any)
+						if !ok {
+							continue
+						}
+						if status := firstString(record, "status", "reason", "phase"); status != "" {
+							statusCounts[status]++
+						}
+						if name := displayName(record); name != "" {
+							names = append(names, name)
+						}
+					}
+					continue
+				}
+				collect(child)
+			}
+		case []any:
+			for _, child := range item {
+				collect(child)
+			}
+		}
+	}
+	collect(node)
+	if len(names) > 0 {
+		sort.Strings(names)
+	}
+	summaryStatusCounts := make(map[string]int, len(statusCounts))
+	for status, count := range statusCounts {
+		summaryStatusCounts[status] = count
+	}
+	return map[string]any{
+		"truncated":      true,
+		"original_bytes": len(encoded),
+		"limit_bytes":    diagnosisReadResultBytes,
+		"status_counts":  summaryStatusCounts,
+		"names":          names,
+		"hint":           "结果超过单次只读上限；以上已给出全部对象的名称与状态分布，其余已全部列在此处，不要重复查询。",
+	}
+}
+
+func firstString(record map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if value, ok := record[key].(string); ok && strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func displayName(record map[string]any) string {
+	name := firstString(record, "name")
+	if metadata, ok := record["metadata"].(map[string]any); ok && name == "" {
+		name = firstString(metadata, "name")
+	}
+	if name == "" {
+		return ""
+	}
+	namespace := firstString(record, "namespace")
+	if metadata, ok := record["metadata"].(map[string]any); ok && namespace == "" {
+		namespace = firstString(metadata, "namespace")
+	}
+	kind := firstString(record, "kind")
+	prefix := strings.Trim(strings.Join([]string{namespace, kind}, "/"), "/")
+	if prefix == "" {
+		return name
+	}
+	return prefix + "/" + name
 }
 
 func shapeNode(node any, listLimit, stringLimit int) (any, int) {

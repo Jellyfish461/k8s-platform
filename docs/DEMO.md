@@ -12,6 +12,8 @@
 
 阶段 0 部署基线（2026-12-16）：运维栈四个服务统一部署提交 `26eb879`，`/healthz`、页面 `.build-chip` 与本文记录一致。
 
+以下 2026-12-15 的 live acceptance 保留当时部署的工具名与契约，用来说明历史验收；当前工具面见 `docs/DESIGN.md` 6.1。
+
 ## Demo 1 — 信号 → 故障 → Agent
 
 **前置**：业务 `business/podinfo` Running；Alertmanager webhook 指向 platform；`make dev` 或运维栈可用。
@@ -20,7 +22,7 @@
 2. 在 WSL 执行 `make fake-alert SCENARIO=single`，向平台发送一条 CrashLoop 告警。
 3. 等待列表刷新，打开新故障，确认信号带有 fingerprint、首末时间、严重级别和规则诊断。
 4. 在故障页点「问 Agent」，发送“现在这个故障说明了什么？”。
-5. 聊天侧栏应显示只读工具卡片 `get_incident` / `get_events` / `query_metrics`，Agent 中文答案引用信号证据。
+5. 聊天侧栏应显示只读工具卡片 `get_incident` / `k8s_list` / `promql_query`，Agent 中文答案引用信号证据。
 6. 验收：故障为 `open` 或 `diagnosed`，至少有一条 `source=rules` 诊断和一条 `source=agent` 诊断；每个工具调用在操作历史中有审计。
 
 2026-12-15 live acceptance：在运维机部署提交 `b83e1fe`。创建隔离演示负载 `chaos-demo/crashloop-isolated` 并投递 CrashLoop 告警，生成状态为 `diagnosed` 的故障 `inc-20261215-0b488a42`，规则诊断 `diag-20261215-0099b949` 保留；聊天运行 `run-20261215-e59b8190` 通过 SSE 调用 `get_incident`、`describe_resource`、`query_logs`、`query_metrics`，中文回答结合 `sleep 5; exit 1`、事件与指标指出根因。随后在故障页侧栏追加提问“现在有什么故障？”，运行 `run-20261215-1767b96a` 实际调用只读工具 `list_incidents`（操作 `op-20261215-1ef32a75`），中文列出当前尚未关闭的 `diagnosed` 故障与活跃信号。
@@ -34,10 +36,10 @@
 **前置**：Demo 1 的故障仍在排障窗口内；Prometheus 与 Loki 数据可查。
 
 1. 打开目标故障，点「一键诊断」。
-2. 观察 SSE 文本流和工具卡片：`get_incident` → `query_logs` → `describe_resource` 依次 `running` → `succeeded`。
+2. 观察 SSE 文本流和工具卡片：`k8s_get` → `logql_query` → `get_incident` 依次 `running` → `succeeded`。
 3. Agent 完成后，故障页新增 Agent 诊断。核对根因候选、置信度、证据引用、排查步骤和处置建议。
 4. 在日志和指标面板调整时间窗，确认图表与 Agent 结论指向同一时间范围。
-5. 验收：Agent 诊断不会覆盖规则诊断；`steps_taken` 中每个 `tool_call_id` 都能对应 MCP 操作审计。
+5. 验收：Agent 诊断不会覆盖规则诊断；平台生成的诊断步骤中每个 `tool_call_id` 都能对应 MCP 操作审计。
 
 2026-12-15 live acceptance：对故障 `inc-20261215-0b488a42` 执行页面“一键诊断”，运行 `run-20261215-32ab56de` 实时流式调用 `get_incident`、`list_resources`、`describe_resource`、`get_resource`、`query_logs`、`list_changes`、`get_target_profile`，完成后写回 Agent 诊断 `diag-20261215-769d6ef9`；规则诊断 `diag-20261215-0099b949` 保留。`steps_taken` 中的 `op-20261215-488b47fe`、`op-20261215-c4fccd03` 均与当前故障的 MCP 操作审计一一对应。SSE 工具卡片展示全部 7 个只读调用；`steps_taken` 按现有契约仅收录与当前故障关联且能对应 MCP 操作审计的调用，其余只读调用仍保留在工具卡片和操作历史中。
 

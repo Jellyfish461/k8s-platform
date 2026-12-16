@@ -8,6 +8,8 @@ import (
 	"k8s-platform/internal/knowledge"
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/obs"
+	"k8s-platform/internal/operations"
+	"k8s-platform/internal/remediation"
 	"k8s-platform/internal/store"
 	"strings"
 	"time"
@@ -62,12 +64,77 @@ func (s *Server) getIncident(ctx context.Context, args getIncidentArguments, _ s
 	if err != nil {
 		return nil, "", fmt.Errorf("读取故障失败")
 	}
-	return detail, fmt.Sprintf(
+	result := incidentToolDetail{
+		IncidentDetail: detail,
+		Changes:        s.incidentChangesForTool(ctx, detail),
+	}
+	return result, fmt.Sprintf(
 		"故障 %s：%d 条信号，%d 条操作",
 		detail.Incident.ID,
 		len(detail.Signals),
 		len(detail.Operations),
 	), nil
+}
+
+type incidentToolDetail struct {
+	store.IncidentDetail
+	Changes []store.ChangeEvent `json:"changes"`
+}
+
+func (s *Server) incidentChangesForTool(ctx context.Context, detail store.IncidentDetail) []store.ChangeEvent {
+	targetID := strings.TrimSpace(detail.Incident.TargetID)
+	if targetID == "" {
+		targetID = s.effectiveTargetID(ctx, "")
+	}
+	if targetID != "" && s.opts.Targets != nil {
+		if cluster, err := resolveClusterTarget(ctx, s.opts.Targets, targetID); err == nil {
+			targetID = cluster.ID
+		}
+	}
+	namespace := strings.TrimSpace(detail.Incident.Namespace)
+	workload := strings.TrimSpace(detail.Incident.Workload)
+	node := strings.TrimSpace(detail.Incident.Node)
+	recent := make([]store.ChangeEvent, 0)
+	if targetID != "" && (namespace != "" || workload != "" || node != "") {
+		now := time.Now().UTC()
+		filter := store.ChangeFilter{
+			TargetID: targetID,
+			From:     now.Add(-time.Hour),
+			To:       now,
+			Limit:    50,
+		}
+		if workload != "" {
+			filter.Namespace = namespace
+			filter.Workload = workload
+		} else if node != "" {
+			filter.Limit = 500
+		} else {
+			filter.Namespace = namespace
+		}
+		if page, err := s.repo.ListChanges(ctx, filter); err == nil {
+			for _, change := range page.Items {
+				if workload == "" && node != "" &&
+					(!strings.EqualFold(strings.TrimSpace(change.ObjectKind), "node") ||
+						strings.TrimSpace(change.Name) != node) {
+					continue
+				}
+				recent = append(recent, change)
+				if len(recent) == 50 {
+					break
+				}
+			}
+		}
+	}
+	result := make([]store.ChangeEvent, 0, len(recent)+len(detail.Changes))
+	seen := make(map[string]struct{}, len(recent)+len(detail.Changes))
+	for _, change := range append(recent, detail.Changes...) {
+		if _, exists := seen[change.ID]; exists {
+			continue
+		}
+		seen[change.ID] = struct{}{}
+		result = append(result, change)
+	}
+	return result
 }
 
 type getIncidentArguments struct {
@@ -109,6 +176,28 @@ type searchKnowledgeArguments struct {
 	PageSize       int    `json:"page_size"`
 }
 
+type knowledgeSearchHit struct {
+	EntryID       string   `json:"entry_id"`
+	Display       string   `json:"display"`
+	Type          string   `json:"type,omitempty"`
+	Title         string   `json:"title,omitempty"`
+	ChunkID       string   `json:"chunk_id,omitempty"`
+	Heading       string   `json:"heading,omitempty"`
+	Snippet       string   `json:"snippet,omitempty"`
+	Body          string   `json:"body,omitempty"`
+	Highlights    []string `json:"highlights,omitempty"`
+	MatchChannels []string `json:"match_channels,omitempty"`
+	Score         float64  `json:"score,omitempty"`
+}
+
+type knowledgeSearchToolResult struct {
+	Items    []knowledgeSearchHit `json:"items"`
+	Total    int                  `json:"total"`
+	Page     int                  `json:"page"`
+	PageSize int                  `json:"page_size"`
+	Warning  string               `json:"warning,omitempty"`
+}
+
 type listInspectionReportsArguments struct {
 	Page     int      `json:"page"`
 	PageSize int      `json:"page_size"`
@@ -141,8 +230,8 @@ type queryLogsArguments struct {
 	Namespace string `json:"namespace"`
 	Pod       string `json:"pod"`
 	Container string `json:"container"`
-	From      string `json:"from"`
-	To        string `json:"to"`
+	Start     string `json:"start"`
+	End       string `json:"end"`
 	Limit     int    `json:"limit"`
 	TargetID  string `json:"target_id"`
 	Pattern   string `json:"pattern"`
@@ -279,11 +368,121 @@ func (s *Server) searchKnowledge(ctx context.Context, args searchKnowledgeArgume
 			s.log.Error("record incident knowledge search refs", "incident", incidentID, "error", err)
 		}
 	}
-	return page, fmt.Sprintf("返回 %d 个知识片段（来自 %d 个条目）", len(page.Items), page.Total), nil
+	result := knowledgeSearchToolResult{
+		Items:    make([]knowledgeSearchHit, 0, len(page.Items)),
+		Total:    page.Total,
+		Page:     page.Page,
+		PageSize: page.PageSize,
+		Warning:  page.Warning,
+	}
+	for _, item := range page.Items {
+		display := fmt.Sprintf("[%s] %s", item.ID, item.Title)
+		if item.Heading != "" {
+			display += " / " + item.Heading
+		}
+		if item.Snippet != "" {
+			display += "\n" + item.Snippet
+		}
+		result.Items = append(result.Items, knowledgeSearchHit{
+			EntryID:       item.ID,
+			Display:       display,
+			Type:          item.Type,
+			Title:         item.Title,
+			ChunkID:       item.ChunkID,
+			Heading:       item.Heading,
+			Snippet:       item.Snippet,
+			Body:          item.Body,
+			Highlights:    item.Highlights,
+			MatchChannels: item.MatchChannels,
+			Score:         item.Score,
+		})
+	}
+	return result, fmt.Sprintf("返回 %d 个知识片段（来自 %d 个条目）", len(result.Items), result.Total), nil
 }
 
 type getKnowledgeEntryArguments struct {
 	EntryID string `json:"entry_id"`
+}
+
+type submitDiagnosisArguments struct {
+	RootCauses  []store.RootCauseCandidate `json:"root_causes"`
+	Remediation []store.Remediation        `json:"remediation"`
+	Summary     string                     `json:"summary"`
+}
+
+type submittedDiagnosis struct {
+	RootCauses  []store.RootCauseCandidate `json:"root_causes"`
+	Remediation []store.Remediation        `json:"remediation"`
+	Summary     string                     `json:"summary"`
+}
+
+func (s *Server) submitDiagnosis(_ context.Context, args submitDiagnosisArguments, _ string) (any, string, error) {
+	summary := strings.TrimSpace(args.Summary)
+	if summary == "" {
+		return nil, "", fmt.Errorf("summary 必填")
+	}
+	if len(args.RootCauses) == 0 {
+		return nil, "", fmt.Errorf("root_causes 至少包含一个根因候选")
+	}
+	for index := range args.RootCauses {
+		cause := &args.RootCauses[index]
+		cause.Cause = strings.TrimSpace(cause.Cause)
+		if cause.Cause == "" {
+			return nil, "", fmt.Errorf("root_causes[%d].cause 必填", index)
+		}
+		if cause.Confidence < 0 || cause.Confidence > 1 {
+			return nil, "", fmt.Errorf("root_causes[%d].confidence 必须在 0 到 1 之间", index)
+		}
+		if len(cause.Evidence) == 0 {
+			return nil, "", fmt.Errorf("root_causes[%d].evidence 至少包含一条证据", index)
+		}
+		for evidenceIndex := range cause.Evidence {
+			evidence := &cause.Evidence[evidenceIndex]
+			evidence.Kind = strings.TrimSpace(evidence.Kind)
+			evidence.Summary = strings.TrimSpace(evidence.Summary)
+			if evidence.Summary == "" {
+				return nil, "", fmt.Errorf("root_causes[%d].evidence[%d].summary 必填", index, evidenceIndex)
+			}
+		}
+	}
+	for index := range args.Remediation {
+		proposal := &args.Remediation[index]
+		proposal.ID = strings.TrimSpace(proposal.ID)
+		proposal.Description = strings.TrimSpace(proposal.Description)
+		proposal.Title = strings.TrimSpace(proposal.Title)
+		proposal.Tool = strings.TrimSpace(proposal.Tool)
+		proposal.Status = "proposed"
+		if proposal.Description == "" {
+			return nil, "", fmt.Errorf("remediation[%d].description 必填", index)
+		}
+		if proposal.Tool != "" {
+			if !operations.IsWriteTool(proposal.Tool) {
+				return nil, "", fmt.Errorf("remediation[%d].tool 不是可执行写入工具", index)
+			}
+			proposal.RequiresApproval = true
+			if proposal.Risk == "" {
+				proposal.Risk = "high_risk"
+			}
+		} else {
+			proposal.RequiresApproval = false
+		}
+		if proposal.ID != "" {
+			definition, found := remediation.Lookup(proposal.ID)
+			if !found || (proposal.Tool != "" && proposal.Tool != definition.Tool) {
+				return nil, "", fmt.Errorf("remediation[%d].id 不在内置处置定义中或与 tool 不匹配", index)
+			}
+		}
+	}
+	diagnosis := submittedDiagnosis{
+		RootCauses:  args.RootCauses,
+		Remediation: args.Remediation,
+		Summary:     summary,
+	}
+	return map[string]any{
+		"accepted":  true,
+		"diagnosis": diagnosis,
+		"next_step": "诊断已提交，不要继续调用工具或输出 JSON。",
+	}, "诊断已提交", nil
 }
 
 func (s *Server) getKnowledgeEntry(ctx context.Context, args getKnowledgeEntryArguments, _ string) (any, string, error) {
@@ -300,7 +499,17 @@ func (s *Server) getKnowledgeEntry(ctx context.Context, args getKnowledgeEntryAr
 	}
 	entry, err := s.opts.Knowledge.Get(ctx, entryID)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, "", fmt.Errorf("知识条目不存在")
+		available := "暂无可列出条目"
+		if page, searchErr := s.opts.Knowledge.Search(ctx, store.KnowledgeFilter{
+			Status: "published", Role: string(auth.RoleSystem), Page: 1, PageSize: 20,
+		}); searchErr == nil && len(page.Items) > 0 {
+			ids := make([]string, 0, len(page.Items))
+			for _, item := range page.Items {
+				ids = append(ids, item.ID)
+			}
+			available = strings.Join(ids, "、")
+		}
+		return nil, "", fmt.Errorf("知识条目不存在；可用 ID：%s。检索知识内容请使用 search_knowledge", available)
 	}
 	if err != nil {
 		return nil, "", fmt.Errorf("读取知识条目失败")
@@ -455,12 +664,12 @@ func (s *Server) listMetricTemplatesToolCall(context.Context, struct{}, string) 
 }
 
 func (s *Server) getTargetStatusToolCall(ctx context.Context, args targetStatusArguments, _ string) (any, string, error) {
-	if s.opts.TargetStatus == nil {
-		return nil, "", fmt.Errorf("目标状态服务未配置")
-	}
 	resolved := s.resolveTargetArgument(ctx, args.TargetID)
 	if resolved.NeedsTarget() {
 		return resolved.Candidate, resolved.Summary, nil
+	}
+	if s.opts.TargetStatus == nil {
+		return nil, "", fmt.Errorf("目标状态服务未配置")
 	}
 	args.TargetID = resolved.TargetID
 	status, summary, err := s.targetStatus(ctx, args)

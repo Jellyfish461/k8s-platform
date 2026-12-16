@@ -90,7 +90,6 @@ type runCompletedData struct {
 
 type diagnosisContract struct {
 	RootCauses  []store.RootCauseCandidate `json:"root_causes"`
-	StepsTaken  []store.DiagnosisStep      `json:"steps_taken"`
 	Remediation []store.Remediation        `json:"remediation"`
 	Summary     string                     `json:"summary"`
 }
@@ -136,32 +135,7 @@ func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequ
 		PageContext: pageContext,
 		Scope:       request.Scope,
 	}
-	for _, metric := range obs.MetricTemplates() {
-		runContext.MetricCatalog = append(runContext.MetricCatalog, agentclient.MetricTemplate(metric))
-	}
-
-	targets, err := s.opts.Targets.List(ctx, store.TargetFilter{Page: 1, PageSize: 100})
-	if err == nil {
-		runContext.Targets = make([]agentclient.TargetPrompt, 0, len(targets.Items))
-		for _, target := range targets.Items {
-			prompt := agentclient.TargetPrompt{
-				ID:     target.ID,
-				Name:   target.Name,
-				Kind:   target.Kind,
-				Type:   target.Type,
-				Status: target.Status,
-			}
-			if request.Scope != nil && request.Scope.TargetID == target.ID {
-				prompt.Profile = target.Profile
-				if s.opts.Situational != nil {
-					if card, cardErr := s.opts.Situational.Card(ctx, target.ID); cardErr == nil {
-						prompt.Card = &card
-					}
-				}
-			}
-			runContext.Targets = append(runContext.Targets, prompt)
-		}
-	}
+	runContext.RemediationDefinitions = remediation.Catalog()
 
 	incidents, err := s.repo.ListIncidents(ctx, store.IncidentFilter{Page: 1, PageSize: 100})
 	if err == nil {
@@ -185,9 +159,11 @@ func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequ
 	} else if incidentID == "" && pageContext != nil {
 		incidentID = pageContext.IncidentID
 	}
+	var incidentDetail *store.IncidentDetail
 	if incidentID != "" {
 		detail, err := s.repo.GetIncident(ctx, incidentID)
 		if err == nil {
+			incidentDetail = &detail
 			incidentPrompt := &agentclient.IncidentPrompt{
 				ID:            detail.Incident.ID,
 				Title:         detail.Incident.Title,
@@ -200,7 +176,10 @@ func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequ
 				Summary:       detail.Incident.Summary,
 				Signals:       incidentSignalPrompt(detail.Signals),
 				RuleDiagnosis: incidentRuleDiagnosisPrompt(detail.Diagnoses),
+				Diagnoses:     incidentDiagnosesPrompt(detail.Diagnoses),
+				Operations:    incidentOperationsPrompt(detail.Operations),
 				Timeline:      incidentTimelinePrompt(detail.Timeline),
+				Changes:       s.agentIncidentChanges(ctx, detail, request.Scope),
 			}
 			if incidentPrompt.RuleDiagnosis != nil && len(incidentPrompt.RuleDiagnosis.KBRefs) > 0 {
 				sopBodies, refErr := s.repo.ListKnowledgeEntriesByIDs(ctx, incidentPrompt.RuleDiagnosis.KBRefs)
@@ -236,7 +215,206 @@ func (s *server) buildAgentRunContext(ctx context.Context, request createRunRequ
 			runContext.Incident = incidentPrompt
 		}
 	}
+	targetID := ""
+	if request.Scope != nil {
+		targetID = strings.TrimSpace(request.Scope.TargetID)
+	}
+	if targetID == "" && incidentDetail != nil {
+		targetID = strings.TrimSpace(incidentDetail.Incident.TargetID)
+	}
+	if targetID == "" && pageContext != nil {
+		targetID = strings.TrimSpace(pageContext.TargetID)
+	}
+	targets, targetErr := s.opts.Targets.List(ctx, store.TargetFilter{Page: 1, PageSize: 100})
+	if targetErr == nil {
+		selectedTargets := scopeRelatedTargets(targets.Items, targetID)
+		runContext.Targets = make([]agentclient.TargetPrompt, 0, len(selectedTargets))
+		for _, target := range selectedTargets {
+			prompt := agentclient.TargetPrompt{
+				ID:      target.ID,
+				Name:    target.Name,
+				Kind:    target.Kind,
+				Type:    target.Type,
+				Status:  target.Status,
+				Profile: target.Profile,
+			}
+			if s.opts.Situational != nil {
+				if card, cardErr := s.opts.Situational.Card(ctx, target.ID); cardErr == nil {
+					prompt.Card = &card
+				}
+			}
+			runContext.Targets = append(runContext.Targets, prompt)
+		}
+		incidentTargetID := ""
+		if incidentDetail != nil {
+			incidentTargetID = strings.TrimSpace(incidentDetail.Incident.TargetID)
+		}
+		runContext.MetricCatalog = metricTemplatesForTargets(targets.Items, incidentTargetID, targetID)
+	}
 	return runContext
+}
+
+func scopeRelatedTargets(targets []store.Target, currentID string) []store.Target {
+	currentID = strings.TrimSpace(currentID)
+	if currentID == "" {
+		return targets
+	}
+	var current *store.Target
+	for index := range targets {
+		if targets[index].ID == currentID {
+			current = &targets[index]
+			break
+		}
+	}
+	if current == nil {
+		return nil
+	}
+	if current.Kind == "middleware" {
+		selected := make([]store.Target, 0, 2)
+		clusterID := strings.TrimSpace(current.ClusterID)
+		for _, target := range targets {
+			if target.ID == clusterID {
+				selected = append(selected, target)
+				break
+			}
+		}
+		selected = append(selected, *current)
+		return selected
+	}
+	clusterID := current.ID
+	selected := make([]store.Target, 0, 4)
+	for _, target := range targets {
+		if target.ID == clusterID || (target.Kind == "middleware" && target.ClusterID == clusterID) {
+			selected = append(selected, target)
+		}
+	}
+	return selected
+}
+
+func metricTemplatesForTargets(targets []store.Target, incidentTargetID, scopeTargetID string) []agentclient.MetricTemplate {
+	wantedType := ""
+	for _, wantedID := range []string{incidentTargetID, scopeTargetID} {
+		if strings.TrimSpace(wantedID) == "" {
+			continue
+		}
+		for _, target := range targets {
+			if target.ID == wantedID {
+				wantedType = strings.ToLower(strings.TrimSpace(target.Type))
+				if wantedType == "" && target.Kind == "cluster" {
+					wantedType = "cluster"
+				}
+				break
+			}
+		}
+		if wantedType != "" {
+			break
+		}
+	}
+	allowed := map[string]struct{}{}
+	switch wantedType {
+	case "redis":
+		allowed["redis_memory"] = struct{}{}
+	case "kafka":
+		allowed["kafka_lag"] = struct{}{}
+	case "mysql":
+		allowed["mysql_slow_queries"] = struct{}{}
+	case "nginx":
+		allowed["nginx_requests"] = struct{}{}
+	case "cluster":
+		allowed["restarts"] = struct{}{}
+		allowed["cpu"] = struct{}{}
+		allowed["memory"] = struct{}{}
+	}
+	templates := obs.MetricTemplates()
+	if len(allowed) == 0 {
+		return nil
+	}
+	result := make([]agentclient.MetricTemplate, 0, len(allowed))
+	for _, metric := range templates {
+		if _, ok := allowed[metric.Key]; ok {
+			result = append(result, agentclient.MetricTemplate(metric))
+		}
+	}
+	return result
+}
+
+func (s *server) agentIncidentChanges(
+	ctx context.Context,
+	detail store.IncidentDetail,
+	scope *store.Scope,
+) []agentclient.ChangePrompt {
+	targetID := strings.TrimSpace(detail.Incident.TargetID)
+	if targetID == "" && scope != nil {
+		targetID = strings.TrimSpace(scope.TargetID)
+	}
+	if targetID != "" && s.opts.Targets != nil {
+		if target, err := s.opts.Targets.Get(ctx, targetID); err == nil && target.Kind == "middleware" {
+			targetID = strings.TrimSpace(target.ClusterID)
+		}
+	}
+	namespace := strings.TrimSpace(detail.Incident.Namespace)
+	workload := strings.TrimSpace(detail.Incident.Workload)
+	node := strings.TrimSpace(detail.Incident.Node)
+	recent := make([]store.ChangeEvent, 0)
+	if targetID != "" && (namespace != "" || workload != "" || node != "") {
+		now := time.Now().UTC()
+		filter := store.ChangeFilter{
+			TargetID: targetID,
+			From:     now.Add(-time.Hour),
+			To:       now,
+			Limit:    50,
+		}
+		if workload != "" {
+			filter.Namespace = namespace
+			filter.Workload = workload
+		} else if node != "" {
+			filter.Limit = 500
+		} else {
+			filter.Namespace = namespace
+		}
+		if page, err := s.repo.ListChanges(ctx, filter); err == nil {
+			for _, change := range page.Items {
+				if workload == "" && node != "" &&
+					(!strings.EqualFold(strings.TrimSpace(change.ObjectKind), "node") ||
+						strings.TrimSpace(change.Name) != node) {
+					continue
+				}
+				recent = append(recent, change)
+				if len(recent) == 50 {
+					break
+				}
+			}
+		}
+	}
+	changes := make([]store.ChangeEvent, 0, len(recent)+len(detail.Changes))
+	seen := make(map[string]struct{}, len(recent)+len(detail.Changes))
+	for _, change := range append(recent, detail.Changes...) {
+		if _, exists := seen[change.ID]; exists {
+			continue
+		}
+		seen[change.ID] = struct{}{}
+		changes = append(changes, change)
+	}
+	return incidentChangePrompts(changes)
+}
+
+func incidentChangePrompts(changes []store.ChangeEvent) []agentclient.ChangePrompt {
+	result := make([]agentclient.ChangePrompt, 0, len(changes))
+	for _, change := range changes {
+		result = append(result, agentclient.ChangePrompt{
+			ID:         change.ID,
+			Kind:       change.Kind,
+			ObjectKind: change.ObjectKind,
+			Namespace:  change.Namespace,
+			Name:       change.Name,
+			ChangeType: change.ChangeType,
+			Summary:    change.Summary,
+			Actor:      change.Actor,
+			OccurredAt: change.OccurredAt.UTC().Format(time.RFC3339),
+			Labels:     change.Labels,
+		})
+	}
+	return result
 }
 
 func (s *server) resolveScope(
@@ -377,20 +555,57 @@ func incidentSignalPrompt(signals []store.Signal) []agentclient.SignalPrompt {
 	for _, signal := range signals {
 		firstSeen, lastSeen := signal.FirstSeen.Format(time.RFC3339), signal.LastSeen.Format(time.RFC3339)
 		result = append(result, agentclient.SignalPrompt{
-			Kind:      signal.Kind,
-			Name:      signal.Name,
-			Message:   signal.Message,
-			Severity:  signal.Severity,
-			Status:    signal.Status,
-			Namespace: signal.Namespace,
-			Workload:  signal.Workload,
-			Node:      signal.Node,
-			Pod:       signal.Pod,
-			Labels:    signal.Labels,
-			Count:     signal.Count,
-			FirstSeen: firstSeen,
-			LastSeen:  lastSeen,
+			Kind:        signal.Kind,
+			Name:        signal.Name,
+			Message:     signal.Message,
+			Severity:    signal.Severity,
+			Status:      signal.Status,
+			Namespace:   signal.Namespace,
+			Workload:    signal.Workload,
+			Node:        signal.Node,
+			Pod:         signal.Pod,
+			Labels:      signal.Labels,
+			Annotations: signal.Annotations,
+			Count:       signal.Count,
+			FirstSeen:   firstSeen,
+			LastSeen:    lastSeen,
 		})
+	}
+	return result
+}
+
+func incidentDiagnosesPrompt(diagnoses []store.Diagnosis) []agentclient.DiagnosisPrompt {
+	result := make([]agentclient.DiagnosisPrompt, 0, len(diagnoses))
+	for _, diagnosis := range diagnoses {
+		result = append(result, agentclient.DiagnosisPrompt{
+			ID:          diagnosis.ID,
+			Source:      diagnosis.Source,
+			Summary:     diagnosis.Summary,
+			RootCauses:  diagnosis.RootCauses,
+			Steps:       diagnosis.Steps,
+			Remediation: diagnosis.Remediation,
+			KBRefs:      diagnosis.KBRefs,
+		})
+	}
+	return result
+}
+
+func incidentOperationsPrompt(operations []store.Operation) []agentclient.OperationPrompt {
+	result := make([]agentclient.OperationPrompt, 0, len(operations))
+	for _, operation := range operations {
+		item := agentclient.OperationPrompt{
+			ID:     operation.ID,
+			Tool:   operation.Tool,
+			Status: operation.Status,
+			Params: operation.Params,
+		}
+		if operation.Result != nil {
+			item.ResultSummary = operation.Result.Summary
+			item.ResultError = operation.Result.Error
+		} else if operation.ResultSummary != nil {
+			item.ResultSummary = *operation.ResultSummary
+		}
+		result = append(result, item)
 	}
 	return result
 }
@@ -399,6 +614,8 @@ func incidentRuleDiagnosisPrompt(diagnoses []store.Diagnosis) *agentclient.Diagn
 	for _, diagnosis := range diagnoses {
 		if diagnosis.Source == "rules" {
 			return &agentclient.DiagnosisPrompt{
+				ID:          diagnosis.ID,
+				Source:      diagnosis.Source,
 				Summary:     diagnosis.Summary,
 				RootCauses:  diagnosis.RootCauses,
 				Steps:       diagnosis.Steps,
@@ -597,7 +814,7 @@ func (s *server) startAgentRun(c *gin.Context) {
 		Content:        request.Prompt,
 		Status:         "complete",
 	}); err != nil {
-		_, _ = s.repo.FinishAgentRun(c.Request.Context(), run.ID, "failed", "persist_message_failed", "")
+		s.finishFromPlatform(c.Request.Context(), run.ID, "failed", "persist_message_failed", "")
 		writeError(c, http.StatusInternalServerError, "run_failed", "保存消息失败")
 		return
 	}
@@ -621,7 +838,7 @@ func (s *server) startAgentRun(c *gin.Context) {
 		},
 	})
 	if tokenErr != nil {
-		_, _ = s.repo.FinishAgentRun(c.Request.Context(), run.ID, "failed", "session_token_failed", "")
+		s.finishFromPlatform(c.Request.Context(), run.ID, "failed", "session_token_failed", "")
 		writeError(c, http.StatusInternalServerError, "token_failed", "会话凭据签发失败")
 		return
 	}
@@ -644,8 +861,7 @@ func (s *server) startAgentRun(c *gin.Context) {
 	agentRequest.Context = s.buildAgentRunContext(context.Background(), request)
 	if err := s.opts.AgentClient.StartRun(c.Request.Context(), agentRequest); err != nil {
 		slog.Warn("start agent run failed", "run", run.ID, "error", err)
-		_, _ = s.repo.FinishAgentRun(c.Request.Context(), run.ID, "failed", err.Error(), "")
-		s.persistAndPublish(c.Request.Context(), run.ID, "run.failed", mustJSON(runFailedData{Error: err.Error()}))
+		s.finishFromPlatform(c.Request.Context(), run.ID, "failed", err.Error(), "")
 		writeError(c, http.StatusBadGateway, "agent_unavailable", "Agent 服务暂不可用")
 		return
 	}
@@ -866,7 +1082,7 @@ func (s *server) handleAgentEvent(ctx context.Context, runID, eventType string, 
 					Message:    &persistedMessage,
 					Diagnosis:  &saved,
 					Contract:   payload.Contract,
-					StepsTaken: payload.StepsTaken,
+					StepsTaken: mustJSON(saved.Steps),
 					Summary:    saved.Summary,
 				}))
 				return
@@ -914,11 +1130,7 @@ func (s *server) handleAgentEvent(ctx context.Context, runID, eventType string, 
 	case "run.failed":
 		var payload runFailedData
 		if err := json.Unmarshal(data, &payload); err == nil {
-			message := payload.Error
-			if message == "" {
-				message = payload.Message
-			}
-			s.finishFromPlatform(ctx, runID, "failed", message, "")
+			s.finishFromPlatform(ctx, runID, "failed", payload.Error, payload.Message)
 		}
 	}
 	if !strings.HasPrefix(eventType, "run.") {
@@ -940,34 +1152,12 @@ func (s *server) buildAgentDiagnosis(
 	if err := json.Unmarshal(stripJSONFence(raw), &contract); err != nil {
 		return nil, errors.New("agent 输出不是合法 JSON")
 	}
-	if contract.Summary == "" || contract.RootCauses == nil || contract.StepsTaken == nil || contract.Remediation == nil {
-		return nil, errors.New("agent 诊断缺少 root_causes、steps_taken、remediation 或 summary")
+	if strings.TrimSpace(contract.Summary) == "" || contract.RootCauses == nil || contract.Remediation == nil {
+		return nil, errors.New("agent 诊断缺少 root_causes、remediation 或 summary")
 	}
-	toolCalls := map[string]struct{}{}
-	steps := make([]store.DiagnosisStep, 0, len(contract.StepsTaken))
-	for index, step := range contract.StepsTaken {
-		if step.ToolCallID == "" || step.Tool == "" || step.Status == "" {
-			return nil, errors.New("agent 诊断步骤缺少 tool_call_id、tool 或 status")
-		}
-		if _, exists := toolCalls[step.ToolCallID]; exists {
-			return nil, fmt.Errorf("agent 诊断步骤重复：%s", step.ToolCallID)
-		}
-		toolCalls[step.ToolCallID] = struct{}{}
-		if step.OperationID == "" {
-			return nil, fmt.Errorf("诊断步骤 %s 缺少 operation_id", step.ToolCallID)
-		}
-		operation, err := s.repo.GetOperation(ctx, step.OperationID)
-		if err != nil || operation.Tool != step.Tool {
-			return nil, fmt.Errorf("诊断步骤 %s 与操作审计不一致", step.ToolCallID)
-		}
-		if operation.IncidentID == nil || *operation.IncidentID != run.IncidentID {
-			return nil, fmt.Errorf("诊断步骤 %s 未关联当前故障", step.ToolCallID)
-		}
-		step.Order = index + 1
-		if step.Status != "completed" && step.Status != "failed" && step.Status != "skipped" {
-			step.Status = "completed"
-		}
-		steps = append(steps, step)
+	steps, err := s.diagnosisStepsFromRun(ctx, run.ID)
+	if err != nil {
+		return nil, errors.New("读取本次诊断工具记录失败")
 	}
 	for index := range contract.RootCauses {
 		cause := &contract.RootCauses[index]
@@ -1024,6 +1214,70 @@ func (s *server) buildAgentDiagnosis(
 	}, nil
 }
 
+func (s *server) diagnosisStepsFromRun(ctx context.Context, runID string) ([]store.DiagnosisStep, error) {
+	events, err := s.repo.ListRunEventsAfter(ctx, runID, -1)
+	if err != nil {
+		return nil, err
+	}
+	startedAt := make(map[string]time.Time)
+	steps := make([]store.DiagnosisStep, 0)
+	for _, event := range events {
+		switch event.Type {
+		case "tool.started":
+			var payload toolStartedData
+			if json.Unmarshal(event.Payload, &payload) != nil {
+				continue
+			}
+			if callID := strings.TrimSpace(payload.ToolCallID); callID != "" {
+				startedAt[callID] = event.At
+			}
+		case "tool.finished":
+			var payload toolFinishedData
+			if json.Unmarshal(event.Payload, &payload) != nil {
+				continue
+			}
+			tool := strings.TrimPrefix(strings.TrimSpace(payload.Tool), "mcp__platform__")
+			if tool == "" || tool == "submit_diagnosis" {
+				continue
+			}
+			detail := strings.TrimSpace(payload.Summary)
+			if detail == "" {
+				detail = strings.TrimSpace(payload.Error)
+			}
+			step := store.DiagnosisStep{
+				Order:       len(steps) + 1,
+				Title:       "调用 " + tool,
+				Detail:      detail,
+				Tool:        tool,
+				ToolCallID:  strings.TrimSpace(payload.ToolCallID),
+				OperationID: strings.TrimSpace(payload.OperationID),
+				Status:      diagnosisStepStatus(payload.Status),
+				FinishedAt:  timePointer(event.At),
+			}
+			if started, ok := startedAt[step.ToolCallID]; ok {
+				step.StartedAt = timePointer(started)
+			}
+			steps = append(steps, step)
+		}
+	}
+	return steps, nil
+}
+
+func diagnosisStepStatus(status string) string {
+	switch strings.TrimSpace(status) {
+	case "failed":
+		return "failed"
+	case "waiting_approval", "rejected", "skipped":
+		return "skipped"
+	default:
+		return "completed"
+	}
+}
+
+func timePointer(value time.Time) *time.Time {
+	return &value
+}
+
 func agentKBRefs(diagnoses []store.Diagnosis) []string {
 	for _, diagnosis := range diagnoses {
 		if diagnosis.Source == "rules" && len(diagnosis.KBRefs) > 0 {
@@ -1052,6 +1306,9 @@ func (s *server) finishFromPlatform(ctx context.Context, runID, status, errorMes
 			return
 		}
 	}
+	if status == "failed" && strings.TrimSpace(reason) == "" {
+		reason = readableRunFailure(errorMessage)
+	}
 	if _, err := s.repo.FinishAgentRun(ctx, runID, status, errorMessage, reason); err != nil {
 		return
 	}
@@ -1069,6 +1326,31 @@ func (s *server) finishFromPlatform(ctx context.Context, runID, status, errorMes
 		payload = runFailedData{Error: errorMessage, Message: reason}
 	}
 	s.persistAndPublish(ctx, runID, eventType, mustJSON(payload))
+}
+
+func readableRunFailure(errorCode string) string {
+	switch strings.TrimSpace(errorCode) {
+	case "persist_message_failed":
+		return "保存会话消息失败，请稍后重试。"
+	case "diagnosis_contract_invalid":
+		return "诊断结果未通过格式校验，未写回故障记录；请重试一次只读诊断。"
+	case "diagnosis_writeback_failed":
+		return "诊断未能保存到故障记录，请稍后重试。"
+	case "diagnosis_message_write_failed":
+		return "诊断已生成，但保存会话消息失败，请稍后重试。"
+	case "diagnosis_steps_read_failed":
+		return "诊断已生成，但读取本次工具记录失败，请稍后重试。"
+	case "session_token_failed":
+		return "无法为本次运行创建访问凭据，请稍后重试。"
+	case "agent_unavailable", "agent event stream ended":
+		return "Agent 服务连接中断，请检查服务状态后重试。"
+	}
+	if strings.Contains(strings.ToLower(errorCode), "timeout") ||
+		strings.Contains(strings.ToLower(errorCode), "deadline exceeded") ||
+		strings.Contains(errorCode, "超时") {
+		return "Agent 运行超时，请缩小问题范围后重试。"
+	}
+	return "Agent 运行失败，请稍后重试；如需继续排查，可重新发起一次只读诊断。"
 }
 
 func (s *server) persistAndPublish(ctx context.Context, runID, eventType string, data []byte) {

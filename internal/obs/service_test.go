@@ -212,3 +212,34 @@ func TestInvalidAndUnavailableQueriesAreClassified(t *testing.T) {
 		t.Fatalf("expected unavailable error, got %v", err)
 	}
 }
+
+func TestQueryTimeoutsSuggestNarrowerScope(t *testing.T) {
+	if DefaultTimeout != 30*time.Second {
+		t.Fatalf("DefaultTimeout = %s, want 30s", DefaultTimeout)
+	}
+	slow := func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}
+	prometheus := httptest.NewServer(http.HandlerFunc(slow))
+	t.Cleanup(prometheus.Close)
+	loki := httptest.NewServer(http.HandlerFunc(slow))
+	t.Cleanup(loki.Close)
+	service := NewService(&fixedProvider{target: store.Target{
+		ID: "tgt-1", Kind: "cluster", PrometheusURL: prometheus.URL, LokiURL: loki.URL,
+	}}, nil, WithTimeout(20*time.Millisecond))
+
+	_, err := service.QueryMetrics(context.Background(), "tgt-1", "up", time.Unix(0, 0), time.Unix(1, 0), time.Minute)
+	if err == nil || !strings.Contains(err.Error(), "缩小时间范围或降低 step") {
+		t.Fatalf("metric timeout error = %v", err)
+	}
+	_, err = service.QueryLogs(context.Background(), LogQuery{
+		TargetID: "tgt-1",
+		Query:    `{namespace="business"}`,
+		From:     time.Unix(0, 0),
+		To:       time.Unix(1, 0),
+		Limit:    10,
+	})
+	if err == nil || !strings.Contains(err.Error(), "缩小时间范围或增加 namespace/pod 过滤条件") {
+		t.Fatalf("log timeout error = %v", err)
+	}
+}

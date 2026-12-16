@@ -144,12 +144,12 @@ k8s-platform/
 - **LLM 供应商**：pi 的 provider 配置，DeepSeek 为自定义 OpenAI 兼容 provider，key 走环境变量。**Embedding 不经 pi**：SiliconFlow `BAAI/bge-m3`（1024 维，OpenAI 兼容），备用 Ollama `bge-m3`。
 - **MCP 接入**：agent 服务用 `createMcpExtension()` + `pi.registerMcpServer("platform", { url, headers: Bearer 会话 token, exposure: "direct" })`；mcp-server 校验会话 token，把发起者记为 `agent:<conversation_id>`；agent 服务不持有长期内部凭据。
 - **MCP 传输与审计**：mcp-server 在 `POST /mcp` 暴露 MCP Streamable HTTP；内部调用用 `MCP_INTERNAL_TOKEN`（发起者 `system`），Agent 调用用 platform 签发的短期会话 token（发起者 `agent:<conversation_id>`）。可执行 `tools/call` 先建操作，再按结果补成 `succeeded` / `failed`；护栏拦截与模式拒绝直接落终态 `failed` 并保留原因；参数非法不建操作。会话 token 默认 30 分钟过期，签名密钥与 platform 共享。`tools/call` 按发起者做每分钟限流（默认 60，`MCP_RATE_LIMIT_RPM` 可调），超限返回结构化 `rate_limited` 错误且不写操作审计。
-- **三种运行模式**：`chat`（自由问答，全部工具，写入照常进审批）；`diagnose`（一键诊断，只给只读工具，产出 JSON 契约写回为 Agent 诊断；处置只是提议，用户点“发起处置”才创建操作）；`research`（平台编排的只读研究子运行，检索知识库与故障史，产出带引用的研究笔记，不对用户直接开放）。
+- **三种运行模式**：`chat`（自由问答，全部工具，写入照常进审批）；`diagnose`（一键诊断，只给只读工具与 `submit_diagnosis`，通过带 schema 的工具提交诊断；处置只是提议，用户点“发起处置”才创建操作）；`research`（平台编排的只读研究子运行，检索知识库与故障史，产出带引用的研究笔记，不对用户直接开放）。
 - **工具策略双重实施**：diagnose / research 模式下 agent 服务把写入工具设为 `hidden`；mcp-server 也根据会话 token 的 `mode` 拒绝写入工具。
 - **研究子运行编排**：`PLATFORM_RESEARCH_ENABLED=true` 时，一键诊断先创建 queued 的 diagnose 主运行与 running 的 research 子运行；research 完成后笔记落 PG `incident_research_notes` 并注入主运行，故障页与会话可见；研究失败、超时或没有有效引用时主诊断直接降级继续。研究运行默认工具与超时预算为主运行的一半，工具调用仍经 MCP。阶段 3 对照评测显示研究子运行未提升首位/前三命中却显著增加总耗时与 token 成本，因此 `PLATFORM_RESEARCH_ENABLED` 默认关闭；关闭时直接启动主诊断，不创建研究子运行，显式设为 `true` 时启用研究子运行。
-- **一键诊断 prompt 五段**：角色 → 平台规则 → 上下文（信号、规则诊断、时间线、目标 / 命名空间、`kb_refs` 的 SOP 正文截断）→ 工具由 MCP 提供 → 输出契约 `{root_causes[], steps_taken[], remediation[], summary}`；`message_end` 取最终文本解析，失败重试一次，之前的工具调用全部记为 steps_taken。
-- **循环边界（agent 服务实施）**：每轮 ≤ 20 次工具调用、≤ 3 分钟，超限 `abort()`；每用户并发 1、全局并发 4 由 platform 控制。
-- **审批流**：写入工具调用 → mcp-server 判定高危 → 创建 pending_approval 操作并**立即返回** `{operation_id, status}` → 审批队列 → 批准则 platform 触发 mcp-server 执行 → 结果写回 → Agent 调 `get_operation` 获取；拒绝带理由。管理员显式开启自动执行后，命中低风险白名单（工具 + `key=value;key=value` 参数模式）的 chat 写入会直接执行并标记 `auto=true`；不匹配仍进入审批，受保护命名空间和诊断模式拒绝永远优先。
+- **一键诊断上下文与提交**：第一条消息给出信号 labels / annotations、最近一小时相关变更、本故障已有诊断与操作、内置处置定义、当前作用域目标档案和指标模板，并写明起始对象与停止规则；输出通过 `submit_diagnosis` 按 schema 提交，校验失败在运行内让模型改正一次，最终文本是合法 JSON 时仍可兜底解析。诊断步骤由 platform 从运行事件生成，模型不再复述 `steps_taken`。
+- **循环边界（agent 服务实施）**：每轮 ≤ 20 次调查工具调用、≤ 3 分钟；到 20 次后禁用在途之外的调查工具并保留 `submit_diagnosis` 收口，已经开始的调用允许完成并计入。每用户并发 1、全局并发 4 由 platform 控制。
+- **审批流**：写入工具调用 → mcp-server 判定高危 → 创建 pending_approval 操作并**立即返回** `{operation_id, status}` → 审批队列 → 批准则 platform 触发 mcp-server 执行 → 结果写回，Agent 从运行上下文或 `get_incident` 的结果中查看；拒绝带理由。管理员显式开启自动执行后，命中低风险白名单（工具 + `key=value;key=value` 参数模式）的 chat 写入会直接执行并标记 `auto=true`；不匹配仍进入审批，受保护命名空间和诊断模式拒绝永远优先。
 - **护栏**：受保护命名空间 `kube-system`、`monitoring` 硬编码；写入工具对受保护命名空间一律拒绝，审批不可绕过，执行前二次校验；每条护栏规则有测试。
 - **处置闭环**：写入操作的成功条件是变更在集群里收敛（观测到的代与期望一致、可用副本达到期望值），超时写明卡住的 Pod 与原因；扩缩容走 scale 子资源，受 HPA 管理时拒绝；删 Pod 走 eviction。处置定义 = 工具 + 参数 + 后置条件（告警恢复、指标回到阈值内、重启率归零），执行后回写 `effective` / `ineffective` / `unknown`；故障恢复时记录有效操作，无效时给出下一步建议。
 - **爆炸半径**：管理员可配置变更冻结窗口与单命名空间并发上限；冻结期内的写入仍进入审批并标注 `policy_note`，超限写入排队。容器内执行命令使用硬编码只读白名单，非白名单命令在创建操作前被拒绝，输出留痕进操作记录。
@@ -158,8 +158,10 @@ k8s-platform/
 
 ### 6.1 工具清单
 
-只读：`list_targets`、`list_incidents`、`get_incident`、`list_signals`、`get_events`、`query_metrics`、`query_logs`、`get_resource`、`describe_resource`、`get_target_status`、`list_inspection_reports`、`search_knowledge`、`get_operation`、`list_remediation_definitions`。
-写入：`scale_workload`、`restart_workload`、`delete_pod`、`rollback_workload`、`exec_in_pod`。
+- 只读：`k8s_get`、`k8s_list`、`promql_query`、`logql_query`、`middleware_status`、`list_incidents`、`get_incident`、`search_knowledge`。
+- 诊断提交：`submit_diagnosis`，仅在 `diagnose` 模式暴露。
+- 写入：`scale_workload`、`restart_workload`、`delete_pod`、`rollback_workload`、`exec_in_pod`。
+- 旧工具名在 MCP 层保留一个版本的改名或下线提示；目标清单、目标档案、指标模板、处置定义和原始操作记录已进入运行上下文或 `get_incident` 返回结果。
 
 ## 7. 规则引擎
 

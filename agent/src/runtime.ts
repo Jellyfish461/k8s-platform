@@ -1,7 +1,8 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
+import { fileURLToPath } from "node:url";
 
 import {
   createAgentSession,
@@ -28,7 +29,6 @@ type RunEventInput = {
 }[RunEvent["type"]];
 type RunCompletedInput = Extract<RunEventInput, { type: "run.completed" }>;
 type Message = NonNullable<RunCompletedInput["data"]["message"]>;
-type DiagnosisStepStatus = NonNullable<RunCompletedInput["data"]["steps_taken"]>[number]["status"];
 
 interface ToolExecution {
   id: string;
@@ -106,6 +106,21 @@ export const COMPACTION_SETTINGS = {
 
 const sessions = new Map<string, ConversationSession>();
 const runs = new Map<string, AgentRun>();
+const PACKAGED_SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url));
+
+function skillInstructions(skill: { name: string; description: string; filePath: string }): string {
+  let body = skill.description;
+  try {
+    body = readFileSync(skill.filePath, "utf8").replace(/\r\n/g, "\n").trim();
+  } catch {
+    return `<skill name="${skill.name}">\n${skill.description}\n</skill>`;
+  }
+  if (body.startsWith("---\n")) {
+    const end = body.indexOf("\n---", 4);
+    if (end >= 0) body = body.slice(end + 4).trim();
+  }
+  return `<skill name="${skill.name}">\n${body}\n</skill>`;
+}
 
 let sharedRuntime: Promise<ModelRuntime> | undefined;
 
@@ -244,19 +259,31 @@ async function createSession(request: RunRequest): Promise<ConversationSession> 
     }
   }
 
+  const settingsManager = SettingsManager.inMemory(
+    { compaction: COMPACTION_SETTINGS, skills: [PACKAGED_SKILLS_DIR] },
+    { projectTrusted: false },
+  );
   const resourceLoader = new DefaultResourceLoader({
     cwd: workspace,
     agentDir,
-    settingsManager: SettingsManager.inMemory({ compaction: COMPACTION_SETTINGS }, { projectTrusted: false }),
+    settingsManager,
     extensionFactories: [
       async (pi) => {
+        pi.on("before_agent_start", (event) => {
+          const loadedSkills = event.systemPromptOptions.skills ?? [];
+          if (loadedSkills.length === 0) return;
+          event.systemPromptOptions.sections = {
+            ...event.systemPromptOptions.sections,
+            skills: loadedSkills.map(skillInstructions).join("\n\n"),
+          };
+        });
         pi.on("tool_call", (event) => {
           if (event.parentToolCallId || toolBudget.max <= 0) return;
+          if (toolName(String(event.toolName)) === "submit_diagnosis") return;
           if (toolBudget.seen > toolBudget.max) {
             return {
               block: true,
-              terminate: true,
-              reason: `工具调用已达 ${toolBudget.max} 次上限`,
+              reason: `工具调用已达 ${toolBudget.max} 次上限；不要继续调查，基于已有证据收口输出。`,
             };
           }
         });
@@ -274,7 +301,6 @@ async function createSession(request: RunRequest): Promise<ConversationSession> 
         })(pi);
       },
     ],
-    noSkills: true,
     noPromptTemplates: true,
     noThemes: true,
     noContextFiles: true,
@@ -291,7 +317,7 @@ async function createSession(request: RunRequest): Promise<ConversationSession> 
     noTools: "builtin",
     resourceLoader,
     sessionManager,
-    settingsManager: SettingsManager.inMemory({ compaction: COMPACTION_SETTINGS }, { projectTrusted: false }),
+    settingsManager,
   });
   await session.bindExtensions({});
   const nonMcpTool = session.getActiveToolNames().find((name) => !name.startsWith("mcp__platform__"));
@@ -337,9 +363,10 @@ function systemPrompt(request: RunRequest): string {
     : mode === "diagnose"
     ? [
       "<output>",
-      "先使用只读工具核对证据，最终回答必须是且仅是一个 UTF-8 JSON 对象（不要 Markdown、注释或额外文字）。",
-      `契约：${JSON.stringify({ root_causes: [], steps_taken: [], remediation: [], summary: "一句话中文结论" })}`,
-      "root_causes 每项为 {cause, confidence(0-1), evidence:[{kind, summary, ref?}]}；steps_taken 按顺序列出现有工具调用；remediation 每项为 {id?, title, description, tool?, params?, risk?, requires_approval:true, status:'proposed'}。提出可执行处置前先用 list_remediation_definitions 核对定义，匹配时把定义 id 写入 id。",
+      "先使用只读工具核对证据；调查完成后调用 submit_diagnosis 提交最终诊断，不要再用普通文本复述 JSON。",
+      `提交契约：${JSON.stringify({ root_causes: [], remediation: [], summary: "一句话中文结论" })}`,
+      "root_causes 每项为 {cause, confidence(0-1), evidence:[{kind, summary, ref?}]}；remediation 每项为 {id?, title, description, tool?, params?, risk?}，审批要求与 proposed 状态由平台生成。内置处置定义已在本条上下文中，匹配时直接把定义 id 写入 id。",
+      "只有 submit_diagnosis 不可用时，才输出且仅输出符合上述契约的 UTF-8 JSON 对象（不要 Markdown、注释或额外文字）。不要写 steps_taken，平台会从工具调用记录生成步骤。",
       "证据不足时 root_causes 使用“原因未知”并降低 confidence；不得虚构事实。",
       "</output>",
     ].join("\n")
@@ -355,7 +382,7 @@ function systemPrompt(request: RunRequest): string {
   const rules = mode === "research"
     ? `<rules>只能调用只读工具；研究只聚焦知识库与故障史，优先使用 search_knowledge、list_incidents、get_incident，不要调用指标或目标状态等无关工具；每次只调用一个只读工具（不要并行发起多个工具调用），建议总工具调用控制在 ${researchToolTarget} 次以内（硬上限 ${RESEARCH_MAX_TOOL_CALLS} 次）；取得足以支撑结论的引用后立即停止并输出研究 JSON，不要重复查询或穷举；不得执行写入或本地命令；证据不足时明确说明，不得虚构引用。</rules>`
     : mode === "diagnose"
-    ? "<rules>只能调用只读工具；不得执行写入或本地命令；证据不足时继续查询或明确说明不确定；所有写入处置只是提议；提出可执行处置前先调用 list_remediation_definitions 核对定义 id。</rules>"
+    ? "<rules>只能调用只读工具；不得执行写入或本地命令；证据不足时继续查询或明确说明不确定；所有写入处置只是提议；处置定义、目标档案与指标模板已在上下文中，不要调用列表工具获取。</rules>"
     : "<rules>所有写操作必须通过 MCP 工具并遵循平台审批护栏；证据不足时继续查询或说明不确定；不得读取本地文件或执行本地命令。</rules>";
   return [
     `<mode>${mode}</mode>`,
@@ -364,16 +391,9 @@ function systemPrompt(request: RunRequest): string {
     "<context>当前作用域、页面、故障上下文与集群实时档案会在每轮用户消息中提供；以最新一轮内容为准。</context>",
     mode === "research"
       ? "<tools>只有 mcp__platform__* 只读工具可用；内置文件、Shell 工具与写入工具已禁用。使用 search_knowledge、list_incidents、get_incident 核对知识与历史故障。</tools>"
-      : "<tools>只有 mcp__platform__* 工具可用；内置文件、Shell 工具已禁用。get_resource 与 describe_resource 用于核对工作负载、Pod、事件和资源配置。</tools>",
+      : "<tools>只有 mcp__platform__* 工具可用；内置文件、Shell 工具已禁用。k8s_get 与 k8s_list 用于核对工作负载、Pod、事件和资源配置。</tools>",
     output,
   ].filter(Boolean).join("\n");
-}
-
-function toolLimitPrompt(request: RunRequest, maxToolCalls: number): string {
-  if (request.mode === "diagnose") {
-    return `工具调用已达到 ${maxToolCalls} 次上限，工具现已禁用。不要再索取工具结果；立即根据已经获得的工具结果和故障上下文输出最终诊断 JSON。证据不足的根因降低 confidence，或使用“原因未知”；处理建议仍按契约输出。`;
-  }
-  return `工具调用已达到 ${maxToolCalls} 次上限，工具现已禁用。不要再索取工具结果；立即用简洁中文基于已经获得的证据给出当前结论、已确认事实和仍不确定的部分。`;
 }
 
 function runContextText(request: RunRequest): string {
@@ -392,6 +412,8 @@ function runContextText(request: RunRequest): string {
     const parts = [
       signal.kind, signal.name, signal.message, signal.severity, signal.status,
       signal.namespace, signal.workload, signal.node, signal.pod,
+      signal.labels ? `labels=${JSON.stringify(signal.labels)}` : "",
+      signal.annotations ? `annotations=${JSON.stringify(signal.annotations)}` : "",
       signal.count ? `count=${String(signal.count)}` : "",
       signal.first_seen ? `first=${String(signal.first_seen)}` : "",
       signal.last_seen ? `last=${String(signal.last_seen)}` : "",
@@ -399,14 +421,25 @@ function runContextText(request: RunRequest): string {
     return `- ${parts.join(" / ")}`;
   });
   const ruleDiagnosis = incident?.rule_diagnosis;
-  const ruleLines = ruleDiagnosis ? [
-    "- 规则诊断:",
-    `  摘要: ${String(ruleDiagnosis.summary ?? "无")}`,
-    `  根因候选: ${JSON.stringify(ruleDiagnosis.root_causes ?? [])}`,
-    `  建议步骤: ${JSON.stringify(ruleDiagnosis.steps ?? [])}`,
-    `  处置建议: ${JSON.stringify(ruleDiagnosis.remediation ?? [])}`,
-    `  知识引用: ${JSON.stringify(ruleDiagnosis.kb_refs ?? [])}`,
-  ] : [];
+  const diagnoses = (incident?.diagnoses?.length
+    ? incident.diagnoses
+    : ruleDiagnosis
+      ? [{ id: "", source: "rules", ...ruleDiagnosis }]
+      : []);
+  const diagnosisLines = diagnoses.flatMap((diagnosis) => [
+    `- 诊断${diagnosis.id ? ` ${diagnosis.id}` : ""}（${diagnosis.source ?? "rules"}）:`,
+    `  摘要: ${String(diagnosis.summary ?? "无")}`,
+    `  根因候选: ${JSON.stringify(diagnosis.root_causes ?? [])}`,
+    `  建议步骤: ${JSON.stringify(diagnosis.steps ?? [])}`,
+    `  处置建议: ${JSON.stringify(diagnosis.remediation ?? [])}`,
+    `  知识引用: ${JSON.stringify(diagnosis.kb_refs ?? [])}`,
+  ]);
+  const changeLines = (incident?.changes ?? []).map((change) =>
+    `- ${change.occurred_at ?? ""} [${change.kind ?? ""}/${change.object_kind ?? ""}] ${change.namespace ?? ""}/${change.name ?? ""} ${change.change_type ?? ""}: ${change.summary ?? ""}`,
+  );
+  const operationLines = (incident?.operations ?? []).map((operation) =>
+    `- ${operation.id} ${operation.tool} ${operation.status}${operation.result_summary ? `: ${operation.result_summary}` : ""}${operation.result_error ? ` / 错误: ${operation.result_error}` : ""} / 参数: ${JSON.stringify(operation.params ?? {})}`,
+  );
   const timelineLines = (incident?.timeline ?? []).map((entry) =>
     `- ${String(entry.at ?? "")} [${String(entry.type ?? "")}] ${String(entry.title ?? "")}: ${String(entry.detail ?? "")}`,
   );
@@ -433,6 +466,19 @@ function runContextText(request: RunRequest): string {
   const targetLines = (context.targets ?? []).map((target) =>
     `- ${target.id} ${target.name}（${target.kind}${target.type ? `/${target.type}` : ""}，${target.status}）`,
   );
+  const remediationLines = (context.remediation_definitions ?? []).map((definition) =>
+    `- ${definition.id}: ${definition.title} — ${definition.description}（tool=${definition.tool}，params=${JSON.stringify(definition.params ?? {})}，后置检查=${JSON.stringify(definition.postconditions ?? [])}）`,
+  );
+  const incidentPod = incident?.signals?.find((signal) => signal.pod)?.pod;
+  const objectText = [
+    incident?.namespace && incident?.workload ? `${incident.namespace}/${incident.workload}` : "",
+    incident?.node ? `节点 ${incident.node}` : "",
+    incidentPod ? `Pod ${incidentPod}` : "",
+  ].filter(Boolean).join("、") || "当前故障对象";
+  const stoppingRules = request.mode === "diagnose" ? [
+    `起始对象：对象是 ${objectText}，先看它的事件和最近变更。`,
+    "停止规则：两个独立证据指向同一对象即停止并输出；不枚举同类的其他对象。",
+  ] : [];
   return [
     "<context>",
     `目标清单: ${targetLines.length ? "" : "暂无"}`,
@@ -441,12 +487,17 @@ function runContextText(request: RunRequest): string {
     `可用指标模板: ${(context.metric_catalog ?? []).length
       ? (context.metric_catalog ?? []).map((metric) => `${metric.key}（${metric.label}，${metric.unit}）`).join("、")
       : "暂无"}`,
+    `内置处置定义: ${remediationLines.length ? "" : "暂无"}`,
+    ...remediationLines,
     ...scopeLines,
+    ...stoppingRules,
     `页面: ${page?.page_title ?? "全局工作台"}${page?.route ? ` (${page.route})` : ""}`,
     ...(page?.summary ? [`页面摘要: ${String(page.summary)}`] : []),
     ...(incidentLines.length ? [`当前故障:`, ...incidentLines] : []),
     ...(signalLines.length ? ["故障信号:", ...signalLines] : []),
-    ...(ruleLines.length ? [...ruleLines] : []),
+    ...(diagnosisLines.length ? ["已有诊断:", ...diagnosisLines] : []),
+    ...(changeLines.length ? ["最近一小时相关变更:", ...changeLines] : []),
+    ...(operationLines.length ? ["本故障已有操作:", ...operationLines] : []),
     ...(timelineLines.length ? ["时间线:", ...timelineLines] : []),
     ...(knowledgeLines.length ? ["SOP 正文:", ...knowledgeLines] : []),
     ...(researchLines.length ? ["研究笔记（主运行必须先核对并沿用其中的引用）:", ...researchLines] : []),
@@ -564,7 +615,7 @@ function diagnosisContract(value: unknown): DiagnosisOutput | undefined {
   try {
     const parsed = value as DiagnosisOutput;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-    if (!Array.isArray(parsed.root_causes) || !Array.isArray(parsed.steps_taken) ||
+    if (!Array.isArray(parsed.root_causes) ||
         !Array.isArray(parsed.remediation) || typeof parsed.summary !== "string" || !parsed.summary.trim()) {
       return undefined;
     }
@@ -574,9 +625,11 @@ function diagnosisContract(value: unknown): DiagnosisOutput | undefined {
         ? value as "event" | "signal" | "log" | "metric" | "resource" | "knowledge" | "change"
         : "resource";
     return {
-      ...parsed,
+      summary: parsed.summary.trim(),
+      remediation: parsed.remediation,
       root_causes: parsed.root_causes.map((cause) => ({
-        ...cause,
+        cause: cause.cause,
+        confidence: cause.confidence,
         evidence: (Array.isArray(cause.evidence) ? cause.evidence : []).map((item) => {
           if (typeof item === "string") {
             return { kind: "resource" as const, summary: item };
@@ -644,6 +697,42 @@ function operationIDFromResult(result: unknown): string | undefined {
       continue;
     }
     current = record.structuredContent;
+  }
+  return undefined;
+}
+
+function submittedDiagnosisFromResult(result: unknown): DiagnosisOutput | undefined {
+  const queue: unknown[] = [result];
+  const seen = new Set<unknown>();
+  for (let depth = 0; depth < 8 && queue.length > 0; depth += 1) {
+    const current = queue.shift();
+    if (current === undefined || current === null || seen.has(current)) continue;
+    if (typeof current === "string") {
+      const trimmed = current.trim();
+      if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+        try {
+          queue.push(JSON.parse(trimmed) as unknown);
+        } catch {
+          // The tool may also return a non-JSON error string.
+        }
+      }
+      continue;
+    }
+    if (typeof current !== "object") continue;
+    seen.add(current);
+    const record = current as Record<string, unknown>;
+    if (record.accepted === true && record.diagnosis) {
+      const diagnosis = diagnosisContract(record.diagnosis);
+      if (diagnosis) return diagnosis;
+    }
+    if (record.structuredContent) queue.push(record.structuredContent);
+    if (record.details) queue.push(record.details);
+    if (record.data) queue.push(record.data);
+    if (record.diagnosis) queue.push(record.diagnosis);
+    if (Array.isArray(record.content)) {
+      for (const part of record.content) queue.push(part);
+    }
+    if (typeof record.text === "string") queue.push(record.text);
   }
   return undefined;
 }
@@ -778,7 +867,11 @@ export async function startRun(request: RunRequest): Promise<void> {
     let terminal = false;
     let retryRequested = false;
     let toolLimitReached = false;
-    let toolLimitWrapUpScheduled = false;
+    let toolLimitApplied = false;
+    let inFlightToolCalls = 0;
+    let submittedDiagnosis: DiagnosisOutput | undefined;
+    let submitFailures = 0;
+    let diagnosisSubmissionFailed = false;
     let activePrompt: Promise<void> | undefined;
     const toolExecutions = new Map<string, ToolExecution>();
     const suppressedToolCalls = new Set<string>();
@@ -796,14 +889,18 @@ export async function startRun(request: RunRequest): Promise<void> {
       }
       if (typed.type === "tool_execution_start") {
         const toolCallID = String(typed.toolCallId);
-        conversationSession.toolBudget.seen += 1;
-        if (conversationSession.toolBudget.seen > maxToolCalls) {
-          suppressedToolCalls.add(toolCallID);
-          return;
+        const normalizedTool = toolName(String(typed.toolName));
+        if (normalizedTool !== "submit_diagnosis") {
+          conversationSession.toolBudget.seen += 1;
+          if (conversationSession.toolBudget.seen > maxToolCalls) {
+            suppressedToolCalls.add(toolCallID);
+            return;
+          }
+          inFlightToolCalls += 1;
         }
         toolExecutions.set(toolCallID, {
           id: toolCallID,
-          tool: toolName(String(typed.toolName)),
+          tool: normalizedTool,
           params: typed.args ?? {},
           status: "running",
         });
@@ -845,13 +942,38 @@ export async function startRun(request: RunRequest): Promise<void> {
             requires_approval: isWriteTool(toolName(String(typed.toolName)), writeTools),
           },
         });
+        if (request.mode === "diagnose" && toolName(String(typed.toolName)) === "submit_diagnosis") {
+          if (!typed.isError) {
+            const submitted = submittedDiagnosisFromResult(typed.result);
+            if (submitted) {
+              submittedDiagnosis = submitted;
+              session.setActiveToolsByName([]);
+            } else {
+              submitFailures += 1;
+            }
+          } else {
+            submitFailures += 1;
+          }
+          if (submitFailures >= 2) {
+            diagnosisSubmissionFailed = true;
+            session.setActiveToolsByName([]);
+          }
+          return;
+        }
+        if (toolName(String(typed.toolName)) !== "submit_diagnosis" && inFlightToolCalls > 0) {
+          inFlightToolCalls -= 1;
+        }
         if (conversationSession.toolBudget.seen >= maxToolCalls && !toolLimitReached) {
           toolLimitReached = true;
-          if (request.mode === "research") {
-            run.abortRequested = true;
-            run.abortReason = `研究子运行工具调用已达 ${maxToolCalls} 次上限，已自动中止；主诊断将继续降级执行。`;
-          }
-          void session.abort();
+        }
+        if (toolLimitReached && inFlightToolCalls === 0 && !toolLimitApplied) {
+          toolLimitApplied = true;
+          const limitTools = request.mode === "diagnose"
+            ? session.getActiveToolNames().filter(
+                (name) => toolName(name) === "submit_diagnosis",
+              )
+            : [];
+          session.setActiveToolsByName(limitTools);
         }
         return;
       }
@@ -861,53 +983,31 @@ export async function startRun(request: RunRequest): Promise<void> {
         return;
       }
       if (typed.type === "agent_settled") {
+        if (submittedDiagnosis) {
+          terminal = true;
+          finishRun(run, "completed", {
+            type: "run.completed",
+            data: {
+              message: assistantMessage(request, submittedDiagnosis.summary),
+              summary: submittedDiagnosis.summary,
+              contract: submittedDiagnosis,
+            },
+          });
+          return;
+        }
+        if (diagnosisSubmissionFailed) {
+          terminal = true;
+          finishRun(run, "failed", {
+            type: "run.failed",
+            data: {
+              error: "diagnosis_contract_invalid",
+              message: "submit_diagnosis 连续两次校验失败，未写回诊断；请重试一次只读诊断。",
+              retryable: false,
+            },
+          });
+          return;
+        }
         if (typed.aborted || run.abortRequested) {
-          if (request.mode !== "research" && toolLimitReached &&
-              !toolLimitWrapUpScheduled && !run.abortRequested) {
-            toolLimitWrapUpScheduled = true;
-            void (activePrompt ?? Promise.resolve()).then(() => {
-              if (terminal) return;
-              session.setActiveToolsByName([]);
-              const promptOptions = session.isStreaming
-                ? { streamingBehavior: "followUp" as const }
-                : undefined;
-              const finalPrompt = session.prompt(
-                promptWithLiveContext(request, toolLimitPrompt(request, maxToolCalls)),
-                promptOptions,
-              );
-              activePrompt = finalPrompt.then(() => {
-                if (terminal) {
-                  unsubscribe();
-                  return;
-                }
-                if (!retryRequested) {
-                  unsubscribe();
-                  terminal = true;
-                  finishRun(run, "completed", {
-                    type: "run.completed",
-                    data: {
-                      message: assistantMessage(request, assistantText),
-                      summary: assistantText,
-                    },
-                  });
-                }
-              }).catch((error: unknown) => {
-                unsubscribe();
-                logError("tool_limit_finalize", error);
-                terminal = true;
-                finishRun(run, "failed", {
-                  type: "run.failed",
-                  data: {
-                    error: "tool_limit_finalize_failed",
-                    message: "工具调用达到上限后，Agent 未能整理已有证据并给出结论；请缩小问题范围后重试。",
-                    retryable: true,
-                  },
-                });
-              });
-              run.prompt = activePrompt;
-            });
-            return;
-          }
           terminal = true;
           finishRun(run, "aborted", { type: "run.aborted", data: { reason: run.abortReason ?? "已按用户请求中止运行" } });
           return;
@@ -962,43 +1062,19 @@ export async function startRun(request: RunRequest): Promise<void> {
           const contract = jsonContract(assistantText);
           if (contract) {
             terminal = true;
-            const toolExecutionsSnapshot = Array.from(toolExecutions.values());
-            const stepsTaken = toolExecutionsSnapshot
-              .filter((execution) => {
-                if (execution.operationId === undefined || !request.incident_id) return false;
-                const params = execution.params as Record<string, unknown> | undefined;
-                return params?.incident_id === request.incident_id;
-              })
-              .map((execution, index) => {
-                const status: DiagnosisStepStatus = execution.status === "failed"
-                  ? "failed"
-                  : execution.status === "rejected"
-                    ? "skipped"
-                    : "completed";
-                return {
-                  order: index + 1,
-                  title: execution.tool,
-                  tool: execution.tool,
-                  tool_call_id: execution.id,
-                  operation_id: execution.operationId ?? "",
-                status,
-                };
-            });
-            const auditedContract = { ...contract, steps_taken: stepsTaken };
             finishRun(run, "completed", {
               type: "run.completed",
               data: {
                 message: assistantMessage(request, assistantText),
                 summary: contract.summary,
-                contract: auditedContract,
-                steps_taken: stepsTaken,
+                contract,
               },
             });
           } else if (!retryRequested) {
             retryRequested = true;
             void (activePrompt ?? Promise.resolve()).then(() => {
               if (terminal) return;
-              const retryText = "上一次最终回答不是合法的诊断 JSON，或缺少 root_causes/steps_taken/remediation/summary。请重新输出且只输出符合契约的 JSON。";
+              const retryText = "上一次最终回答不是合法的诊断，请优先调用 submit_diagnosis 提交；若只能输出文本，则只输出符合 {root_causes,remediation,summary} 契约的 JSON，不要再写 steps_taken。";
               return session.isStreaming
                 ? session.followUp(promptWithLiveContext(request, retryText)).catch((error: unknown) => {
                     logError("diagnosis_retry", error);
@@ -1013,7 +1089,7 @@ export async function startRun(request: RunRequest): Promise<void> {
               type: "run.failed",
               data: {
                 error: "diagnosis_contract_invalid",
-                message: "Agent 诊断输出连续两次不是合法 JSON，未写回诊断；可重试一次只读诊断。",
+                message: "Agent 诊断连续两次未通过格式校验，未写回诊断；可重试一次只读诊断。",
                 retryable: false,
               },
             });
@@ -1038,7 +1114,8 @@ export async function startRun(request: RunRequest): Promise<void> {
       const promise = session.prompt(promptWithLiveContext(request, retryText ?? request.prompt), promptOptions).then(() => {
         if (terminal) {
           unsubscribe();
-        } else if (canComplete && !retryRequested && !run.abortRequested && !toolLimitReached) {
+        } else if (canComplete && request.mode === "chat" &&
+                   !retryRequested && !run.abortRequested && !toolLimitReached) {
           unsubscribe();
           terminal = true;
           finishRun(run, "completed", {

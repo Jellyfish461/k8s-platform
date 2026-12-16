@@ -78,41 +78,62 @@ func TestMCPInitializeAndToolsList(t *testing.T) {
 	for _, tool := range toolsResult.Tools {
 		names[tool.Name] = true
 	}
-	if !names["list_incidents"] || !names["get_incident"] || !names["get_events"] || !names["query_metrics"] || !names["query_logs"] || !names["list_targets"] {
-		t.Fatalf("tools/list missing required tools: %+v", toolsResult.Tools)
+	for _, required := range []string{
+		"k8s_get", "k8s_list", "promql_query", "logql_query", "middleware_status",
+		"list_incidents", "get_incident", "search_knowledge",
+	} {
+		if !names[required] {
+			t.Fatalf("tools/list missing %s: %+v", required, toolsResult.Tools)
+		}
+	}
+	for _, removed := range []string{
+		"get_resource", "describe_resource", "list_resources", "get_events",
+		"query_metrics", "query_logs", "get_target_status", "list_targets",
+		"get_target_profile", "list_metric_templates", "list_remediation_definitions",
+		"get_operation", "list_changes", "list_inspection_reports", "get_knowledge_entry",
+	} {
+		if names[removed] {
+			t.Fatalf("deprecated tool %s still listed: %+v", removed, toolsResult.Tools)
+		}
+	}
+	if names["submit_diagnosis"] {
+		t.Fatalf("submit_diagnosis must not be exposed in chat mode: %+v", toolsResult.Tools)
 	}
 }
 
-func TestMCPListTargetsReturnsCompactAuditedRows(t *testing.T) {
+func TestMCPLegacyToolNamesReturnRenameHints(t *testing.T) {
 	handler, repo, _, _ := newTestMCP(t)
-	if err := repo.EnsureClusterTarget(context.Background(), store.BootstrapClusterTarget{ID: "tgt-business", Name: "business", KubeconfigPath: "/tmp/business-kubeconfig"}); err != nil {
-		t.Fatalf("ensure target: %v", err)
+	before, err := repo.ListOperations(context.Background(), store.OperationFilter{Page: 1, PageSize: 200})
+	if err != nil {
+		t.Fatalf("list operations before legacy calls: %v", err)
 	}
-
-	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_targets","arguments":{"kind":"cluster"}}}`)
-	if call.Code != http.StatusOK {
-		t.Fatalf("list_targets status = %d, body = %s", call.Code, call.Body.String())
+	cases := []struct {
+		name    string
+		message string
+	}{
+		{"get_resource", "k8s_get"},
+		{"query_metrics", "promql_query"},
+		{"get_target_status", "middleware_status"},
+		{"list_targets", "已下线"},
+		{"list_inspection_reports", "list_incidents"},
 	}
-	response := decodeRPC(t, call)
-	var result toolResult
-	if err := json.Unmarshal(response.Result, &result); err != nil {
-		t.Fatalf("decode list_targets: %v", err)
-	}
-	if result.IsError {
-		t.Fatalf("unexpected list_targets error: %+v", result.Content)
-	}
-	text := result.Content[0]["text"].(string)
-	if !strings.Contains(text, `"id":"tgt-business"`) || !strings.Contains(text, `"status"`) {
-		t.Fatalf("unexpected target summary: %s", text)
-	}
-	for _, forbidden := range []string{"kubeconfig", "secret_ref", "prometheus_url", "loki_url"} {
-		if strings.Contains(text, forbidden) {
-			t.Fatalf("target summary leaked %s: %s", forbidden, text)
+	for index, item := range cases {
+		call := performMCP(t, handler, testInternalToken, fmt.Sprintf(
+			`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":{}}}`,
+			index+1, item.name,
+		))
+		result := decodeToolResult(t, call)
+		if !result.IsError || len(result.Content) == 0 ||
+			!strings.Contains(result.Content[0]["text"].(string), item.message) {
+			t.Fatalf("%s did not return rename hint: %+v", item.name, result)
 		}
 	}
-	operation := latestOperation(t, repo)
-	if operation.Tool != "list_targets" || operation.Status != operations.StatusSucceeded {
-		t.Fatalf("unexpected target list audit: %+v", operation)
+	after, err := repo.ListOperations(context.Background(), store.OperationFilter{Page: 1, PageSize: 200})
+	if err != nil {
+		t.Fatalf("list operations after legacy calls: %v", err)
+	}
+	if after.Total != before.Total {
+		t.Fatalf("legacy tool hints created audit operations: before=%d after=%d", before.Total, after.Total)
 	}
 }
 
@@ -125,23 +146,23 @@ func TestMCPQueryMetricsSuccessAndAudit(t *testing.T) {
 	t.Cleanup(prometheus.Close)
 	handler, repo, _ := newTestMCPObservability(t, prometheus.URL, "")
 
-	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"query_metrics","arguments":{"query":"up","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:10:00Z","step":"30s","target_id":"tgt-business"}}}`)
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"promql_query","arguments":{"query":"up","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:10:00Z","step":"30s","target_id":"tgt-business"}}}`)
 	if call.Code != http.StatusOK {
-		t.Fatalf("query_metrics status = %d, body = %s", call.Code, call.Body.String())
+		t.Fatalf("promql_query status = %d, body = %s", call.Code, call.Body.String())
 	}
 	response := decodeRPC(t, call)
 	var result toolResult
 	if err := json.Unmarshal(response.Result, &result); err != nil {
-		t.Fatalf("decode query_metrics result: %v", err)
+		t.Fatalf("decode promql_query result: %v", err)
 	}
 	if result.IsError {
-		t.Fatalf("unexpected query_metrics error: %+v", result.Content)
+		t.Fatalf("unexpected promql_query error: %+v", result.Content)
 	}
 	if received.Get("query") != "up" || received.Get("step") != "30s" {
 		t.Fatalf("unexpected Prometheus query: %s", received.Encode())
 	}
 	operation := latestOperation(t, repo)
-	if operation.Tool != "query_metrics" || operation.Status != "succeeded" {
+	if operation.Tool != "promql_query" || operation.Status != "succeeded" {
 		t.Fatalf("unexpected operation: %+v", operation)
 	}
 }
@@ -218,23 +239,6 @@ func TestMCPToolCallRecordsOperations(t *testing.T) {
 		t.Fatalf("missing incident operation status = %q, want failed", operation.Status)
 	}
 
-	events := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_events","arguments":{"namespace":"business","pod":"checkout-api-1"}}}`)
-	if events.Code != http.StatusOK {
-		t.Fatalf("get_events status = %d, body = %s", events.Code, events.Body.String())
-	}
-	eventsResponse := decodeRPC(t, events)
-	var eventsResult toolResult
-	if err := json.Unmarshal(eventsResponse.Result, &eventsResult); err != nil {
-		t.Fatalf("decode get_events result: %v", err)
-	}
-	if eventsResult.IsError || len(eventsResult.Content) == 0 ||
-		!strings.Contains(eventsResult.Content[0]["text"].(string), "BackOff") {
-		t.Fatalf("unexpected get_events result: %+v", eventsResult)
-	}
-	operation = latestOperation(t, repo)
-	if operation.Tool != "get_events" || operation.Status != "succeeded" {
-		t.Fatalf("unexpected get_events operation: %+v", operation)
-	}
 }
 
 func TestMCPListIncidentsFiltersClosed(t *testing.T) {
@@ -295,6 +299,9 @@ func TestCatalogListedReadToolsAreDispatchable(t *testing.T) {
 	}
 
 	for _, definition := range operations.Catalog() {
+		if definition.Name == "submit_diagnosis" {
+			continue
+		}
 		if !listed[definition.Name] {
 			t.Fatalf("catalog tool %s is missing from tools/list", definition.Name)
 		}
@@ -415,83 +422,10 @@ func schemaValue(parameter operations.Parameter) any {
 	}
 }
 
-func TestMCPListInspectionReportsAuthAndAudit(t *testing.T) {
-	handler, repo, sessionSigner, _ := newTestMCP(t)
-	startedAt := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
-	ctx := context.Background()
-	target, err := repo.CreateTarget(ctx, store.TargetInput{
-		Name: "order-mysql", Kind: "middleware", ClusterID: "tgt-business", Type: "mysql", Address: "mysql.internal", Port: 3306,
-	})
-	if err != nil {
-		t.Fatalf("create target: %v", err)
-	}
-	_, findingSignal, err := repo.CreateIncidentWithSignal(ctx, store.AlertInput{
-		Fingerprint: "fp-inspection", Kind: "finding", Source: "inspection",
-		Name: "MySQL slow query", Severity: "warning", Status: "active",
-	}, "inspection/mysql", nil, startedAt)
-	if err != nil {
-		t.Fatalf("create finding incident: %v", err)
-	}
-	report, err := repo.CreateInspectionReport(ctx, store.InspectionReport{
-		TargetID:           target.ID,
-		TargetName:         "order-mysql",
-		TargetType:         "mysql",
-		Status:             "warn",
-		StartedAt:          startedAt,
-		FinishedAt:         startedAt.Add(time.Second),
-		CheckCount:         1,
-		FindingsCount:      1,
-		DurationMS:         1000,
-		RetentionExpiresAt: startedAt.Add(90 * 24 * time.Hour),
-	}, []store.InspectionCheck{{Key: "mysql.slow_query_count", Name: "MySQL 慢查询", Status: "warn"}})
-	if err != nil {
-		t.Fatalf("create inspection report: %v", err)
-	}
-	if err := repo.RecordInspectionFinding(ctx, report.ID, report.Checks[0].ID, findingSignal.ID, "warning"); err != nil {
-		t.Fatalf("record inspection finding: %v", err)
-	}
-	if err := repo.FinishInspectionReport(ctx, report.ID, "warn", "slow query", startedAt.Add(time.Second), 1); err != nil {
-		t.Fatalf("finish inspection report: %v", err)
-	}
-
-	unauthorized := performMCP(t, handler, "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_inspection_reports","arguments":{}}}`)
-	if unauthorized.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated MCP status = %d, want 401", unauthorized.Code)
-	}
-
-	call := performMCP(t, handler, testInternalToken, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_inspection_reports","arguments":{"target_id":%q,"status":["warn"]}}}`, target.ID))
-	if call.Code != http.StatusOK {
-		t.Fatalf("tools/call status = %d, body = %s", call.Code, call.Body.String())
-	}
-	response := decodeRPC(t, call)
-	var result toolResult
-	if err := json.Unmarshal(response.Result, &result); err != nil {
-		t.Fatalf("decode tool result: %v", err)
-	}
-	if result.IsError {
-		t.Fatalf("unexpected MCP error: %+v", result.Content)
-	}
-	if len(result.Content) == 0 {
-		t.Fatalf("missing MCP content: %+v", result)
-	}
-	text, _ := result.Content[0]["text"].(string)
-	var page store.InspectionReportPage
-	if err := json.Unmarshal([]byte(text), &page); err != nil {
-		t.Fatalf("decode report content %q: %v", text, err)
-	}
-	if page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != report.ID {
-		t.Fatalf("unexpected report page: %+v", page)
-	}
-	operation := latestOperation(t, repo)
-	if operation.Tool != "list_inspection_reports" || operation.Initiator != "system" || operation.Status != "succeeded" {
-		t.Fatalf("operation = %+v", operation)
-	}
-	if operation.ResultSummary == nil || !strings.Contains(*operation.ResultSummary, "返回 1 份巡检报告") {
-		t.Fatalf("operation result summary = %+v", operation.ResultSummary)
-	}
-
+func TestMCPDiagnoseToolsIncludeSubmitDiagnosis(t *testing.T) {
+	handler, _, sessionSigner, _ := newTestMCP(t)
 	token, _, err := sessionSigner.Sign(auth.SessionIdentity{
-		ConversationID: "conv-inspection",
+		ConversationID: "conv-diagnose-tools",
 		UserID:         "viewer-1",
 		Mode:           auth.SessionModeDiagnose,
 	})
@@ -511,12 +445,20 @@ func TestMCPListInspectionReportsAuthAndAudit(t *testing.T) {
 	if err := json.Unmarshal(toolsResponse.Result, &tools); err != nil {
 		t.Fatalf("decode tools/list: %v", err)
 	}
-	found := false
+	found := map[string]bool{}
 	for _, tool := range tools.Tools {
-		found = found || tool.Name == "list_inspection_reports"
+		found[tool.Name] = true
 	}
-	if !found {
-		t.Fatalf("diagnose tools missing list_inspection_reports: %+v", tools.Tools)
+	for _, required := range []string{
+		"k8s_get", "k8s_list", "promql_query", "logql_query", "middleware_status",
+		"list_incidents", "get_incident", "search_knowledge", "submit_diagnosis",
+	} {
+		if !found[required] {
+			t.Fatalf("diagnose tools missing %s: %+v", required, tools.Tools)
+		}
+	}
+	if found["delete_pod"] || found["restart_workload"] {
+		t.Fatalf("diagnose tools expose write tools: %+v", tools.Tools)
 	}
 }
 
@@ -578,7 +520,7 @@ func TestMCPQueryMetricsInvalidPromQL(t *testing.T) {
 	t.Cleanup(prometheus.Close)
 	handler, repo, _ := newTestMCPObservability(t, prometheus.URL, "")
 
-	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"query_metrics","arguments":{"query":"up{","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:01:00Z","step":"30s"}}}`)
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"promql_query","arguments":{"query":"up{","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:01:00Z","step":"30s"}}}`)
 	response := decodeRPC(t, call)
 	var result toolResult
 	if err := json.Unmarshal(response.Result, &result); err != nil {
@@ -608,7 +550,7 @@ func TestMCPQueryMetricsTimeout(t *testing.T) {
 	t.Cleanup(func() { close(release); prometheus.Close() })
 	handler, _, _ := newTestMCPObservability(t, prometheus.URL, "", obs.WithTimeout(10*time.Millisecond))
 
-	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"query_metrics","arguments":{"query":"up","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:01:00Z","step":"30s"}}}`)
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"promql_query","arguments":{"query":"up","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:01:00Z","step":"30s"}}}`)
 	response := decodeRPC(t, call)
 	var result toolResult
 	if err := json.Unmarshal(response.Result, &result); err != nil {
@@ -632,20 +574,20 @@ func TestMCPQueryLogsSuccessInvalidLogQLAndUnreachable(t *testing.T) {
 	t.Cleanup(loki.Close)
 	handler, repo, _ := newTestMCPObservability(t, "", loki.URL)
 
-	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"query_logs","arguments":{"query":"{job=\"pods\"}","namespace":"business","pod":"checkout-api-1","from":"2026-12-09T00:00:00Z","to":"2026-12-09T00:10:00Z","limit":100}}}`)
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"logql_query","arguments":{"query":"{job=\"pods\"}","namespace":"business","pod":"checkout-api-1","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:10:00Z","limit":100}}}`)
 	response := decodeRPC(t, call)
 	var result toolResult
 	if err := json.Unmarshal(response.Result, &result); err != nil {
-		t.Fatalf("decode query_logs result: %v", err)
+		t.Fatalf("decode logql_query result: %v", err)
 	}
 	if result.IsError {
-		t.Fatalf("unexpected query_logs error: %+v", result.Content)
+		t.Fatalf("unexpected logql_query error: %+v", result.Content)
 	}
 	if operation := latestOperation(t, repo); operation.Status != "succeeded" {
 		t.Fatalf("operation status = %q, want succeeded", operation.Status)
 	}
 
-	invalid := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"query_logs","arguments":{"query":"sum(rate({job=\"pods\"}[5m]))","namespace":"business","from":"2026-12-09T00:00:00Z","to":"2026-12-09T00:10:00Z"}}}`)
+	invalid := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"logql_query","arguments":{"query":"sum(rate({job=\"pods\"}[5m]))","namespace":"business","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:10:00Z"}}}`)
 	invalidResponse := decodeRPC(t, invalid)
 	var invalidResult toolResult
 	if err := json.Unmarshal(invalidResponse.Result, &invalidResult); err != nil {
@@ -659,7 +601,7 @@ func TestMCPQueryLogsSuccessInvalidLogQLAndUnreachable(t *testing.T) {
 	}
 
 	unreachable, _, _ := newTestMCPObservability(t, "", "")
-	unreachableCall := performMCP(t, unreachable, testInternalToken, `{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"query_logs","arguments":{"query":"{job=\"pods\"}","from":"2026-12-09T00:00:00Z","to":"2026-12-09T00:10:00Z"}}}`)
+	unreachableCall := performMCP(t, unreachable, testInternalToken, `{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"logql_query","arguments":{"query":"{job=\"pods\"}","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:10:00Z"}}}`)
 	unreachableResponse := decodeRPC(t, unreachableCall)
 	var unreachableResult toolResult
 	if err := json.Unmarshal(unreachableResponse.Result, &unreachableResult); err != nil {

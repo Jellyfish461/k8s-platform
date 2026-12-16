@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"k8s-platform/internal/remediation"
 	"k8s-platform/internal/situational"
 	"k8s-platform/internal/store"
 )
@@ -32,12 +33,13 @@ type RunRequest struct {
 }
 
 type RunContext struct {
-	Targets       []TargetPrompt     `json:"targets,omitempty"`
-	Namespaces    []string           `json:"namespaces,omitempty"`
-	MetricCatalog []MetricTemplate   `json:"metric_catalog,omitempty"`
-	Incident      *IncidentPrompt    `json:"incident,omitempty"`
-	PageContext   *store.PageContext `json:"page_context,omitempty"`
-	Scope         *store.Scope       `json:"scope,omitempty"`
+	Targets                []TargetPrompt           `json:"targets,omitempty"`
+	Namespaces             []string                 `json:"namespaces,omitempty"`
+	MetricCatalog          []MetricTemplate         `json:"metric_catalog,omitempty"`
+	RemediationDefinitions []remediation.Definition `json:"remediation_definitions,omitempty"`
+	Incident               *IncidentPrompt          `json:"incident,omitempty"`
+	PageContext            *store.PageContext       `json:"page_context,omitempty"`
+	Scope                  *store.Scope             `json:"scope,omitempty"`
 }
 
 type MetricTemplate struct {
@@ -69,33 +71,61 @@ type IncidentPrompt struct {
 	Summary       string            `json:"summary,omitempty"`
 	Signals       []SignalPrompt    `json:"signals,omitempty"`
 	RuleDiagnosis *DiagnosisPrompt  `json:"rule_diagnosis,omitempty"`
+	Diagnoses     []DiagnosisPrompt `json:"diagnoses,omitempty"`
+	Changes       []ChangePrompt    `json:"changes,omitempty"`
+	Operations    []OperationPrompt `json:"operations,omitempty"`
 	Timeline      []TimelinePrompt  `json:"timeline,omitempty"`
 	KnowledgeRefs []KnowledgePrompt `json:"knowledge_refs,omitempty"`
 	ResearchNotes []ResearchPrompt  `json:"research_notes,omitempty"`
 }
 
 type SignalPrompt struct {
-	Kind      string            `json:"kind,omitempty"`
-	Name      string            `json:"name,omitempty"`
-	Message   string            `json:"message,omitempty"`
-	Severity  string            `json:"severity,omitempty"`
-	Status    string            `json:"status,omitempty"`
-	Namespace string            `json:"namespace,omitempty"`
-	Workload  string            `json:"workload,omitempty"`
-	Node      string            `json:"node,omitempty"`
-	Pod       string            `json:"pod,omitempty"`
-	Labels    map[string]string `json:"labels,omitempty"`
-	Count     int               `json:"count,omitempty"`
-	FirstSeen string            `json:"first_seen,omitempty"`
-	LastSeen  string            `json:"last_seen,omitempty"`
+	Kind        string            `json:"kind,omitempty"`
+	Name        string            `json:"name,omitempty"`
+	Message     string            `json:"message,omitempty"`
+	Severity    string            `json:"severity,omitempty"`
+	Status      string            `json:"status,omitempty"`
+	Namespace   string            `json:"namespace,omitempty"`
+	Workload    string            `json:"workload,omitempty"`
+	Node        string            `json:"node,omitempty"`
+	Pod         string            `json:"pod,omitempty"`
+	Labels      map[string]string `json:"labels,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+	Count       int               `json:"count,omitempty"`
+	FirstSeen   string            `json:"first_seen,omitempty"`
+	LastSeen    string            `json:"last_seen,omitempty"`
 }
 
 type DiagnosisPrompt struct {
+	ID          string                     `json:"id,omitempty"`
+	Source      string                     `json:"source,omitempty"`
 	Summary     string                     `json:"summary,omitempty"`
 	RootCauses  []store.RootCauseCandidate `json:"root_causes,omitempty"`
 	Steps       []store.DiagnosisStep      `json:"steps,omitempty"`
 	Remediation []store.Remediation        `json:"remediation,omitempty"`
 	KBRefs      []string                   `json:"kb_refs,omitempty"`
+}
+
+type ChangePrompt struct {
+	ID         string            `json:"id,omitempty"`
+	Kind       string            `json:"kind,omitempty"`
+	ObjectKind string            `json:"object_kind,omitempty"`
+	Namespace  string            `json:"namespace,omitempty"`
+	Name       string            `json:"name,omitempty"`
+	ChangeType string            `json:"change_type,omitempty"`
+	Summary    string            `json:"summary,omitempty"`
+	Actor      string            `json:"actor,omitempty"`
+	OccurredAt string            `json:"occurred_at,omitempty"`
+	Labels     map[string]string `json:"labels,omitempty"`
+}
+
+type OperationPrompt struct {
+	ID            string          `json:"id"`
+	Tool          string          `json:"tool"`
+	Status        string          `json:"status"`
+	Params        json.RawMessage `json:"params,omitempty"`
+	ResultSummary string          `json:"result_summary,omitempty"`
+	ResultError   string          `json:"result_error,omitempty"`
 }
 
 type TimelinePrompt struct {

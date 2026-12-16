@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"k8s-platform/internal/auth"
 	"k8s-platform/internal/kube"
 	"k8s-platform/internal/obs"
 )
@@ -48,6 +49,82 @@ func TestShapeReadResultCapsListsAndBytes(t *testing.T) {
 	}
 }
 
+func TestShapeReadResultDiagnoseReturnsAllThirtyRows(t *testing.T) {
+	items := make([]any, 0, 30)
+	for index := 0; index < 30; index++ {
+		items = append(items, map[string]any{
+			"namespace": "business",
+			"kind":      "pods",
+			"name":      "checkout-" + string(rune('a'+index)),
+			"status":    "Running",
+		})
+	}
+	shaped := shapeReadResultForMode(
+		map[string]any{"items": items, "total": len(items)},
+		json.RawMessage(`{}`),
+		auth.SessionModeDiagnose,
+	)
+	encoded, err := json.Marshal(shaped)
+	if err != nil {
+		t.Fatalf("marshal diagnosis result: %v", err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(encoded, &root); err != nil {
+		t.Fatalf("decode diagnosis result: %v", err)
+	}
+	returned, _ := root["items"].([]any)
+	if len(returned) != 30 {
+		t.Fatalf("diagnose returned %d rows, want all 30", len(returned))
+	}
+	if root["truncated"] == true {
+		t.Fatalf("diagnose result was unexpectedly truncated: %+v", root)
+	}
+}
+
+func TestShapeReadResultDiagnoseSummarizesOversizeWithoutRequery(t *testing.T) {
+	items := make([]any, 0, 30)
+	for index := 0; index < 30; index++ {
+		items = append(items, map[string]any{
+			"namespace": "business",
+			"kind":      "pods",
+			"name":      "checkout-" + string(rune('a'+index)),
+			"status":    "CrashLoopBackOff",
+			"message":   strings.Repeat("x", 4000),
+		})
+	}
+	shaped := shapeReadResultForMode(
+		map[string]any{"items": items, "total": len(items)},
+		json.RawMessage(`{}`),
+		auth.SessionModeDiagnose,
+	)
+	encoded, err := json.Marshal(shaped)
+	if err != nil {
+		t.Fatalf("marshal diagnosis summary: %v", err)
+	}
+	if len(encoded) > diagnosisReadResultBytes {
+		t.Fatalf("diagnosis summary is %d bytes, want <= %d", len(encoded), diagnosisReadResultBytes)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(encoded, &root); err != nil {
+		t.Fatalf("decode diagnosis summary: %v", err)
+	}
+	if root["truncated"] != true {
+		t.Fatalf("missing summary marker: %+v", root)
+	}
+	statusCounts, _ := root["status_counts"].(map[string]any)
+	if statusCounts["CrashLoopBackOff"] != float64(30) {
+		t.Fatalf("status counts = %+v", statusCounts)
+	}
+	names, _ := root["names"].([]any)
+	if len(names) != 30 {
+		t.Fatalf("summary has %d omitted names, want 30", len(names))
+	}
+	hint, _ := root["hint"].(string)
+	if !strings.Contains(hint, "不要重复查询") || strings.Contains(hint, "收窄查询") {
+		t.Fatalf("diagnosis hint still induces requery: %q", hint)
+	}
+}
+
 func TestMCPListResourcesFiltersStatusAndTruncates(t *testing.T) {
 	handler, repo, resources, _ := newResourceMCP(t)
 	rows := make([]kube.ResourceRow, 0, 12)
@@ -63,10 +140,10 @@ func TestMCPListResourcesFiltersStatusAndTruncates(t *testing.T) {
 	}
 	resources.listResult = kube.ResourceList{Kind: "pods", Namespace: "business", Total: len(rows), Items: rows}
 
-	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":91,"method":"tools/call","params":{"name":"list_resources","arguments":{"kind":"pods","namespace":"business","status":"CrashLoopBackOff","limit":3}}}`)
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":91,"method":"tools/call","params":{"name":"k8s_list","arguments":{"kind":"pods","namespace":"business","status":"CrashLoopBackOff","limit":3}}}`)
 	result := decodeToolResult(t, call)
 	if result.IsError {
-		t.Fatalf("list_resources failed: %+v", result.Content)
+		t.Fatalf("k8s_list failed: %+v", result.Content)
 	}
 	var list kube.ResourceList
 	if err := json.Unmarshal(toolData(t, result), &list); err != nil {
@@ -88,7 +165,7 @@ func TestMCPListResourcesFiltersStatusAndTruncates(t *testing.T) {
 	if data["truncated"] != true {
 		t.Fatalf("missing truncation marker: %+v", data)
 	}
-	if operation := latestOperation(t, repo); operation.Tool != "list_resources" || operation.Status != "succeeded" {
+	if operation := latestOperation(t, repo); operation.Tool != "k8s_list" || operation.Status != "succeeded" {
 		t.Fatalf("unexpected operation: %+v", operation)
 	}
 }

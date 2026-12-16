@@ -3,6 +3,7 @@ package kube
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestResolveResourceKindAliases(t *testing.T) {
@@ -14,6 +15,8 @@ func TestResolveResourceKindAliases(t *testing.T) {
 		"cm":                    "configmaps",
 		"pod":                   "pods",
 		"nodes":                 "nodes",
+		"hpa":                   "horizontalpodautoscalers",
+		"event":                 "events",
 	}
 	for input, want := range cases {
 		gvr, _, err := resolveResourceKind(input)
@@ -23,6 +26,25 @@ func TestResolveResourceKindAliases(t *testing.T) {
 		if gvr.Resource != want {
 			t.Fatalf("resolveResourceKind(%q).Resource = %q, want %q", input, gvr.Resource, want)
 		}
+	}
+}
+
+func TestResourceRowRendersEventFields(t *testing.T) {
+	row := resourceRow(map[string]any{
+		"metadata": map[string]any{"name": "checkout-backoff", "namespace": "business"},
+		"involvedObject": map[string]any{
+			"kind": "Pod", "namespace": "business", "name": "checkout-api-1",
+		},
+		"type":          "Warning",
+		"reason":        "BackOff",
+		"message":       "Back-off restarting failed container",
+		"count":         float64(4),
+		"lastTimestamp": time.Now().UTC().Format(time.RFC3339),
+	}, "events")
+	if row.Status != "Warning" || row.Reason != "BackOff" ||
+		row.Object != "Pod/business/checkout-api-1" ||
+		row.Message != "Back-off restarting failed container" || row.Count != 4 {
+		t.Fatalf("unexpected event row: %+v", row)
 	}
 }
 

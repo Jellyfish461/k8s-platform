@@ -3879,6 +3879,12 @@ const document = {
               "$ref": "#/components/schemas/MetricTemplate"
             }
           },
+          "remediation_definitions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RemediationDefinition"
+            }
+          },
           "incident": {
             "$ref": "#/components/schemas/AgentIncidentPrompt"
           },
@@ -3942,6 +3948,41 @@ const document = {
           }
         }
       },
+      "RemediationDefinition": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "description",
+          "tool",
+          "postconditions"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "postconditions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        }
+      },
       "AgentIncidentPrompt": {
         "type": "object",
         "required": [
@@ -3986,6 +4027,24 @@ const document = {
           },
           "rule_diagnosis": {
             "$ref": "#/components/schemas/AgentDiagnosisPrompt"
+          },
+          "diagnoses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentDiagnosisPrompt"
+            }
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentChangePrompt"
+            }
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentOperationPrompt"
+            }
           },
           "timeline": {
             "type": "array",
@@ -4043,6 +4102,12 @@ const document = {
               "type": "string"
             }
           },
+          "annotations": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
           "count": {
             "type": "integer"
           },
@@ -4059,6 +4124,12 @@ const document = {
       "AgentDiagnosisPrompt": {
         "type": "object",
         "properties": {
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
           "summary": {
             "type": "string"
           },
@@ -4085,6 +4156,74 @@ const document = {
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "AgentChangePrompt": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "object_kind": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "change_type": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "string"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AgentOperationPrompt": {
+        "type": "object",
+        "required": [
+          "id",
+          "tool",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "result_summary": {
+            "type": "string"
+          },
+          "result_error": {
+            "type": "string"
           }
         }
       },
@@ -4557,7 +4696,6 @@ const document = {
         "type": "object",
         "required": [
           "root_causes",
-          "steps_taken",
           "remediation",
           "summary"
         ],
@@ -4566,12 +4704,6 @@ const document = {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/RootCauseCandidate"
-            }
-          },
-          "steps_taken": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DiagnosisStep"
             }
           },
           "remediation": {

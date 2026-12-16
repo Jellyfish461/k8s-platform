@@ -2077,6 +2077,7 @@ export interface components {
             targets?: components["schemas"]["AgentTargetPrompt"][];
             namespaces?: string[];
             metric_catalog?: components["schemas"]["MetricTemplate"][];
+            remediation_definitions?: components["schemas"]["RemediationDefinition"][];
             incident?: components["schemas"]["AgentIncidentPrompt"];
             page_context?: unknown;
             scope?: components["schemas"]["Scope"];
@@ -2096,6 +2097,18 @@ export interface components {
             unit: string;
             description?: string;
         };
+        RemediationDefinition: {
+            id: string;
+            title: string;
+            description: string;
+            tool: string;
+            params?: {
+                [key: string]: unknown;
+            };
+            postconditions: {
+                [key: string]: unknown;
+            }[];
+        };
         AgentIncidentPrompt: {
             id: string;
             title: string;
@@ -2108,6 +2121,9 @@ export interface components {
             summary?: string;
             signals?: components["schemas"]["AgentSignalPrompt"][];
             rule_diagnosis?: components["schemas"]["AgentDiagnosisPrompt"];
+            diagnoses?: components["schemas"]["AgentDiagnosisPrompt"][];
+            changes?: components["schemas"]["AgentChangePrompt"][];
+            operations?: components["schemas"]["AgentOperationPrompt"][];
             timeline?: components["schemas"]["AgentTimelinePrompt"][];
             knowledge_refs?: components["schemas"]["AgentKnowledgePrompt"][];
             research_notes?: components["schemas"]["AgentResearchPrompt"][];
@@ -2125,6 +2141,9 @@ export interface components {
             labels?: {
                 [key: string]: string;
             };
+            annotations?: {
+                [key: string]: string;
+            };
             count?: number;
             /** Format: date-time */
             first_seen?: string;
@@ -2132,11 +2151,38 @@ export interface components {
             last_seen?: string;
         };
         AgentDiagnosisPrompt: {
+            id?: string;
+            source?: string;
             summary?: string;
             root_causes?: components["schemas"]["RootCauseCandidate"][];
             steps?: components["schemas"]["DiagnosisStep"][];
             remediation?: components["schemas"]["Remediation"][];
             kb_refs?: string[];
+        };
+        AgentChangePrompt: {
+            id?: string;
+            kind?: string;
+            object_kind?: string;
+            namespace?: string;
+            name?: string;
+            change_type?: string;
+            summary?: string;
+            actor?: string;
+            /** Format: date-time */
+            occurred_at?: string;
+            labels?: {
+                [key: string]: string;
+            };
+        };
+        AgentOperationPrompt: {
+            id: string;
+            tool: string;
+            status: string;
+            params?: {
+                [key: string]: unknown;
+            };
+            result_summary?: string;
+            result_error?: string;
         };
         AgentTimelinePrompt: {
             /** Format: date-time */
@@ -2294,7 +2340,6 @@ export interface components {
         RunEvent: components["schemas"]["MessageDeltaEvent"] | components["schemas"]["ToolStartedEvent"] | components["schemas"]["ToolFinishedEvent"] | components["schemas"]["RunStatusEvent"] | components["schemas"]["RunCompletedEvent"] | components["schemas"]["RunAbortedEvent"] | components["schemas"]["RunFailedEvent"];
         DiagnosisOutput: {
             root_causes: components["schemas"]["RootCauseCandidate"][];
-            steps_taken: components["schemas"]["DiagnosisStep"][];
             remediation: components["schemas"]["Remediation"][];
             summary: string;
         };

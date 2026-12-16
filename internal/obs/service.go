@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	DefaultTimeout     = 10 * time.Second
+	DefaultTimeout     = 30 * time.Second
 	MaxLogEntries      = 500
 	MaxMetricPoints    = 1000
 	DefaultLogLimit    = 200
@@ -206,7 +206,11 @@ func (s *Service) QueryMetrics(
 	values.Set("start", strconv.FormatInt(from.Unix(), 10))
 	values.Set("end", strconv.FormatInt(to.Unix(), 10))
 	values.Set("step", formatPrometheusStep(step))
-	payload, err := s.getJSON(ctx, endpoint(target.PrometheusURL, "/api/v1/query_range", values))
+	payload, err := s.getJSON(
+		ctx,
+		endpoint(target.PrometheusURL, "/api/v1/query_range", values),
+		"请缩小时间范围或降低 step。",
+	)
 	if err != nil {
 		return MetricsResult{}, err
 	}
@@ -288,7 +292,11 @@ func (s *Service) QueryLogs(
 	values.Set("start", strconv.FormatInt(request.From.UnixNano(), 10))
 	values.Set("end", strconv.FormatInt(request.To.UnixNano(), 10))
 	values.Set("direction", "forward")
-	payload, err := s.getJSON(ctx, endpoint(target.LokiURL, "/loki/api/v1/query_range", values))
+	payload, err := s.getJSON(
+		ctx,
+		endpoint(target.LokiURL, "/loki/api/v1/query_range", values),
+		"请缩小时间范围或增加 namespace/pod 过滤条件。",
+	)
 	if err != nil {
 		return LogsResult{}, err
 	}
@@ -414,7 +422,7 @@ func (s *Service) queryMetricSeries(
 	return series, result.Truncated, nil
 }
 
-func (s *Service) getJSON(ctx context.Context, rawURL string) ([]byte, error) {
+func (s *Service) getJSON(ctx context.Context, rawURL, timeoutHint string) ([]byte, error) {
 	requestCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, rawURL, nil)
@@ -425,7 +433,7 @@ func (s *Service) getJSON(ctx context.Context, rawURL string) ([]byte, error) {
 	response, err := s.client.Do(request)
 	if err != nil {
 		if requestCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
-			return nil, Unavailable(fmt.Sprintf("查询超时（%s）。", s.timeout))
+			return nil, Unavailable(fmt.Sprintf("查询超时（%s）。%s", s.timeout, timeoutHint))
 		}
 		return nil, Unavailable("可观测服务不可达：" + err.Error())
 	}

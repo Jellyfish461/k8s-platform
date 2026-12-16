@@ -18,26 +18,28 @@ import (
 const resourceTimeout = 10 * time.Second
 
 var resourceKinds = map[string]schema.GroupVersionResource{
-	"pods":                   {Group: "", Version: "v1", Resource: "pods"},
-	"services":               {Group: "", Version: "v1", Resource: "services"},
-	"endpoints":              {Group: "", Version: "v1", Resource: "endpoints"},
-	"configmaps":             {Group: "", Version: "v1", Resource: "configmaps"},
-	"persistentvolumes":      {Group: "", Version: "v1", Resource: "persistentvolumes"},
-	"persistentvolumeclaims": {Group: "", Version: "v1", Resource: "persistentvolumeclaims"},
-	"nodes":                  {Group: "", Version: "v1", Resource: "nodes"},
-	"namespaces":             {Group: "", Version: "v1", Resource: "namespaces"},
-	"deployments":            {Group: "apps", Version: "v1", Resource: "deployments"},
-	"statefulsets":           {Group: "apps", Version: "v1", Resource: "statefulsets"},
-	"daemonsets":             {Group: "apps", Version: "v1", Resource: "daemonsets"},
-	"replicasets":            {Group: "apps", Version: "v1", Resource: "replicasets"},
-	"jobs":                   {Group: "batch", Version: "v1", Resource: "jobs"},
-	"cronjobs":               {Group: "batch", Version: "v1", Resource: "cronjobs"},
-	"ingresses":              {Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"},
-	"networkpolicies":        {Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"},
-	"roles":                  {Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"},
-	"rolebindings":           {Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"},
-	"clusterroles":           {Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"},
-	"clusterrolebindings":    {Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"},
+	"pods":                     {Group: "", Version: "v1", Resource: "pods"},
+	"services":                 {Group: "", Version: "v1", Resource: "services"},
+	"endpoints":                {Group: "", Version: "v1", Resource: "endpoints"},
+	"events":                   {Group: "", Version: "v1", Resource: "events"},
+	"configmaps":               {Group: "", Version: "v1", Resource: "configmaps"},
+	"persistentvolumes":        {Group: "", Version: "v1", Resource: "persistentvolumes"},
+	"persistentvolumeclaims":   {Group: "", Version: "v1", Resource: "persistentvolumeclaims"},
+	"nodes":                    {Group: "", Version: "v1", Resource: "nodes"},
+	"namespaces":               {Group: "", Version: "v1", Resource: "namespaces"},
+	"deployments":              {Group: "apps", Version: "v1", Resource: "deployments"},
+	"statefulsets":             {Group: "apps", Version: "v1", Resource: "statefulsets"},
+	"daemonsets":               {Group: "apps", Version: "v1", Resource: "daemonsets"},
+	"replicasets":              {Group: "apps", Version: "v1", Resource: "replicasets"},
+	"horizontalpodautoscalers": {Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"},
+	"jobs":                     {Group: "batch", Version: "v1", Resource: "jobs"},
+	"cronjobs":                 {Group: "batch", Version: "v1", Resource: "cronjobs"},
+	"ingresses":                {Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"},
+	"networkpolicies":          {Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"},
+	"roles":                    {Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"},
+	"rolebindings":             {Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"},
+	"clusterroles":             {Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"},
+	"clusterrolebindings":      {Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"},
 }
 
 var clusterScopedKinds = map[string]struct{}{
@@ -49,34 +51,38 @@ var clusterScopedKinds = map[string]struct{}{
 }
 
 var resourceAliases = map[string]string{
-	"po":                    "pods",
-	"pod":                   "pods",
-	"deploy":                "deployments",
-	"deployment":            "deployments",
-	"svc":                   "services",
-	"service":               "services",
-	"no":                    "nodes",
-	"node":                  "nodes",
-	"ns":                    "namespaces",
-	"namespace":             "namespaces",
-	"cm":                    "configmaps",
-	"configmap":             "configmaps",
-	"pvc":                   "persistentvolumeclaims",
-	"persistentvolumeclaim": "persistentvolumeclaims",
-	"pv":                    "persistentvolumes",
-	"persistentvolume":      "persistentvolumes",
-	"sts":                   "statefulsets",
-	"statefulset":           "statefulsets",
-	"ds":                    "daemonsets",
-	"daemonset":             "daemonsets",
-	"rs":                    "replicasets",
-	"replicaset":            "replicasets",
-	"ing":                   "ingresses",
-	"ingress":               "ingresses",
-	"netpol":                "networkpolicies",
-	"cj":                    "cronjobs",
-	"cronjob":               "cronjobs",
-	"job":                   "jobs",
+	"po":                      "pods",
+	"pod":                     "pods",
+	"deploy":                  "deployments",
+	"deployment":              "deployments",
+	"svc":                     "services",
+	"service":                 "services",
+	"no":                      "nodes",
+	"node":                    "nodes",
+	"ns":                      "namespaces",
+	"namespace":               "namespaces",
+	"cm":                      "configmaps",
+	"configmap":               "configmaps",
+	"pvc":                     "persistentvolumeclaims",
+	"persistentvolumeclaim":   "persistentvolumeclaims",
+	"pv":                      "persistentvolumes",
+	"persistentvolume":        "persistentvolumes",
+	"sts":                     "statefulsets",
+	"statefulset":             "statefulsets",
+	"ds":                      "daemonsets",
+	"daemonset":               "daemonsets",
+	"rs":                      "replicasets",
+	"replicaset":              "replicasets",
+	"hpa":                     "horizontalpodautoscalers",
+	"horizontalpodautoscaler": "horizontalpodautoscalers",
+	"ing":                     "ingresses",
+	"ingress":                 "ingresses",
+	"netpol":                  "networkpolicies",
+	"cj":                      "cronjobs",
+	"cronjob":                 "cronjobs",
+	"job":                     "jobs",
+	"event":                   "events",
+	"ev":                      "events",
 }
 
 func normalizeResourceKind(kind string) string {
@@ -176,6 +182,10 @@ type ResourceRow struct {
 	Restarts  int64  `json:"restarts"`
 	Node      string `json:"node,omitempty"`
 	Age       string `json:"age"`
+	Object    string `json:"object,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	Message   string `json:"message,omitempty"`
+	Count     int64  `json:"count,omitempty"`
 }
 
 type ResourceList struct {
@@ -269,6 +279,23 @@ func resourceRow(object map[string]any, kind string) ResourceRow {
 		succeeded := int64Value(status["succeeded"])
 		failed := int64Value(status["failed"])
 		row.Status = fmt.Sprintf("succeeded=%d failed=%d", succeeded, failed)
+	case "events":
+		involved, _ := object["involvedObject"].(map[string]any)
+		row.Status = stringValue(object["type"])
+		if row.Status == "" {
+			row.Status = "Normal"
+		}
+		row.Reason = stringValue(object["reason"])
+		row.Message = stringValue(object["message"])
+		row.Object = strings.Trim(strings.Join([]string{
+			stringValue(involved["kind"]),
+			stringValue(involved["namespace"]),
+			stringValue(involved["name"]),
+		}, "/"), "/")
+		row.Count = int64Value(object["count"])
+		if timestamp := stringValue(object["lastTimestamp"]); timestamp != "" {
+			row.Age = resourceAge(timestamp)
+		}
 	}
 	if row.Status == "" {
 		row.Status = "unknown"

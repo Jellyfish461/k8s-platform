@@ -22,6 +22,9 @@ func TestToolCatalogHasTypedUniqueDefinitions(t *testing.T) {
 				t.Fatalf("%s description is missing %q", definition.Name, promised)
 			}
 		}
+		if !definition.Write && !strings.Contains(definition.Description, "返回形状：") {
+			t.Fatalf("%s read description is missing return shape", definition.Name)
+		}
 		if names[definition.Name] {
 			t.Fatalf("duplicate tool %s", definition.Name)
 		}
@@ -40,6 +43,31 @@ func TestToolCatalogHasTypedUniqueDefinitions(t *testing.T) {
 				t.Fatalf("%s parameter %s is not in schema", definition.Name, parameter.Name)
 			}
 		}
+	}
+}
+
+func TestReadToolDecodeErrorsIncludeCorrectExample(t *testing.T) {
+	definition, found := LookupTool("promql_query")
+	if !found {
+		t.Fatal("promql_query is missing")
+	}
+	err := definition.Decode(json.RawMessage(`{"query":"up","from":"2026-12-14T00:00:00Z","to":"2026-12-14T00:10:00Z","step":"30s"}`))
+	if err == nil {
+		t.Fatal("legacy from/to parameters were accepted")
+	}
+	for _, expected := range []string{"正确示例", `"start"`, `"end"`, `"step"`} {
+		if !strings.Contains(err.Error(), expected) {
+			t.Fatalf("decode error %q is missing %s", err, expected)
+		}
+	}
+	definition, found = LookupTool("logql_query")
+	if !found {
+		t.Fatal("logql_query is missing")
+	}
+	err = definition.Decode(json.RawMessage(`{"query":"{}","start":"yesterday","end":"2026-12-14T00:10:00Z"}`))
+	if err == nil || !strings.Contains(err.Error(), "RFC3339") ||
+		!strings.Contains(err.Error(), "正确示例") {
+		t.Fatalf("invalid timestamp error = %v", err)
 	}
 }
 

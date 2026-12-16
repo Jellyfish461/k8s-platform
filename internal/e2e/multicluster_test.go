@@ -75,7 +75,8 @@ func dynamicPodClient(name string) dynamic.Interface {
 	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
 		runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{
-			{Group: "", Version: "v1", Resource: "pods"}: "PodList",
+			{Group: "", Version: "v1", Resource: "pods"}:   "PodList",
+			{Group: "", Version: "v1", Resource: "events"}: "EventList",
 		},
 		pod,
 	)
@@ -305,7 +306,7 @@ func TestMultiClusterInspectionAndToolCallsStaySeparate(t *testing.T) {
 		Resources:     resources,
 	})
 	for targetID, podName := range map[string]string{"tgt-cluster-a": "pod-a", "tgt-cluster-b": "pod-b"} {
-		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_resource","arguments":{"target_id":%q,"namespace":"business","kind":"pod","name":%q}}}`, targetID, podName)
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"k8s_get","arguments":{"target_id":%q,"namespace":"business","kind":"pod","name":%q}}}`, targetID, podName)
 		request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
 		request.Header.Set("Authorization", "Bearer multicluster-internal")
 		recorder := httptest.NewRecorder()

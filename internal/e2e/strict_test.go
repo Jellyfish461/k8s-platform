@@ -511,7 +511,7 @@ func newStrictLLM() *llmServer {
 		}
 		if strings.Contains(prompt, "strict-scope-probe") {
 			if !strings.Contains(prompt, `"role":"tool"`) {
-				writeStrictLLMToolCall(w, requestID, "get_resource", `{"namespace":"business","kind":"pod","name":"checkout-api-1"}`)
+				writeStrictLLMToolCall(w, requestID, "k8s_get", `{"namespace":"business","kind":"pod","name":"checkout-api-1"}`)
 				return
 			}
 			writeStrictLLMText(w, requestID, "strict scope candidates observed")
@@ -1408,8 +1408,11 @@ func (e *strictEnvironment) verifyClusterAwareness(t *testing.T) {
 	if e.llm.requestsCount("strict-change-image") == 0 {
 		t.Fatal("LLM prompt did not include the recent change entry")
 	}
-	if e.llm.requestsCount("可用指标模板") == 0 || e.llm.requestsCount("redis_memory") == 0 {
-		t.Fatal("LLM prompt did not include the metric template catalog")
+	if e.llm.requestsCount("可用指标模板") == 0 || e.llm.requestsCount("restarts（重启次数") == 0 {
+		t.Fatal("LLM prompt did not include the cluster metric template catalog")
+	}
+	if e.llm.requestsCount("redis_memory") != 0 {
+		t.Fatal("LLM prompt included middleware metric templates for a cluster-scoped run")
 	}
 	var cards struct {
 		Items []situational.Card `json:"items"`
@@ -1422,8 +1425,8 @@ func (e *strictEnvironment) verifyClusterAwareness(t *testing.T) {
 		"target_id": businessTargetID,
 	})
 	encoded, _ := json.Marshal(result)
-	if !strings.Contains(string(encoded), "strict-profile-purpose") {
-		t.Fatalf("get_target_profile did not return cluster profile: %s", encoded)
+	if !strings.Contains(string(encoded), "已下线") || !strings.Contains(string(encoded), "运行上下文") {
+		t.Fatalf("retired get_target_profile did not point to run context: %s", encoded)
 	}
 }
 

@@ -388,7 +388,6 @@ func diagnosisCompletedStream(t *testing.T) string {
 			Confidence: 0.8,
 			Evidence:   []store.RootCauseEvidence{},
 		}},
-		StepsTaken:  []store.DiagnosisStep{},
 		Remediation: []store.Remediation{},
 		Summary:     "诊断完成",
 	}

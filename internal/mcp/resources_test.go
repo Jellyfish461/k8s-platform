@@ -83,51 +83,48 @@ func TestMCPResourceToolsListAndCallAudit(t *testing.T) {
 	for _, tool := range listResult.Tools {
 		found[tool.Name] = true
 	}
-	if !found["get_resource"] || !found["describe_resource"] {
+	if !found["k8s_get"] || !found["k8s_list"] {
 		t.Fatalf("resource tools missing: %+v", listResult.Tools)
 	}
+	if found["get_resource"] || found["describe_resource"] || found["list_resources"] {
+		t.Fatalf("deprecated resource tools still listed: %+v", listResult.Tools)
+	}
 
-	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_resource","arguments":{"target_id":"tgt-business","incident_id":"inc-test-1","namespace":"business","kind":"pod","name":"checkout-api-1"}}}`)
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"k8s_get","arguments":{"target_id":"tgt-business","incident_id":"inc-test-1","namespace":"business","kind":"pod","name":"checkout-api-1"}}}`)
 	if call.Code != http.StatusOK {
-		t.Fatalf("get_resource status = %d", call.Code)
+		t.Fatalf("k8s_get status = %d", call.Code)
 	}
 	var result toolResult
 	if err := json.Unmarshal(decodeRPC(t, call).Result, &result); err != nil {
 		t.Fatalf("decode tool result: %v", err)
 	}
 	if result.IsError {
-		t.Fatalf("unexpected get_resource error: %+v", result.Content)
+		t.Fatalf("unexpected k8s_get error: %+v", result.Content)
 	}
 	var audited struct {
 		OperationID string `json:"operation_id"`
 		Data        struct {
-			Kind string `json:"kind"`
+			Resource struct {
+				Kind string `json:"kind"`
+			} `json:"resource"`
+			RelatedPods []map[string]any `json:"related_pods"`
+			Events      []map[string]any `json:"events"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(mustRawJSON(t, result.StructuredContent), &audited); err != nil {
 		t.Fatalf("decode structured content: %v", err)
 	}
-	if audited.Data.Kind != "Pod" || audited.OperationID == "" {
+	if audited.Data.Resource.Kind != "Deployment" || len(audited.Data.RelatedPods) != 1 ||
+		len(audited.Data.Events) != 1 || audited.OperationID == "" {
 		t.Fatalf("unexpected structured result: %+v", audited)
 	}
-	if !resources.getCalled || resources.kubeconfig != "/tmp/business-kubeconfig" {
+	if !resources.describeCalled || resources.kubeconfig != "/tmp/business-kubeconfig" {
 		t.Fatalf("resource provider was not called correctly: %+v", resources)
 	}
 	operation := latestOperation(t, repo)
-	if operation.Tool != "get_resource" || operation.Status != "succeeded" || operation.ID != audited.OperationID ||
+	if operation.Tool != "k8s_get" || operation.Status != "succeeded" || operation.ID != audited.OperationID ||
 		operation.IncidentID == nil || *operation.IncidentID != "inc-test-1" {
 		t.Fatalf("operation audit mismatch: %+v / %+v", operation, audited)
-	}
-
-	describe := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"describe_resource","arguments":{"namespace":"business","kind":"deployment","name":"checkout-api"}}}`)
-	if describe.Code != http.StatusOK {
-		t.Fatalf("describe_resource status = %d", describe.Code)
-	}
-	if !resources.describeCalled {
-		t.Fatal("describe_resource provider was not called")
-	}
-	if operation := latestOperation(t, repo); operation.Status != "succeeded" {
-		t.Fatalf("describe operation = %+v", operation)
 	}
 }
 
@@ -170,18 +167,18 @@ func TestMCPResourceToolUsesSessionScopeWhenTargetOmitted(t *testing.T) {
 		t.Fatalf("sign scoped token: %v", err)
 	}
 
-	call := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"get_resource","arguments":{"kind":"pod","name":"checkout-api-1","namespace":"business"}}}`)
+	call := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"k8s_get","arguments":{"kind":"pod","name":"checkout-api-1","namespace":"business"}}}`)
 	if call.Code != http.StatusOK {
-		t.Fatalf("get_resource status = %d", call.Code)
+		t.Fatalf("k8s_get status = %d", call.Code)
 	}
 	var result toolResult
 	if err := json.Unmarshal(decodeRPC(t, call).Result, &result); err != nil {
 		t.Fatalf("decode scoped tool result: %v", err)
 	}
 	if result.IsError {
-		t.Fatalf("scoped get_resource failed: %+v", result.Content)
+		t.Fatalf("scoped k8s_get failed: %+v", result.Content)
 	}
-	if !resources.getCalled || resources.kubeconfig != "/tmp/business-kubeconfig" {
+	if !resources.describeCalled || resources.kubeconfig != "/tmp/business-kubeconfig" {
 		t.Fatalf("scope target was not used: %+v", resources)
 	}
 }
@@ -200,7 +197,7 @@ func TestMCPResourceToolReturnsCandidatesWhenScopeIsAmbiguous(t *testing.T) {
 		t.Fatalf("sign unscoped token: %v", err)
 	}
 
-	call := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"get_resource","arguments":{"kind":"pod","name":"checkout-api-1","namespace":"business"}}}`)
+	call := performMCP(t, handler, token, `{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"k8s_get","arguments":{"kind":"pod","name":"checkout-api-1","namespace":"business"}}}`)
 	var result toolResult
 	if err := json.Unmarshal(decodeRPC(t, call).Result, &result); err != nil {
 		t.Fatalf("decode ambiguous result: %v", err)
@@ -287,24 +284,6 @@ func TestMCPListToolsApplySessionScope(t *testing.T) {
 		}
 	}
 
-	call = performMCP(t, handler, token, `{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"get_events","arguments":{"limit":50}}}`)
-	result = decodeToolResult(t, call)
-	var events struct {
-		Items []struct {
-			TargetID string `json:"target_id"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(toolData(t, result), &events); err != nil {
-		t.Fatalf("decode events: %v", err)
-	}
-	if len(events.Items) == 0 {
-		t.Fatal("scoped get_events returned no items")
-	}
-	for _, item := range events.Items {
-		if item.TargetID != "tgt-business" {
-			t.Fatalf("get_events leaked target %s", item.TargetID)
-		}
-	}
 	if secondID == "" {
 		t.Fatal("second target was not seeded")
 	}
@@ -324,15 +303,12 @@ func TestMCPTargetReadToolsReturnCandidatesWhenScopeIsAmbiguous(t *testing.T) {
 		t.Fatalf("sign token: %v", err)
 	}
 	for _, payload := range []string{
-		`{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"query_metrics","arguments":{"query":"up","start":"2026-12-14T00:00:00Z","end":"2026-12-14T00:10:00Z","step":"30s"}}}`,
-		`{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"query_logs","arguments":{"query":"{}","from":"2026-12-14T00:00:00Z","to":"2026-12-14T00:10:00Z"}}}`,
+		`{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"promql_query","arguments":{"query":"up","start":"2026-12-14T00:00:00Z","end":"2026-12-14T00:10:00Z","step":"30s"}}}`,
+		`{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"logql_query","arguments":{"query":"{}","start":"2026-12-14T00:00:00Z","end":"2026-12-14T00:10:00Z"}}}`,
 		`{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"list_incidents","arguments":{"page_size":10}}}`,
-		`{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"get_events","arguments":{"limit":10}}}`,
-		`{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"list_inspection_reports","arguments":{"page_size":10}}}`,
+		`{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"k8s_list","arguments":{"kind":"events"}}}`,
 		`{"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"search_knowledge","arguments":{"q":"Redis"}}}`,
-		`{"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"list_resources","arguments":{"kind":"pods"}}}`,
-		`{"jsonrpc":"2.0","id":47,"method":"tools/call","params":{"name":"list_changes","arguments":{}}}`,
-		`{"jsonrpc":"2.0","id":48,"method":"tools/call","params":{"name":"get_target_profile","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"middleware_status","arguments":{}}}`,
 	} {
 		call := performMCP(t, handler, token, payload)
 		result := decodeToolResult(t, call)

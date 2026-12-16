@@ -139,47 +139,117 @@ func (p *Postgres) resolveAlert(ctx context.Context, alert AlertInput, firstSeen
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var signalID string
-	var incidentID sql.NullString
-	err = tx.QueryRowContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 		SELECT id, incident_id
 		FROM signals
-		WHERE fingerprint = $1
-		ORDER BY last_seen DESC
-		LIMIT 1
-	`, alert.Fingerprint).Scan(&signalID, &incidentID)
-	if errors.Is(err, sql.ErrNoRows) {
-		signal, insertErr := insertSignal(ctx, tx, alert, nil, "resolved", firstSeen, nil, &resolvedAt)
-		if insertErr != nil {
-			return AlertIngest{}, insertErr
+		WHERE fingerprint = $1 AND status = 'active'
+		ORDER BY last_seen DESC, id DESC
+		FOR UPDATE
+	`, alert.Fingerprint)
+	if err != nil {
+		return AlertIngest{}, fmt.Errorf("find active alert signals: %w", err)
+	}
+	activeIDs := make([]string, 0)
+	activeIncidentIDs := make([]string, 0)
+	firstIncidentID := ""
+	seenIncidents := make(map[string]struct{})
+	for rows.Next() {
+		var signalID string
+		var incidentID sql.NullString
+		if err := rows.Scan(&signalID, &incidentID); err != nil {
+			_ = rows.Close()
+			return AlertIngest{}, fmt.Errorf("scan active alert signal: %w", err)
+		}
+		activeIDs = append(activeIDs, signalID)
+		if incidentID.Valid && incidentID.String != "" {
+			if firstIncidentID == "" {
+				firstIncidentID = incidentID.String
+			}
+			if _, seen := seenIncidents[incidentID.String]; !seen {
+				seenIncidents[incidentID.String] = struct{}{}
+				activeIncidentIDs = append(activeIncidentIDs, incidentID.String)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return AlertIngest{}, fmt.Errorf("iterate active alert signals: %w", err)
+	}
+	_ = rows.Close()
+
+	if len(activeIDs) == 0 {
+		var signalID string
+		var incidentID sql.NullString
+		err = tx.QueryRowContext(ctx, `
+			SELECT id, incident_id
+			FROM signals
+			WHERE fingerprint = $1
+			ORDER BY last_seen DESC
+			LIMIT 1
+			FOR UPDATE
+		`, alert.Fingerprint).Scan(&signalID, &incidentID)
+		if errors.Is(err, sql.ErrNoRows) {
+			signal, insertErr := insertSignal(ctx, tx, alert, nil, "resolved", firstSeen, nil, &resolvedAt)
+			if insertErr != nil {
+				return AlertIngest{}, insertErr
+			}
+			if commitErr := tx.Commit(); commitErr != nil {
+				return AlertIngest{}, fmt.Errorf("commit resolve transaction: %w", commitErr)
+			}
+			return AlertIngest{Signal: signal, Resolved: true}, nil
+		}
+		if err != nil {
+			return AlertIngest{}, fmt.Errorf("find alert signal: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE signals
+			SET status = 'resolved',
+			    resolved_at = COALESCE(resolved_at, $2),
+			    last_seen = GREATEST(last_seen, $2),
+			    updated_at = now()
+			WHERE id = $1
+		`, signalID, resolvedAt); err != nil {
+			return AlertIngest{}, fmt.Errorf("resolve alert signal: %w", err)
+		}
+		if incidentID.Valid && incidentID.String != "" {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE incidents
+				SET last_signal_at = GREATEST(last_signal_at, $2),
+				    updated_at = now()
+				WHERE id = $1
+			`, incidentID.String, resolvedAt); err != nil {
+				return AlertIngest{}, fmt.Errorf("update incident after resolve: %w", err)
+			}
 		}
 		if commitErr := tx.Commit(); commitErr != nil {
 			return AlertIngest{}, fmt.Errorf("commit resolve transaction: %w", commitErr)
 		}
-		return AlertIngest{Signal: signal, Resolved: true}, nil
-	}
-	if err != nil {
-		return AlertIngest{}, fmt.Errorf("find alert signal: %w", err)
+		return AlertIngest{
+			Resolved: true,
+			Signal: Signal{
+				ID:         signalID,
+				IncidentID: incidentID.String,
+			},
+		}, nil
 	}
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE signals
 		SET status = 'resolved',
-		    resolved_at = $2,
+		    resolved_at = COALESCE(resolved_at, $2),
 		    last_seen = GREATEST(last_seen, $2),
 		    updated_at = now()
-		WHERE id = $1
-	`, signalID, resolvedAt); err != nil {
-		return AlertIngest{}, fmt.Errorf("resolve alert signal: %w", err)
+		WHERE fingerprint = $1 AND status = 'active'
+	`, alert.Fingerprint, resolvedAt); err != nil {
+		return AlertIngest{}, fmt.Errorf("resolve alert signals: %w", err)
 	}
-
-	if incidentID.Valid {
+	for _, incidentID := range activeIncidentIDs {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE incidents
 			SET last_signal_at = GREATEST(last_signal_at, $2),
 			    updated_at = now()
 			WHERE id = $1
-		`, incidentID.String, resolvedAt); err != nil {
+		`, incidentID, resolvedAt); err != nil {
 			return AlertIngest{}, fmt.Errorf("update incident after resolve: %w", err)
 		}
 	}
@@ -187,7 +257,13 @@ func (p *Postgres) resolveAlert(ctx context.Context, alert AlertInput, firstSeen
 	if err := tx.Commit(); err != nil {
 		return AlertIngest{}, fmt.Errorf("commit resolve transaction: %w", err)
 	}
-	return AlertIngest{Resolved: true, Signal: Signal{ID: signalID, IncidentID: incidentID.String}}, nil
+	return AlertIngest{
+		Resolved: true,
+		Signal: Signal{
+			ID:         activeIDs[0],
+			IncidentID: firstIncidentID,
+		},
+	}, nil
 }
 
 func insertIncident(ctx context.Context, tx *sql.Tx, alert AlertInput, groupKey string, linksToPrevious []string, openedAt time.Time) (Incident, error) {

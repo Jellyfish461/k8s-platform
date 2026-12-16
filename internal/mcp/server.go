@@ -404,6 +404,10 @@ func (s *Server) handleToolCall(w http.ResponseWriter, r *http.Request, request 
 	if len(arguments) == 0 || string(arguments) == "null" {
 		arguments = json.RawMessage(`{}`)
 	}
+	if message, renamed := legacyToolRename(params.Name); renamed {
+		writeRPCResult(w, request.ID, toolError(message))
+		return
+	}
 
 	current, _ := r.Context().Value(principalContextKey{}).(principal)
 	if operations.IsWriteTool(params.Name) {
@@ -464,11 +468,16 @@ func registerToolHandler[T any](name string, handler func(*Server, context.Conte
 			return operations.ToolResult{}, "", err
 		}
 		if !operations.IsWriteTool(name) && name != "get_knowledge_entry" {
+			current, _ := ctx.Value(principalContextKey{}).(principal)
+			mode := current.Mode
+			if mode == "" {
+				mode = auth.SessionModeChat
+			}
 			if audited, ok := value.(auditedResourceResult); ok {
-				audited.Data = shapeReadResult(audited.Data, arguments)
+				audited.Data = shapeReadResultForMode(audited.Data, arguments, mode)
 				value = audited
 			} else {
-				value = shapeReadResult(value, arguments)
+				value = shapeReadResultForMode(value, arguments, mode)
 			}
 		}
 		return toolSuccess(value), summary, nil
@@ -476,30 +485,45 @@ func registerToolHandler[T any](name string, handler func(*Server, context.Conte
 }
 
 func init() {
-	registerToolHandler("get_operation", (*Server).getOperation)
+	registerToolHandler("k8s_get", func(s *Server, ctx context.Context, args resourceToolArguments, operationID string) (any, string, error) {
+		return s.readResource(ctx, "k8s_get", args, operationID)
+	})
+	registerToolHandler("k8s_list", (*Server).listResourcesToolCall)
+	registerToolHandler("promql_query", (*Server).queryMetricsToolCall)
+	registerToolHandler("logql_query", (*Server).queryLogsToolCall)
+	registerToolHandler("middleware_status", (*Server).getTargetStatusToolCall)
 	registerToolHandler("list_incidents", (*Server).listIncidentsToolCall)
 	registerToolHandler("get_incident", (*Server).getIncident)
-	registerToolHandler("get_events", (*Server).getEventsToolCall)
-	registerToolHandler("list_changes", (*Server).listChangesToolCall)
-	registerToolHandler("list_resources", (*Server).listResourcesToolCall)
 	registerToolHandler("search_knowledge", (*Server).searchKnowledge)
-	registerToolHandler("get_knowledge_entry", (*Server).getKnowledgeEntry)
-	registerToolHandler("list_inspection_reports", (*Server).listInspectionReportsToolCall)
-	registerToolHandler("query_metrics", (*Server).queryMetricsToolCall)
-	registerToolHandler("query_logs", (*Server).queryLogsToolCall)
-	registerToolHandler("list_metric_templates", (*Server).listMetricTemplatesToolCall)
-	registerToolHandler("get_target_status", (*Server).getTargetStatusToolCall)
-	registerToolHandler("get_target_profile", (*Server).getTargetProfileToolCall)
-	registerToolHandler("list_targets", (*Server).listTargetsToolCall)
-	registerToolHandler("list_remediation_definitions", func(s *Server, ctx context.Context, _ struct{}, operationID string) (any, string, error) {
-		return s.listRemediationDefinitions(ctx, operationID)
-	})
-	registerToolHandler("get_resource", func(s *Server, ctx context.Context, args resourceToolArguments, operationID string) (any, string, error) {
-		return s.readResource(ctx, "get_resource", args, operationID)
-	})
-	registerToolHandler("describe_resource", func(s *Server, ctx context.Context, args resourceToolArguments, operationID string) (any, string, error) {
-		return s.readResource(ctx, "describe_resource", args, operationID)
-	})
+	registerToolHandler("submit_diagnosis", (*Server).submitDiagnosis)
+}
+
+func legacyToolRename(name string) (string, bool) {
+	replacements := map[string]string{
+		"get_resource":                 "k8s_get",
+		"describe_resource":            "k8s_get",
+		"list_resources":               "k8s_list",
+		"get_events":                   "k8s_list",
+		"query_metrics":                "promql_query",
+		"query_logs":                   "logql_query",
+		"get_target_status":            "middleware_status",
+		"get_knowledge_entry":          "search_knowledge",
+		"get_operation":                "get_incident",
+		"list_changes":                 "get_incident",
+		"list_inspection_reports":      "list_incidents",
+		"list_targets":                 "上下文",
+		"get_target_profile":           "上下文",
+		"list_metric_templates":        "上下文",
+		"list_remediation_definitions": "上下文",
+	}
+	replacement, renamed := replacements[name]
+	if !renamed {
+		return "", false
+	}
+	if replacement == "上下文" {
+		return "工具 " + name + " 已下线；对应信息已放入运行上下文，无需调用，请直接使用上下文中的内容。", true
+	}
+	return "工具 " + name + " 已改名，请使用 " + replacement + "。", true
 }
 
 func (s *Server) listRemediationDefinitions(_ context.Context, _ string) (any, string, error) {
@@ -633,17 +657,17 @@ func (s *Server) queryMetrics(ctx context.Context, args queryMetricsArguments) (
 	}
 	start, err := parseTime(args.Start)
 	if err != nil || start == nil {
-		err := obs.InvalidQuery("start 必须是 RFC3339 时间")
+		err := obs.InvalidQuery(`start 必须是 RFC3339 时间，例如 "2026-12-14T00:00:00Z"`)
 		return obs.MetricsResult{}, err.Error(), err
 	}
 	end, err := parseTime(args.End)
 	if err != nil || end == nil {
-		err := obs.InvalidQuery("end 必须是 RFC3339 时间")
+		err := obs.InvalidQuery(`end 必须是 RFC3339 时间，例如 "2026-12-14T00:10:00Z"`)
 		return obs.MetricsResult{}, err.Error(), err
 	}
 	step, err := time.ParseDuration(args.Step)
 	if err != nil {
-		err := obs.InvalidQuery("step 必须是 duration，例如 30s 或 1m")
+		err := obs.InvalidQuery(`step 必须是 duration，例如 "30s" 或 "1m"`)
 		return obs.MetricsResult{}, err.Error(), err
 	}
 	result, err := s.opts.Observability.QueryMetrics(ctx, s.effectiveTargetID(ctx, args.TargetID), args.Query, *start, *end, step)
@@ -666,14 +690,14 @@ func (s *Server) queryLogs(ctx context.Context, args queryLogsArguments) (obs.Lo
 	if s.opts.Observability == nil {
 		return obs.LogsResult{}, "可观测查询服务未配置", obs.Unavailable("可观测查询服务未配置")
 	}
-	from, err := parseTime(args.From)
+	from, err := parseTime(args.Start)
 	if err != nil || from == nil {
-		err := obs.InvalidQuery("from 必须是 RFC3339 时间")
+		err := obs.InvalidQuery(`start 必须是 RFC3339 时间，例如 "2026-12-14T00:00:00Z"`)
 		return obs.LogsResult{}, err.Error(), err
 	}
-	to, err := parseTime(args.To)
+	to, err := parseTime(args.End)
 	if err != nil || to == nil {
-		err := obs.InvalidQuery("to 必须是 RFC3339 时间")
+		err := obs.InvalidQuery(`end 必须是 RFC3339 时间，例如 "2026-12-14T00:10:00Z"`)
 		return obs.LogsResult{}, err.Error(), err
 	}
 	result, err := s.opts.Observability.QueryLogs(ctx, obs.LogQuery{
@@ -719,19 +743,12 @@ func (s *Server) readClusterResource(ctx context.Context, tool string, args reso
 	if err != nil {
 		return auditedResourceResult{}, err.Error(), err
 	}
-	if tool == "get_resource" {
-		result, err := s.opts.Resources.GetResource(ctx, target.KubeconfigPath, args.Namespace, args.Kind, args.Name, target.KubeContext)
-		if err != nil {
-			return auditedResourceResult{}, "读取 Kubernetes 资源失败", err
-		}
-		return auditedResourceResult{Data: result}, fmt.Sprintf("读取 %s/%s %s", args.Namespace, args.Kind, args.Name), nil
-	}
 	result, err := s.opts.Resources.DescribeResource(ctx, target.KubeconfigPath, args.Namespace, args.Kind, args.Name, target.KubeContext)
 	if err != nil {
 		return auditedResourceResult{}, "描述 Kubernetes 资源失败", err
 	}
 	return auditedResourceResult{Data: result}, fmt.Sprintf(
-		"描述 %s/%s %s（%d 个相关 Pod，%d 条事件）",
+		"读取 %s/%s %s（%d 个相关 Pod，%d 条事件）",
 		args.Namespace, args.Kind, args.Name, len(result.RelatedPods), len(result.Events),
 	), nil
 }
@@ -744,6 +761,9 @@ func toolsForMode(mode auth.SessionMode) []map[string]any {
 	catalog := operations.Catalog()
 	tools := make([]map[string]any, 0, len(catalog))
 	for _, definition := range catalog {
+		if definition.Name == "submit_diagnosis" && mode != auth.SessionModeDiagnose {
+			continue
+		}
 		if mode.ReadOnly() {
 			if definition.Write {
 				continue
