@@ -131,6 +131,28 @@ func TestQueryMetricsParsesNumericPrometheusTimestamps(t *testing.T) {
 	}
 }
 
+func TestQueryMetricsOmitsNonFiniteSamples(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"success","data":{"result":[{"metric":{"__name__":"up"},"values":[[1796824498,"1"],[1796824499,"NaN"],[1796824500,"+Inf"],[1796824501,"-Inf"],[1796824502,"2"]]}]}}`))
+	}))
+	t.Cleanup(server.Close)
+	service := NewService(&fixedProvider{target: store.Target{ID: "tgt-1", Kind: "cluster", PrometheusURL: server.URL}}, nil)
+
+	result, err := service.QueryMetrics(context.Background(), "tgt-1", "up", time.Unix(0, 0), time.Unix(1, 0), time.Second)
+	if err != nil {
+		t.Fatalf("query metrics: %v", err)
+	}
+	if len(result.Series) != 1 || len(result.Series[0].Points) != 2 {
+		t.Fatalf("unexpected finite series: %+v", result.Series)
+	}
+	if result.Series[0].Points[0].Value != 1 || result.Series[0].Points[1].Value != 2 {
+		t.Fatalf("unexpected finite points: %+v", result.Series[0].Points)
+	}
+	if !strings.Contains(result.Message, "3") || !strings.Contains(result.Message, "非有限") {
+		t.Fatalf("missing non-finite omission details: %q", result.Message)
+	}
+}
+
 func TestIncidentQueriesUseScopedQueriesAndDefaultWindow(t *testing.T) {
 	var logQuery string
 	loki := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

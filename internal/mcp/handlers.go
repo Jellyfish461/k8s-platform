@@ -126,6 +126,7 @@ type getIncidentArguments struct {
 
 type searchKnowledgeArguments struct {
 	Query          string `json:"q"`
+	QueryAlias     string `json:"query"`
 	Type           string `json:"type"`
 	Tag            string `json:"tag"`
 	MiddlewareType string `json:"middleware_type"`
@@ -160,23 +161,25 @@ type knowledgeSearchToolResult struct {
 }
 
 type queryMetricsArguments struct {
-	Query    string `json:"query"`
-	Start    string `json:"start"`
-	End      string `json:"end"`
-	Step     string `json:"step"`
-	TargetID string `json:"target_id"`
+	Query      string `json:"query"`
+	Start      string `json:"start"`
+	End        string `json:"end"`
+	Step       string `json:"step"`
+	TargetID   string `json:"target_id"`
+	IncidentID string `json:"incident_id"`
 }
 
 type queryLogsArguments struct {
-	Query     string `json:"query"`
-	Namespace string `json:"namespace"`
-	Pod       string `json:"pod"`
-	Container string `json:"container"`
-	Start     string `json:"start"`
-	End       string `json:"end"`
-	Limit     int    `json:"limit"`
-	TargetID  string `json:"target_id"`
-	Pattern   string `json:"pattern"`
+	Query      string `json:"query"`
+	Namespace  string `json:"namespace"`
+	Pod        string `json:"pod"`
+	Container  string `json:"container"`
+	Start      string `json:"start"`
+	End        string `json:"end"`
+	Limit      int    `json:"limit"`
+	TargetID   string `json:"target_id"`
+	IncidentID string `json:"incident_id"`
+	Pattern    string `json:"pattern"`
 }
 
 type listResourcesArguments struct {
@@ -184,6 +187,7 @@ type listResourcesArguments struct {
 	IncidentID    string `json:"incident_id"`
 	Kind          string `json:"kind"`
 	Namespace     string `json:"namespace"`
+	Name          string `json:"name"`
 	LabelSelector string `json:"label_selector"`
 	Status        string `json:"status"`
 }
@@ -202,6 +206,9 @@ type resourceToolArguments struct {
 
 func (s *Server) searchKnowledge(ctx context.Context, args searchKnowledgeArguments, _ string) (any, string, error) {
 	args.Query = strings.TrimSpace(args.Query)
+	if args.Query == "" {
+		args.Query = strings.TrimSpace(args.QueryAlias)
+	}
 	if args.Page < 1 {
 		args.Page = 1
 	}
@@ -387,6 +394,13 @@ func (s *Server) knowledgeScope(ctx context.Context, requestedTargetID string) (
 }
 
 func (s *Server) queryMetricsToolCall(ctx context.Context, args queryMetricsArguments, _ string) (any, string, error) {
+	if strings.TrimSpace(args.TargetID) == "" && strings.TrimSpace(args.IncidentID) != "" {
+		targetID, err := s.incidentTargetID(ctx, args.IncidentID)
+		if err != nil {
+			return nil, "", err
+		}
+		args.TargetID = targetID
+	}
 	resolved := s.resolveTargetArgument(ctx, args.TargetID)
 	if resolved.NeedsTarget() {
 		return resolved.Candidate, resolved.Summary, nil
@@ -400,6 +414,13 @@ func (s *Server) queryMetricsToolCall(ctx context.Context, args queryMetricsArgu
 }
 
 func (s *Server) queryLogsToolCall(ctx context.Context, args queryLogsArguments, _ string) (any, string, error) {
+	if strings.TrimSpace(args.TargetID) == "" && strings.TrimSpace(args.IncidentID) != "" {
+		targetID, err := s.incidentTargetID(ctx, args.IncidentID)
+		if err != nil {
+			return nil, "", err
+		}
+		args.TargetID = targetID
+	}
 	resolved := s.resolveTargetArgument(ctx, args.TargetID)
 	if resolved.NeedsTarget() {
 		return resolved.Candidate, resolved.Summary, nil
@@ -452,7 +473,29 @@ func (s *Server) listResourcesToolCall(ctx context.Context, args listResourcesAr
 		list.Items = filtered
 		list.Total = len(filtered)
 	}
+	nameFilter := strings.TrimSpace(args.Name)
+	if nameFilter != "" {
+		filtered := make([]kube.ResourceRow, 0, len(list.Items))
+		for _, item := range list.Items {
+			if strings.EqualFold(item.Name, nameFilter) {
+				filtered = append(filtered, item)
+			}
+		}
+		list.Items = filtered
+		list.Total = len(filtered)
+	}
 	return list, fmt.Sprintf("返回 %d 个 %s 资源", len(list.Items), list.Kind), nil
+}
+
+func (s *Server) incidentTargetID(ctx context.Context, incidentID string) (string, error) {
+	detail, err := s.repo.GetIncident(ctx, strings.TrimSpace(incidentID))
+	if errors.Is(err, store.ErrNotFound) {
+		return "", fmt.Errorf("故障不存在")
+	}
+	if err != nil {
+		return "", fmt.Errorf("读取故障失败")
+	}
+	return strings.TrimSpace(detail.Incident.TargetID), nil
 }
 
 func (s *Server) getTargetStatusToolCall(ctx context.Context, args targetStatusArguments, _ string) (any, string, error) {

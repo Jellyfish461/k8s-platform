@@ -3,12 +3,14 @@ package kube
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
 	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -16,6 +18,8 @@ import (
 )
 
 const resourceTimeout = 10 * time.Second
+
+var ErrResourceNotFound = errors.New("kubernetes resource not found")
 
 var resourceKinds = map[string]schema.GroupVersionResource{
 	"pods":                     {Group: "", Version: "v1", Resource: "pods"},
@@ -448,6 +452,9 @@ func (s *ResourceService) getObject(ctx context.Context, kubeconfigPath, namespa
 	}
 	object, err := readable.Get(ctx, strings.TrimSpace(name), metav1.GetOptions{})
 	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("%w: %s %s/%s", ErrResourceNotFound, kind, namespace, name)
+		}
 		return nil, fmt.Errorf("read Kubernetes resource: %w", err)
 	}
 	return object.Object, nil

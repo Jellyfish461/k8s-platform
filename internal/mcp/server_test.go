@@ -176,6 +176,40 @@ func TestMCPQueryMetricsSuccessAndAudit(t *testing.T) {
 	}
 }
 
+func TestMCPQueryMetricsAndLogsResolveIncidentTarget(t *testing.T) {
+	prometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"success","data":{"result":[]}}`))
+	}))
+	t.Cleanup(prometheus.Close)
+	loki := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"success","data":{"result":[]}}`))
+	}))
+	t.Cleanup(loki.Close)
+	handler, repo, _ := newTestMCPObservability(t, prometheus.URL, loki.URL)
+	opened := time.Now().UTC().Add(-5 * time.Minute)
+	incident, _, err := repo.CreateIncidentWithSignal(context.Background(), store.AlertInput{
+		Fingerprint: "fp-metrics-incident-target", Kind: "alert", Source: "alertmanager",
+		Name: "KubePodCrashLooping", Severity: "critical", Status: "active",
+		GroupKey: "business/checkout-api", Namespace: "business", Workload: "checkout-api",
+		TargetID: "tgt-business",
+	}, "business/checkout-api", nil, opened)
+	if err != nil {
+		t.Fatalf("create incident: %v", err)
+	}
+
+	metricsCall := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"promql_query","arguments":{"incident_id":"`+incident.ID+`","query":"up","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:10:00Z","step":"30s"}}}`)
+	metricsResult := decodeToolResult(t, metricsCall)
+	if metricsResult.IsError {
+		t.Fatalf("promql_query with incident_id failed: %+v", metricsResult.Content)
+	}
+
+	logsCall := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"logql_query","arguments":{"incident_id":"`+incident.ID+`","query":"{namespace=\"business\"}","start":"2026-12-09T00:00:00Z","end":"2026-12-09T00:10:00Z"}}}`)
+	logsResult := decodeToolResult(t, logsCall)
+	if logsResult.IsError {
+		t.Fatalf("logql_query with incident_id failed: %+v", logsResult.Content)
+	}
+}
+
 func TestMCPToolCallRecordsOperations(t *testing.T) {
 	handler, repo, sessionSigner, _ := newTestMCP(t)
 	incidentID := repo.incident.ID

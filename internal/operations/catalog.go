@@ -438,6 +438,7 @@ var toolCatalog = []ToolDefinition{
 			{Name: "namespace", Type: "string", Description: "namespaced 资源必填；cluster-scoped 资源留空"},
 			{Name: "label_selector", Type: "string", Description: "Kubernetes label selector，例如 app=checkout-api"},
 			{Name: "status", Type: "string", Description: "按返回状态子串过滤，例如 CrashLoopBackOff、NotReady 或 Warning"},
+			{Name: "name", Type: "string", Description: "按资源名称精确过滤，可选"},
 			{Name: "target_id", Type: "string", Description: "cluster 目标；省略时使用会话作用域"},
 			{Name: "incident_id", Type: "string", Description: "诊断时用于审计关联，可选"},
 		},
@@ -452,6 +453,7 @@ var toolCatalog = []ToolDefinition{
 			withRequired(timeParameter("end")),
 			{Name: "step", Type: "string", Required: true, Examples: []string{"30s", "1m"}},
 			{Name: "target_id", Type: "string", Description: "cluster 目标；省略时使用会话作用域"},
+			{Name: "incident_id", Type: "string", Description: "按故障所属目标查询并关联审计，可选"},
 		},
 	},
 	{
@@ -467,6 +469,7 @@ var toolCatalog = []ToolDefinition{
 			withRequired(timeParameter("end")),
 			{Name: "limit", Type: "integer", Minimum: intPointer(1), Maximum: intPointer(500), Default: 200},
 			{Name: "target_id", Type: "string", Description: "cluster 目标；省略时使用会话作用域"},
+			{Name: "incident_id", Type: "string", Description: "按故障所属目标查询并关联审计，可选"},
 			{Name: "pattern", Type: "string", Description: "按已归并的模式精确展开，缺省返回 Top 模式与样例"},
 		},
 	},
@@ -497,9 +500,10 @@ var toolCatalog = []ToolDefinition{
 	},
 	{
 		Name:        "search_knowledge",
-		Description: "用途：按结构化键、关键词与语义三路召回已发布 SOP 和案例，返回带条目 ID 的块级结果与父条目正文。可用 incident_id 自动从故障信号构造查询。不用于：读取未发布草稿或修改知识条目。示例：{\"incident_id\":\"inc-123\",\"q\":\"CrashLoopBackOff envFrom\",\"type\":\"sop\",\"page_size\":5}。返回形状：items[]，每项 display 以 [条目ID] 开头并含命中分块与父条目正文。",
+		Description: "用途：按结构化键、关键词与语义三路召回已发布 SOP 和案例，返回带条目 ID 的块级结果与父条目正文。可用 incident_id 自动从故障信号构造查询。不用于：读取未发布草稿或修改知识条目。示例：{\"incident_id\":\"inc-123\",\"q\":\"CrashLoopBackOff envFrom\",\"type\":\"sop\",\"page_size\":5}。返回形状：items[]，每项 display 以 [条目ID] 开头并含命中分块；正文不超限时附 body，超大结果仍返回全部命中项并以 body_omitted/body_bytes 标明正文省略。",
 		Parameters: []Parameter{
 			{Name: "q", Type: "string", MinLength: intPointer(1)},
+			{Name: "query", Type: "string", MinLength: intPointer(1), Description: "q 的别名，可选"},
 			{Name: "type", Type: "string", Enum: []string{"", "sop", "case"}},
 			{Name: "tag", Type: "string"},
 			{Name: "middleware_type", Type: "string", Enum: []string{"", "redis", "kafka", "mysql", "nginx"}},

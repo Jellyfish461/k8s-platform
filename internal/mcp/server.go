@@ -695,6 +695,18 @@ func (s *Server) readClusterResource(ctx context.Context, tool string, args reso
 	}
 	result, err := s.opts.Resources.DescribeResource(ctx, target.KubeconfigPath, args.Namespace, args.Kind, args.Name, target.KubeContext)
 	if err != nil {
+		if errors.Is(err, kube.ErrResourceNotFound) {
+			data := map[string]any{
+				"found":     false,
+				"kind":      args.Kind,
+				"namespace": args.Namespace,
+				"name":      args.Name,
+				"message":   "资源不存在，可能已被替换或删除。",
+			}
+			return auditedResourceResult{Data: data}, fmt.Sprintf(
+				"%s/%s %s 不存在", args.Namespace, args.Kind, args.Name,
+			), nil
+		}
 		return auditedResourceResult{}, "描述 Kubernetes 资源失败", err
 	}
 	return auditedResourceResult{Data: result}, fmt.Sprintf(

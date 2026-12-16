@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,6 +21,7 @@ import (
 type fakeResourceProvider struct {
 	getCalled      bool
 	describeCalled bool
+	describeErr    error
 	kubeconfig     string
 	listResult     kube.ResourceList
 }
@@ -33,6 +35,9 @@ func (f *fakeResourceProvider) GetResource(_ context.Context, kubeconfigPath, _,
 func (f *fakeResourceProvider) DescribeResource(_ context.Context, kubeconfigPath, _, _, _ string, _ ...string) (kube.ResourceDescription, error) {
 	f.describeCalled = true
 	f.kubeconfig = kubeconfigPath
+	if f.describeErr != nil {
+		return kube.ResourceDescription{}, f.describeErr
+	}
 	return kube.ResourceDescription{
 		Resource:    kube.ResourceResult{Kind: "Deployment", Metadata: map[string]any{"name": "checkout-api"}},
 		RelatedPods: []kube.ResourceResult{{Kind: "Pod", Metadata: map[string]any{"name": "checkout-api-1"}}},
@@ -65,6 +70,34 @@ func newResourceMCP(t *testing.T) (http.Handler, *mcpFixture, *fakeResourceProvi
 		Knowledge:     knowledge.NewService(repo, nil, time.Second),
 	})
 	return handler, repo, resources, signer
+}
+
+func TestMCPGetResourceNotFoundReturnsReadableResult(t *testing.T) {
+	handler, repo, resources, _ := newResourceMCP(t)
+	resources.describeErr = fmt.Errorf("read Kubernetes resource: %w", kube.ErrResourceNotFound)
+
+	call := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":93,"method":"tools/call","params":{"name":"k8s_get","arguments":{"kind":"Pod","namespace":"business","name":"fault-bad-env-old"}}}`)
+	result := decodeToolResult(t, call)
+	if result.IsError {
+		t.Fatalf("missing resource should be a readable result, got error: %+v", result.Content)
+	}
+	var notFound struct {
+		Found     bool   `json:"found"`
+		Kind      string `json:"kind"`
+		Namespace string `json:"namespace"`
+		Name      string `json:"name"`
+		Message   string `json:"message"`
+	}
+	if err := json.Unmarshal(toolData(t, result), &notFound); err != nil {
+		t.Fatalf("decode missing resource result: %v", err)
+	}
+	if notFound.Found || notFound.Kind != "Pod" || notFound.Namespace != "business" ||
+		notFound.Name != "fault-bad-env-old" || !strings.Contains(notFound.Message, "不存在") {
+		t.Fatalf("unexpected missing resource result: %+v", notFound)
+	}
+	if operation := latestOperation(t, repo); operation.Status != "succeeded" {
+		t.Fatalf("missing resource lookup should be audited as succeeded: %+v", operation)
+	}
 }
 
 func TestMCPResourceToolsListAndCallAudit(t *testing.T) {

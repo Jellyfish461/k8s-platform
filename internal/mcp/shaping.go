@@ -12,7 +12,7 @@ import (
 
 const (
 	defaultReadResultBytes   = 12 << 10
-	diagnosisReadResultBytes = 64 << 10
+	diagnosisReadResultBytes = 18 << 10
 	defaultReadListLimit     = 10
 )
 
@@ -103,6 +103,29 @@ func shapeDiagnosisReadResult(value any) any {
 	if err := json.Unmarshal(encoded, &node); err != nil {
 		return value
 	}
+	if root, ok := node.(map[string]any); ok {
+		if compact, ok := compactDiagnosisKnowledgeResult(root); ok {
+			return compact
+		}
+		if _, ok := root["series"]; ok {
+			if compact, ok := compactDiagnosisMetricsResult(root); ok {
+				return compact
+			}
+		}
+		if _, ok := root["resource"]; ok {
+			if compact, ok := compactDiagnosisResourceResult(root); ok {
+				return compact
+			}
+		}
+		if _, ok := root["incident"]; ok {
+			if compact, ok := compactDiagnosisIncidentResult(root); ok {
+				return compact
+			}
+		}
+		if _, ok := root["items"]; ok {
+			return compactDiagnosisListResult(root)
+		}
+	}
 	statusCounts := map[string]int{}
 	names := make([]string, 0)
 	var collect func(any)
@@ -147,14 +170,455 @@ func shapeDiagnosisReadResult(value any) any {
 	for status, count := range statusCounts {
 		summaryStatusCounts[status] = count
 	}
-	return map[string]any{
-		"truncated":      true,
-		"original_bytes": len(encoded),
-		"limit_bytes":    diagnosisReadResultBytes,
-		"status_counts":  summaryStatusCounts,
-		"names":          names,
-		"hint":           "结果超过单次只读上限；以上已给出全部对象的名称与状态分布，其余已全部列在此处，不要重复查询。",
+	summary := map[string]any{
+		"status_counts": summaryStatusCounts,
+		"names":         names,
+		"hint":          "以上已列出全部对象的名称与状态分布，其余已全部列在此处，不要重复查询。",
 	}
+	if root, ok := node.(map[string]any); ok {
+		for key, item := range root {
+			switch key {
+			case "items", "series", "entries", "patterns", "signals", "timeline", "operations", "changes",
+				"names", "status_counts", "hint", "truncated", "limit_bytes", "original_bytes":
+				continue
+			}
+			switch item.(type) {
+			case map[string]any, []any:
+			default:
+				summary[key] = item
+			}
+		}
+	}
+	return summary
+}
+
+func compactDiagnosisMetricsResult(root map[string]any) (map[string]any, bool) {
+	series, ok := root["series"].([]any)
+	if !ok {
+		return nil, false
+	}
+	rows := make([]any, 0, len(series))
+	for _, raw := range series {
+		seriesItem, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		row := map[string]any{}
+		for _, key := range []string{"key", "label", "unit", "labels"} {
+			if value, exists := seriesItem[key]; exists {
+				row[key] = value
+			}
+		}
+		points, _ := seriesItem["points"].([]any)
+		row["point_count"] = len(points)
+		if count, firstAt, firstValue, lastAt, lastValue, minValue, maxValue, hasValues := metricSummary(points); count > 0 {
+			row["point_count"] = count
+			if hasValues {
+				row["first_at"] = firstAt
+				row["first_value"] = firstValue
+				row["last_at"] = lastAt
+				row["last_value"] = lastValue
+				row["min_value"] = minValue
+				row["max_value"] = maxValue
+			}
+		}
+		rows = append(rows, row)
+	}
+	result := map[string]any{
+		"series":       rows,
+		"series_count": len(rows),
+		"hint":         "以上已列出全部指标序列及点数、首末样本与极值，不要重复查询。",
+	}
+	for _, key := range []string{"from", "to", "step", "message", "warning"} {
+		if value, exists := root[key]; exists {
+			result[key] = value
+		}
+	}
+	for pass := 0; pass < 4; pass++ {
+		encoded, err := json.Marshal(result)
+		if err == nil && len(encoded) <= diagnosisReadResultBytes {
+			return result, true
+		}
+		switch pass {
+		case 0:
+			for _, raw := range rows {
+				row, _ := raw.(map[string]any)
+				delete(row, "labels")
+			}
+		case 1:
+			for _, raw := range rows {
+				row, _ := raw.(map[string]any)
+				for _, key := range []string{"key", "label"} {
+					if value, ok := row[key].(string); ok {
+						row[key] = clipRunes(value, 160)
+					}
+				}
+			}
+		case 2:
+			for _, raw := range rows {
+				row, _ := raw.(map[string]any)
+				for key := range row {
+					switch key {
+					case "key", "label", "point_count", "last_value":
+					default:
+						delete(row, key)
+					}
+				}
+			}
+		}
+	}
+	encoded, err := json.Marshal(result)
+	return result, err == nil && len(encoded) <= diagnosisReadResultBytes
+}
+
+func metricSummary(points []any) (
+	count int,
+	firstAt string,
+	firstValue float64,
+	lastAt string,
+	lastValue float64,
+	minValue float64,
+	maxValue float64,
+	hasValues bool,
+) {
+	for _, raw := range points {
+		point, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		count++
+		value, valueOK := point["value"].(float64)
+		if !valueOK {
+			continue
+		}
+		timestamp, _ := point["timestamp"].(string)
+		if !hasValues {
+			firstAt, firstValue = timestamp, value
+			minValue, maxValue = value, value
+			hasValues = true
+		}
+		if value < minValue {
+			minValue = value
+		}
+		if value > maxValue {
+			maxValue = value
+		}
+		lastAt, lastValue = timestamp, value
+	}
+	return
+}
+
+func compactDiagnosisResourceResult(root map[string]any) (map[string]any, bool) {
+	if _, ok := root["resource"]; !ok {
+		return nil, false
+	}
+	budgets := []struct {
+		listLimit   int
+		stringLimit int
+	}{
+		{50, 400},
+		{30, 260},
+		{20, 180},
+		{12, 120},
+		{8, 80},
+	}
+	for _, budget := range budgets {
+		result := map[string]any{}
+		for key, value := range root {
+			if key == "resource" || key == "related_pods" || key == "events" {
+				continue
+			}
+			result[key] = value
+		}
+		result["resource"] = compactDiagnosisValue(root["resource"], budget.listLimit, budget.stringLimit)
+		if pods, ok := root["related_pods"].([]any); ok {
+			result["related_pods"] = compactDiagnosisCollection(pods, budget.listLimit, budget.stringLimit)
+			result["related_pods_count"] = len(pods)
+		}
+		if events, ok := root["events"].([]any); ok {
+			result["events"] = compactDiagnosisCollection(events, budget.listLimit, budget.stringLimit)
+			result["events_count"] = len(events)
+		}
+		result["hint"] = "以上已列出对象关键字段、全部相关 Pod 与事件标识，其余无需重复查询。"
+		encoded, err := json.Marshal(result)
+		if err == nil && len(encoded) <= diagnosisReadResultBytes {
+			return result, true
+		}
+	}
+	return nil, false
+}
+
+func compactDiagnosisCollection(items []any, listLimit, stringLimit int) []any {
+	result := make([]any, 0, len(items))
+	for _, item := range items {
+		result = append(result, compactDiagnosisValue(item, listLimit, stringLimit))
+	}
+	return result
+}
+
+func compactDiagnosisValue(value any, listLimit, stringLimit int) any {
+	switch current := value.(type) {
+	case map[string]any:
+		result := make(map[string]any, len(current))
+		for key, item := range current {
+			if key == "managedFields" {
+				continue
+			}
+			if key == "annotations" {
+				if annotations, ok := item.(map[string]any); ok {
+					compacted := make(map[string]any, len(annotations))
+					for annotationKey, annotationValue := range annotations {
+						if annotationKey == "kubectl.kubernetes.io/last-applied-configuration" {
+							if text, ok := annotationValue.(string); ok {
+								result["last_applied_configuration_omitted_bytes"] = len(text)
+							}
+							continue
+						}
+						compacted[annotationKey] = clipRunesValue(annotationValue, stringLimit)
+					}
+					result[key] = compacted
+					continue
+				}
+			}
+			if list, ok := item.([]any); ok {
+				total := len(list)
+				if len(list) > listLimit {
+					list = list[:listLimit]
+				}
+				result[key] = compactDiagnosisCollection(list, listLimit, stringLimit)
+				if total > len(list) {
+					result[key+"_total"] = total
+					result[key+"_returned"] = len(list)
+				}
+				continue
+			}
+			result[key] = compactDiagnosisValue(item, listLimit, stringLimit)
+		}
+		return result
+	case []any:
+		if len(current) > listLimit {
+			current = current[:listLimit]
+		}
+		return compactDiagnosisCollection(current, listLimit, stringLimit)
+	case string:
+		return clipRunes(current, stringLimit)
+	default:
+		return value
+	}
+}
+
+func compactDiagnosisListResult(root map[string]any) map[string]any {
+	result := map[string]any{}
+	for _, key := range []string{"kind", "namespace", "total", "warning"} {
+		if value, ok := root[key]; ok {
+			result[key] = value
+		}
+	}
+	items, _ := root["items"].([]any)
+	names := make([]string, 0, len(items))
+	statusCounts := map[string]int{}
+	reasonCounts := map[string]int{}
+	objectCounts := map[string]int{}
+	for _, raw := range items {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if name := firstString(item, "name"); name != "" {
+			names = append(names, name)
+		}
+		if status := firstString(item, "status", "phase"); status != "" && status != "-" {
+			statusCounts[status]++
+		}
+		if reason := firstString(item, "reason"); reason != "" {
+			reasonCounts[reason]++
+		}
+		if object := firstString(item, "object"); object != "" {
+			objectCounts[object]++
+		}
+	}
+	result["returned"] = len(items)
+	result["names"] = names
+	if len(statusCounts) > 0 {
+		result["status_counts"] = statusCounts
+	}
+	if len(reasonCounts) > 0 {
+		result["reason_counts"] = reasonCounts
+	}
+	if len(objectCounts) > 0 {
+		result["object_counts"] = objectCounts
+	}
+	result["hint"] = "以上已列出全部资源的名称与状态分布，其余已全部列在此处，不要重复查询。"
+	if encoded, err := json.Marshal(result); err == nil && len(encoded) <= diagnosisReadResultBytes {
+		return result
+	}
+	delete(result, "object_counts")
+	if encoded, err := json.Marshal(result); err == nil && len(encoded) <= diagnosisReadResultBytes {
+		return result
+	}
+	delete(result, "reason_counts")
+	result["names_text"] = strings.Join(names, "\n")
+	delete(result, "names")
+	return result
+}
+
+func compactDiagnosisIncidentResult(root map[string]any) (map[string]any, bool) {
+	budgets := []struct {
+		listLimit   int
+		stringLimit int
+	}{
+		{50, 400},
+		{30, 260},
+		{20, 180},
+		{12, 120},
+		{8, 80},
+	}
+	for _, budget := range budgets {
+		result := make(map[string]any, len(root))
+		for key, value := range root {
+			if list, ok := value.([]any); ok {
+				result[key] = compactDiagnosisCollection(list, budget.listLimit, budget.stringLimit)
+				result[key+"_count"] = len(list)
+				continue
+			}
+			result[key] = compactDiagnosisValue(value, budget.listLimit, budget.stringLimit)
+		}
+		result["hint"] = "已列出故障全部核心字段与关联对象摘要，不要重复查询。"
+		encoded, err := json.Marshal(result)
+		if err == nil && len(encoded) <= diagnosisReadResultBytes {
+			return result, true
+		}
+	}
+	return nil, false
+}
+
+func compactDiagnosisKnowledgeResult(root map[string]any) (map[string]any, bool) {
+	items, ok := root["items"].([]any)
+	if !ok || len(items) == 0 {
+		return nil, false
+	}
+	first, ok := items[0].(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	if _, ok := first["entry_id"]; !ok {
+		return nil, false
+	}
+	budgets := []struct {
+		title, heading, snippet, highlight, chunk int
+	}{
+		{0, 0, 0, 0, 0},
+		{240, 180, 320, 120, 160},
+		{180, 120, 240, 96, 120},
+		{120, 96, 180, 72, 96},
+		{80, 64, 120, 48, 80},
+		{60, 48, 80, 32, 64},
+	}
+	for _, budget := range budgets {
+		compact, bodyOmitted := compactKnowledgeItems(root, items, budget.title, budget.heading, budget.snippet, budget.highlight, budget.chunk)
+		encoded, err := json.Marshal(compact)
+		if err == nil && len(encoded) <= diagnosisReadResultBytes {
+			if bodyOmitted > 0 {
+				compact["body_omitted_count"] = bodyOmitted
+			}
+			return compact, true
+		}
+	}
+	return nil, false
+}
+
+func compactKnowledgeItems(
+	root map[string]any,
+	items []any,
+	titleLimit, headingLimit, snippetLimit, highlightLimit, chunkLimit int,
+) (map[string]any, int) {
+	compactItems := make([]any, 0, len(items))
+	bodyOmitted := 0
+	for _, raw := range items {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			compactItems = append(compactItems, raw)
+			continue
+		}
+		compact := make(map[string]any, len(item))
+		for key, value := range item {
+			switch key {
+			case "body":
+				if body, ok := value.(string); ok {
+					if body != "" {
+						bodyOmitted++
+						compact["body_omitted"] = true
+						compact["body_bytes"] = len(body)
+					}
+					continue
+				}
+				compact[key] = value
+			case "display":
+				continue
+			case "title":
+				compact[key] = clipRunesValue(value, titleLimit)
+			case "heading":
+				compact[key] = clipRunesValue(value, headingLimit)
+			case "snippet":
+				compact[key] = clipRunesValue(value, snippetLimit)
+			case "chunk_id":
+				compact[key] = clipRunesValue(value, chunkLimit)
+			case "highlights":
+				compact[key] = compactStringValues(value, highlightLimit, 8)
+			default:
+				compact[key] = value
+			}
+		}
+		display := "[" + firstString(item, "entry_id") + "]"
+		if title := firstString(item, "title"); title != "" {
+			display += " " + clipRunes(title, titleLimit)
+		}
+		if heading := firstString(item, "heading"); heading != "" {
+			display += " / " + clipRunes(heading, headingLimit)
+		}
+		compact["display"] = display
+		compactItems = append(compactItems, compact)
+	}
+	result := make(map[string]any, len(root)+1)
+	for key, value := range root {
+		if key != "items" {
+			result[key] = value
+		}
+	}
+	result["items"] = compactItems
+	result["returned"] = len(compactItems)
+	return result, bodyOmitted
+}
+
+func compactStringValues(value any, limit, maxItems int) any {
+	items, ok := value.([]any)
+	if !ok {
+		return clipRunesValue(value, limit)
+	}
+	if maxItems > 0 && len(items) > maxItems {
+		items = items[:maxItems]
+	}
+	result := make([]any, 0, len(items))
+	for _, item := range items {
+		result = append(result, clipRunesValue(item, limit))
+	}
+	return result
+}
+
+func clipRunesValue(value any, limit int) any {
+	text, ok := value.(string)
+	if !ok {
+		return value
+	}
+	return clipRunes(text, limit)
+}
+
+func clipRunes(value string, limit int) string {
+	if limit <= 0 || utf8.RuneCountInString(value) <= limit {
+		return value
+	}
+	runes := []rune(value)
+	return string(runes[:limit]) + "…"
 }
 
 func firstString(record map[string]any, keys ...string) string {

@@ -204,6 +204,19 @@ func TestMCPSearchKnowledgeReturnsChunkAndFullText(t *testing.T) {
 	if !strings.Contains(hit.Body, "恢复实例后验证写入与读取") {
 		t.Fatalf("search result missing full body: %s", hit.Body)
 	}
+
+	aliasCall := performMCP(t, handler, testInternalToken, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_knowledge","arguments":{"query":"监听地址","page_size":10}}}`)
+	if aliasCall.Code != http.StatusOK {
+		t.Fatalf("search_knowledge query alias status = %d, body = %s", aliasCall.Code, aliasCall.Body.String())
+	}
+	aliasResponse := decodeRPC(t, aliasCall)
+	var aliasResult toolResult
+	if err := json.Unmarshal(aliasResponse.Result, &aliasResult); err != nil {
+		t.Fatalf("decode aliased search result: %v", err)
+	}
+	if aliasResult.IsError {
+		t.Fatalf("search_knowledge query alias failed: %+v", aliasResult.Content)
+	}
 }
 
 func TestMCPSearchKnowledgeEnforcesScopeAndPublished(t *testing.T) {

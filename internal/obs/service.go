@@ -225,12 +225,17 @@ func (s *Service) QueryMetrics(
 
 	series := make([]MetricSeries, 0, len(response.Data.Result))
 	truncated := false
+	nonFinite := 0
 	for _, item := range response.Data.Result {
 		points := make([]MetricPoint, 0, len(item.Values))
 		for _, rawValue := range item.Values {
 			point, parseErr := prometheusPoint(rawValue)
 			if parseErr != nil {
 				return MetricsResult{}, Unavailable("Prometheus 返回了无法解析的样本")
+			}
+			if math.IsNaN(point.Value) || math.IsInf(point.Value, 0) {
+				nonFinite++
+				continue
 			}
 			points = append(points, point)
 		}
@@ -251,10 +256,15 @@ func (s *Service) QueryMetrics(
 		})
 	}
 	result := MetricsResult{From: from.UTC(), To: to.UTC(), Step: formatPrometheusStep(step), Series: series}
+	messages := make([]string, 0, 2)
 	if truncated {
 		result.Truncated = true
-		result.Message = fmt.Sprintf("结果已达指标点数上限（每序列 %d 点），已截断。", MaxMetricPoints)
+		messages = append(messages, fmt.Sprintf("结果已达指标点数上限（每序列 %d 点），已截断。", MaxMetricPoints))
 	}
+	if nonFinite > 0 {
+		messages = append(messages, fmt.Sprintf("已省略 %d 个非有限值样本（NaN/±Inf）。", nonFinite))
+	}
+	result.Message = strings.Join(messages, " ")
 	return result, nil
 }
 
