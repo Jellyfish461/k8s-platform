@@ -8,6 +8,7 @@ action=${1:-list}
 fault=${2:-}
 target_port_annotation=fault-library/original-target-port
 replicas_annotation=fault-library/original-replicas
+broken_mysql_port=3307
 
 k() {
   kubectl --context "$context" "$@"
@@ -18,6 +19,33 @@ wait_deployment() {
   name=$2
   timeout=${3:-120s}
   k -n "$namespace" rollout status "deployment/$name" --timeout="$timeout" >/dev/null
+}
+
+wait_deployment_scaled_down() {
+  namespace=$1
+  name=$2
+  selector=$3
+  timeout=${4:-180}
+  index=0
+  while [ "$index" -lt "$timeout" ]; do
+    if ! deployment_json=$(k -n "$namespace" get deployment "$name" -o json 2>/dev/null); then
+      echo "failed to read deployment $namespace/$name" >&2
+      return 1
+    fi
+    replicas=$(printf '%s' "$deployment_json" | jq -r '.status.replicas // 0')
+    if ! pods_json=$(k -n "$namespace" get pods -l "$selector" -o json 2>/dev/null); then
+      echo "failed to list pods for $namespace/$name" >&2
+      return 1
+    fi
+    pod_count=$(printf '%s' "$pods_json" | jq -r '.items | length')
+    if [ "$replicas" = "0" ] && [ "$pod_count" = "0" ]; then
+      return 0
+    fi
+    index=$((index + 1))
+    sleep 1
+  done
+  echo "deployment $namespace/$name did not scale to zero" >&2
+  return 1
 }
 
 middleware_secret() {
@@ -139,11 +167,11 @@ recover_mysql_slow() {
 }
 
 recover_kafka_lag() {
-  if ! deployment_json=$(k -n business get deployment order-worker -o json 2>/dev/null); then
-    if k -n business get deployment order-worker >/dev/null 2>&1; then
-      echo "failed to read order-worker deployment" >&2
-      return 1
-    fi
+  if ! deployment_json=$(k -n business get deployment order-worker -o json --ignore-not-found 2>/dev/null); then
+    echo "failed to read order-worker deployment" >&2
+    return 1
+  fi
+  if [ -z "$deployment_json" ]; then
     return 0
   fi
   replicas=$(printf '%s' "$deployment_json" | jq -r --arg key "$replicas_annotation" '.metadata.annotations[$key] // empty')
@@ -159,11 +187,11 @@ recover_kafka_lag() {
 }
 
 recover_api_errors() {
-  if ! service_json=$(k -n middleware get service mysql -o json 2>/dev/null); then
-    if k -n middleware get service mysql >/dev/null 2>&1; then
-      echo "failed to read mysql service" >&2
-      return 1
-    fi
+  if ! service_json=$(k -n middleware get service mysql -o json --ignore-not-found 2>/dev/null); then
+    echo "failed to read mysql service" >&2
+    return 1
+  fi
+  if [ -z "$service_json" ]; then
     return 0
   fi
   current_port=$(printf '%s' "$service_json" | jq -r '.spec.ports[0].targetPort // empty')
@@ -178,9 +206,9 @@ recover_api_errors() {
   if [ "$current_port" != "$target_port" ]; then
     k -n middleware patch service mysql --type=json \
       -p "[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":\"$target_port\"}]" >/dev/null
-    if [ "$current_port" = "3307" ]; then
-      wait_mysql_endpoint_not_port 3307 30
-    fi
+  fi
+  if [ -n "$port_annotation" ] || [ "$current_port" = "$broken_mysql_port" ]; then
+    wait_mysql_endpoint_not_port "$broken_mysql_port" 30
   fi
   if [ -n "$port_annotation" ]; then
     k -n middleware annotate service mysql "$target_port_annotation-" >/dev/null
@@ -246,7 +274,11 @@ inject_mysql_slow() {
 }
 
 inject_kafka_lag() {
-  if ! deployment_json=$(k -n business get deployment order-worker -o json 2>/dev/null); then
+  if ! deployment_json=$(k -n business get deployment order-worker -o json --ignore-not-found 2>/dev/null); then
+    echo "failed to read order-worker deployment" >&2
+    return 1
+  fi
+  if [ -z "$deployment_json" ]; then
     echo "order-worker deployment is not available" >&2
     return 1
   fi
@@ -258,6 +290,7 @@ inject_kafka_lag() {
     k -n business annotate deployment order-worker "$replicas_annotation=$replicas" --overwrite >/dev/null
   fi
   k -n business scale deployment order-worker --replicas=0 >/dev/null
+  wait_deployment_scaled_down business order-worker 'app.kubernetes.io/name=order-worker' 180
 }
 
 order_system_pod_ips() {
@@ -277,26 +310,36 @@ kill_order_system_mysql_sessions() {
     echo "failed to read MySQL root password" >&2
     return 1
   fi
-  if ! processlist=$(
-    k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$root_password" mysql -uroot -N -B \
-      -e "SELECT ID, HOST FROM information_schema.PROCESSLIST WHERE USER='platform' AND DB='platform'"
-  ); then
-    echo "failed to read MySQL processlist" >&2
-    return 1
-  fi
-  kill_statements=$(
-    printf '%s\n' "$processlist" |
-      awk -v ips="$order_ips" 'BEGIN { count=split(ips, podIPs, " ") } { for (i=1; i<=count; i++) if (index($2, podIPs[i] ":") == 1) print "KILL " $1 ";" }'
-  )
-  if [ -z "$kill_statements" ]; then
-    echo "no order-system MySQL sessions found to kill" >&2
-    return 1
-  fi
-  if ! printf '%s\n' "$kill_statements" |
-    k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$root_password" mysql -uroot -N -B >/dev/null; then
-    echo "failed to kill order-system MySQL sessions" >&2
-    return 1
-  fi
+  attempt=0
+  while [ "$attempt" -lt 5 ]; do
+    if ! processlist=$(
+      k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$root_password" mysql -uroot -N -B \
+        -e "SELECT ID, HOST FROM information_schema.PROCESSLIST WHERE USER='platform' AND DB='platform'"
+    ); then
+      echo "failed to read MySQL processlist" >&2
+      return 1
+    fi
+    kill_statements=$(
+      printf '%s\n' "$processlist" |
+        awk -v ips="$order_ips" 'BEGIN { count=split(ips, podIPs, " ") } { for (i=1; i<=count; i++) if (index($2, podIPs[i] ":") == 1) print "KILL " $1 ";" }'
+    )
+    if [ -z "$kill_statements" ]; then
+      if [ "$attempt" -eq 0 ]; then
+        echo "no order-system MySQL sessions found to kill" >&2
+        return 1
+      fi
+      return 0
+    fi
+    if ! printf '%s\n' "$kill_statements" |
+      k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$root_password" mysql -uroot -N -B >/dev/null; then
+      echo "failed to kill order-system MySQL sessions" >&2
+      return 1
+    fi
+    attempt=$((attempt + 1))
+    sleep 1
+  done
+  echo "order-system MySQL sessions persisted after kill" >&2
+  return 1
 }
 
 inject_api_errors() {
@@ -308,7 +351,11 @@ inject_api_errors() {
     echo "order system pods are not available" >&2
     return 1
   fi
-  if ! service_json=$(k -n middleware get service mysql -o json 2>/dev/null); then
+  if ! service_json=$(k -n middleware get service mysql -o json --ignore-not-found 2>/dev/null); then
+    echo "mysql service is not available" >&2
+    return 1
+  fi
+  if [ -z "$service_json" ]; then
     echo "mysql service is not available" >&2
     return 1
   fi
@@ -319,8 +366,8 @@ inject_api_errors() {
   esac
   k -n middleware annotate service mysql "$target_port_annotation=$original_port" --overwrite >/dev/null
   k -n middleware patch service mysql --type=json \
-    -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":3307}]' >/dev/null
-  wait_mysql_endpoint_port 3307 30
+    -p "[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":$broken_mysql_port}]" >/dev/null
+  wait_mysql_endpoint_port "$broken_mysql_port" 30
   kill_order_system_mysql_sessions "$order_ips"
 }
 
