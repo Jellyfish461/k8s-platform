@@ -7,11 +7,11 @@ prometheus:
     retentionSize: 900MiB
     resources:
       requests:
-        cpu: 100m
-        memory: 256Mi
+        cpu: 300m
+        memory: 512Mi
       limits:
-        cpu: 500m
-        memory: 600Mi
+        cpu: 1500m
+        memory: 1Gi
     storageSpec:
       volumeClaimTemplate:
         spec:
@@ -242,7 +242,7 @@ prometheus-node-exporter:
       cpu: 20m
       memory: 32Mi
     limits:
-      cpu: 100m
+      cpu: 200m
       memory: 64Mi
 
 kubeEtcd:
