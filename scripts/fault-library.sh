@@ -95,6 +95,7 @@ recover_kafka_lag() {
     replicas=1
   fi
   k -n business scale deployment order-worker --replicas="$replicas" >/dev/null
+  wait_deployment business order-worker 180s
   k -n business annotate deployment order-worker fault-library/original-replicas- >/dev/null 2>&1 || true
 }
 
@@ -104,20 +105,16 @@ recover_api_errors() {
   fi
   current_port=$(k -n middleware get service mysql -o json 2>/dev/null | jq -r '.spec.ports[0].targetPort // empty' || true)
   target_port=$(k -n middleware get service mysql -o json 2>/dev/null | jq -r '.metadata.annotations["fault-library/original-target-port"] // empty' || true)
+  port_annotation=$(k -n middleware get service mysql -o json 2>/dev/null | jq -r '.metadata.annotations["fault-library/original-target-port"] // empty' || true)
   if [ -z "$target_port" ]; then
     target_port=mysql
   fi
-  if [ "$current_port" = "$target_port" ] && [ -z "$(k -n middleware get service mysql -o json 2>/dev/null | jq -r '.metadata.annotations["fault-library/original-target-port"] // empty' || true)" ]; then
+  if [ "$current_port" = "$target_port" ] && [ -z "$port_annotation" ]; then
     return 0
   fi
   k -n middleware patch service mysql --type=json \
     -p "[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":\"$target_port\"}]" >/dev/null
   k -n middleware annotate service mysql fault-library/original-target-port- >/dev/null 2>&1 || true
-  k -n business rollout restart deployment/order-web-api deployment/order-worker >/dev/null
-  k -n business delete pod -l app.kubernetes.io/name=order-web-api --ignore-not-found >/dev/null 2>&1 || true
-  k -n business delete pod -l app.kubernetes.io/name=order-worker --ignore-not-found >/dev/null 2>&1 || true
-  wait_deployment business order-web-api 180s
-  wait_deployment business order-worker 180s
 }
 
 recover_oom_killed() {
@@ -190,18 +187,40 @@ inject_kafka_lag() {
   k -n business scale deployment order-worker --replicas=0 >/dev/null
 }
 
+kill_order_worker_mysql_sessions() {
+  worker_ips=$(k -n business get pods -l app.kubernetes.io/name=order-worker -o json |
+    jq -r '.items[].status.podIP // empty' | tr '\n' ' ')
+  if [ -z "${worker_ips% }" ]; then
+    echo "order-worker pod IP is not available" >&2
+    return 1
+  fi
+  root_password=$(k -n middleware get secret middleware-credentials -o jsonpath='{.data.mysql-root-password}' | base64 -d)
+  kills=$(
+    k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$root_password" mysql -uroot -N -B \
+      -e "SELECT ID, HOST FROM information_schema.PROCESSLIST WHERE USER='platform' AND DB='platform'" |
+      awk -v ips="$worker_ips" 'BEGIN { count=split(ips, podIPs, " ") } { for (i=1; i<=count; i++) if (index($2, podIPs[i] ":") == 1) print "KILL " $1 ";" }'
+  )
+  if [ -n "$kills" ]; then
+    printf '%s\n' "$kills" |
+      k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$root_password" mysql -uroot -N -B >/dev/null 2>&1 || true
+  fi
+}
+
 inject_api_errors() {
   if ! k -n middleware get service mysql >/dev/null 2>&1; then
     echo "mysql service is not available" >&2
+    return 1
+  fi
+  if ! k -n business get pods -l app.kubernetes.io/name=order-worker >/dev/null 2>&1; then
+    echo "order-worker pods are not available" >&2
     return 1
   fi
   target_port=$(k -n middleware get service mysql -o jsonpath='{.spec.ports[0].targetPort}')
   k -n middleware annotate service mysql "fault-library/original-target-port=$target_port" --overwrite >/dev/null
   k -n middleware patch service mysql --type=json \
     -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":3307}]' >/dev/null
-  k -n business rollout restart deployment/order-web-api deployment/order-worker >/dev/null
-  k -n business delete pod -l app.kubernetes.io/name=order-web-api --ignore-not-found >/dev/null 2>&1 || true
-  k -n business delete pod -l app.kubernetes.io/name=order-worker --ignore-not-found >/dev/null 2>&1 || true
+  sleep 2
+  kill_order_worker_mysql_sessions
 }
 
 inject_oom_killed() {
