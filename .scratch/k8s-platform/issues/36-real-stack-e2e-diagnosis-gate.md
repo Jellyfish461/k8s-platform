@@ -24,8 +24,8 @@
 
 ### 阶段 0 · 开工前提
 
-- [ ] PR #1 已合入 main。工单 35 留在工作树里的未提交改动由用户决定提交或丢弃，之后工作树干净；运维栈部署到最终确定的 main 提交，提交号写进 `docs/DEMO.md`；界面里能看到同一个提交号
-- [ ] 集群健康：无活跃故障、无 NotReady 节点、worker 根盘占用低于阈值；记一次巡检结果
+- [x] PR #1 已合入 main。工单 35 留在工作树里的未提交改动由用户决定提交或丢弃，之后工作树干净；运维栈部署到最终确定的 main 提交，提交号写进 `docs/DEMO.md`；界面里能看到同一个提交号
+- [x] 集群健康：无活跃故障、无 NotReady 节点、worker 根盘占用低于阈值；记一次巡检结果
 
 ### 阶段 1 · 页面级冒烟（只写测试，不改产品）
 
@@ -131,3 +131,5 @@
 - 2026-12-15 22:47 +08:00: 第 5 轮：`mysql-slow` / `api-errors` | 调用数 20/16/13→11/9/16、20/21/20→18/14/20 | 结果 2/3→3/3、0/3→2/3 | 假设：用满工具调用预算后应停止继续发散，让模型基于已有证据给出最终回答或诊断，而不是把整条运行标成中止；并行调用、参数校验失败也不能突破 20 次硬上限 | 改动：到上限后中止当前循环、关闭工具并在同一会话要求模型收口，下一次运行再恢复工具；调用前钩子拦住超出预算的执行，校验失败的尝试同样计入预算；提交 `b95e380`、`011a276`、`d78a567` | 备注：已保留；中间真实运行暴露出校验失败未经过调用前钩子导致仍记录 21 次，`d78a567` 按尝试次数统一计数并重新验证为 18/14/20；期间运维机根盘被旧镜像占满造成一次 401，清理未使用镜像后账号与数据完整，复测通过。
 - 2026-12-15 23:01 +08:00: 第 6 轮：`pvc-nearly-full` / `crashloop-no-alert` | 调用数 20/14/14→12/20/13、13/14/14→13/14/8 | 结果 1/3→1/3、2/3→3/3 | 假设：集群巡检发现缺少对象身份，污染故障详情查询，也让 Agent 难以定位到具体 PVC、工作负载和 Pod | 改动：PVC 查询保留并选出最高对象的 namespace/PVC，Pod/Pending/CrashLoop 巡检保留工作负载、namespace、示例 Pod 和数量，节点 NotReady 保留节点身份；巡检信号把对象写进结构化字段和 Labels，成组键同时包含检查项与对象身份；提交 `a1d650b` | 备注：已保留；真实信号已带 `namespace`、`workload`、`pod`、`object`，`crashloop-no-alert` 从 2/3 提升到 3/3 且零中止。`pvc-nearly-full` 仍为 1/3，失败轨迹显示注入负载的内存上限只有 32Mi，`dd` 写盘触发 OOMKilled 并反复重启；评分在注入 PVC 指标成为最高项前就命中了常驻的 80.9% 其他 PVC（含 monitoring 数据卷），Agent 因此把 OOMKilled 当成根因。这是故障库注入和匹配范围的问题，留待下一轮处理，本轮未改。
 - 2026-12-15 23:25 +08:00: 阶段 0 补充（用户授权 VM 清理）：清理两台 worker 的 apt 缓存/索引、旧 journal、旧 Snap 修订，并移除 `k8s-worker2` 上桌面镜像残留的 Firefox/GNOME/Mesa/GTK/Snap Store 等未使用 Snap 及其种子存档；未动业务 PVC/数据卷。`k8s-worker1` 根盘由 85% 降至 80%，`k8s-worker2` 由 88% 降至 75%，两节点 Ready 且 DiskPressure=false；集群巡检报告 `insp-20261215-a4b53f3b` 5/5 通过。修复 `web` 的 `/healthz` 路径后被拼成 `/api/v1z` 的问题，提交 `b071fbd`，四个服务镜像统一部署到该提交，`/healthz` 与页面 `.build-chip` 均显示 `b071fbd`，提交号已写入 `docs/DEMO.md`。阶段 0 尚未完成的项是活跃故障清零：业务集群仍有 177 个旧的 Failed 残留 Pod，Prometheus CPU 达到 500m 限额、内存接近 600Mi，出现探针超时和 `PrometheusMissingRuleEvaluations` 告警；清理残留 Pod 或调整监控资源属于集群写入，需用户进一步授权。
+- 2026-12-16 09:31 +08:00: 阶段 0 收口（用户授权 VM 清理、集群清理与监控资源调整）：删除历史 `phase=Failed` 且 `reason=Evicted` 的残留 Pod 共 177 个（`business` 134、`middleware` 30、`monitoring` 13），清理后失败 Pod 为 0、活跃故障为 0；三节点均 Ready、DiskPressure=false，`k8s-worker1` / `k8s-worker2` 根盘约 80% / 74%。监控栈将 Prometheus 资源调整为 requests `300m/512Mi`、limits `1500m/1Gi`，node-exporter CPU limit 提到 `200m`，提交 `26eb879` 后 Helm release `kps` 升级到 revision 11，状态 `deployed`，规则评估告警消失。最新业务集群巡检 `insp-20261216-66ba803e` 5/5 通过、0 个发现，其余四个目标巡检均为 `ok`。四个服务已从 `26eb879` 构建并统一部署，`/healthz` 与页面 `.build-chip` 显示同一个提交号；阶段 0 两项完成。
+- 2026-12-16 09:31 +08:00: 阶段 3 待修问题（本轮未改产品代码）：同一 fingerprint 在去重窗口内产生多条 active 信号时，`resolved` 只更新其中一条，旧 active 信号残留，导致故障无法自动关闭。
