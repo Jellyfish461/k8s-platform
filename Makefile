@@ -97,6 +97,7 @@ lint:
 
 test:
 	go test ./...
+	sh scripts/fault-library_test.sh
 	cd demo/order-system && go test ./...
 	cd agent && pnpm typecheck
 	cd agent && pnpm test:contracts

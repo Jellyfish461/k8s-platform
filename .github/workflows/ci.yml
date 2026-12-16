@@ -162,6 +162,7 @@ jobs:
             | tar -xz --strip-components=1 -C "$RUNNER_TEMP/bin" prometheus-2.55.1.linux-amd64/promtool
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - run: sh scripts/validate-env.sh
+      - run: sh scripts/fault-library_test.sh
 
   images:
     if: >-

@@ -19,7 +19,31 @@ wait_deployment() {
 }
 
 mysql_password() {
-  k -n middleware get secret middleware-credentials -o jsonpath='{.data.mysql-password}' | base64 -d
+  encoded=$(k -n middleware get secret middleware-credentials -o jsonpath='{.data.mysql-password}') || return 1
+  [ -n "$encoded" ] || return 1
+  printf '%s' "$encoded" | base64 -d
+}
+
+mysql_root_password() {
+  encoded=$(k -n middleware get secret middleware-credentials -o jsonpath='{.data.mysql-root-password}') || return 1
+  [ -n "$encoded" ] || return 1
+  printf '%s' "$encoded" | base64 -d
+}
+
+wait_mysql_endpoint_port() {
+  expected_port=$1
+  timeout=${2:-30}
+  index=0
+  while [ "$index" -lt "$timeout" ]; do
+    if k -n middleware get endpointslice -l kubernetes.io/service-name=mysql -o json 2>/dev/null |
+      jq -e --arg expected "$expected_port" 'any(.items[]?.ports[]?; (.port | tostring) == $expected)' >/dev/null 2>&1; then
+      return 0
+    fi
+    index=$((index + 1))
+    sleep 1
+  done
+  echo "mysql endpoint port did not become $expected_port" >&2
+  return 1
 }
 
 drop_slow_tables() {
@@ -34,7 +58,7 @@ drop_slow_tables() {
       index=$((index + 1))
     done
   } | k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$password" mysql -uplatform platform >/dev/null 2>&1 || true
-  if root_password=$(k -n middleware get secret middleware-credentials -o jsonpath='{.data.mysql-root-password}' | base64 -d 2>/dev/null); then
+  if root_password=$(mysql_root_password 2>/dev/null); then
     printf 'TRUNCATE TABLE performance_schema.events_statements_summary_by_digest;\n' |
       k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$root_password" mysql -uroot >/dev/null 2>&1 || true
   fi
@@ -90,10 +114,17 @@ recover_kafka_lag() {
   if ! k -n business get deployment order-worker >/dev/null 2>&1; then
     return 0
   fi
-  replicas=$(k -n business get deployment order-worker -o json 2>/dev/null | jq -r '.metadata.annotations["fault-library/original-replicas"] // empty' || true)
+  if ! deployment_json=$(k -n business get deployment order-worker -o json); then
+    echo "failed to read order-worker deployment" >&2
+    return 1
+  fi
+  replicas=$(printf '%s' "$deployment_json" | jq -r '.metadata.annotations["fault-library/original-replicas"] // empty')
   if [ -z "$replicas" ]; then
     replicas=1
   fi
+  case "$replicas" in
+    *[!0-9]*) echo "invalid original-replicas annotation: $replicas" >&2; return 1 ;;
+  esac
   k -n business scale deployment order-worker --replicas="$replicas" >/dev/null
   wait_deployment business order-worker 180s
   k -n business annotate deployment order-worker fault-library/original-replicas- >/dev/null 2>&1 || true
@@ -103,18 +134,26 @@ recover_api_errors() {
   if ! k -n middleware get service mysql >/dev/null 2>&1; then
     return 0
   fi
-  current_port=$(k -n middleware get service mysql -o json 2>/dev/null | jq -r '.spec.ports[0].targetPort // empty' || true)
-  target_port=$(k -n middleware get service mysql -o json 2>/dev/null | jq -r '.metadata.annotations["fault-library/original-target-port"] // empty' || true)
-  port_annotation=$(k -n middleware get service mysql -o json 2>/dev/null | jq -r '.metadata.annotations["fault-library/original-target-port"] // empty' || true)
-  if [ -z "$target_port" ]; then
-    target_port=mysql
+  if ! service_json=$(k -n middleware get service mysql -o json); then
+    echo "failed to read mysql service" >&2
+    return 1
   fi
+  current_port=$(printf '%s' "$service_json" | jq -r '.spec.ports[0].targetPort // empty')
+  port_annotation=$(printf '%s' "$service_json" | jq -r '.metadata.annotations["fault-library/original-target-port"] // empty')
+  target_port=${port_annotation:-mysql}
+  case "$target_port" in
+    *[!A-Za-z0-9-]*) echo "invalid original-target-port annotation: $target_port" >&2; return 1 ;;
+  esac
   if [ "$current_port" = "$target_port" ] && [ -z "$port_annotation" ]; then
     return 0
   fi
-  k -n middleware patch service mysql --type=json \
-    -p "[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":\"$target_port\"}]" >/dev/null
-  k -n middleware annotate service mysql fault-library/original-target-port- >/dev/null 2>&1 || true
+  if [ "$current_port" != "$target_port" ]; then
+    k -n middleware patch service mysql --type=json \
+      -p "[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":\"$target_port\"}]" >/dev/null
+  fi
+  if [ -n "$port_annotation" ]; then
+    k -n middleware annotate service mysql fault-library/original-target-port- >/dev/null
+  fi
 }
 
 recover_oom_killed() {
@@ -188,21 +227,36 @@ inject_kafka_lag() {
 }
 
 kill_order_worker_mysql_sessions() {
-  worker_ips=$(k -n business get pods -l app.kubernetes.io/name=order-worker -o json |
-    jq -r '.items[].status.podIP // empty' | tr '\n' ' ')
-  if [ -z "${worker_ips% }" ]; then
+  if ! pods_json=$(k -n business get pods -l app.kubernetes.io/name=order-worker -o json); then
+    echo "failed to list order-worker pods" >&2
+    return 1
+  fi
+  worker_ips=$(printf '%s' "$pods_json" | jq -r '[.items[].status.podIP // empty] | join(" ")')
+  if [ -z "$worker_ips" ]; then
     echo "order-worker pod IP is not available" >&2
     return 1
   fi
-  root_password=$(k -n middleware get secret middleware-credentials -o jsonpath='{.data.mysql-root-password}' | base64 -d)
-  kills=$(
+  if ! root_password=$(mysql_root_password); then
+    echo "failed to read MySQL root password" >&2
+    return 1
+  fi
+  if ! processlist=$(
     k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$root_password" mysql -uroot -N -B \
-      -e "SELECT ID, HOST FROM information_schema.PROCESSLIST WHERE USER='platform' AND DB='platform'" |
+      -e "SELECT ID, HOST FROM information_schema.PROCESSLIST WHERE USER='platform' AND DB='platform'"
+  ); then
+    echo "failed to read MySQL processlist" >&2
+    return 1
+  fi
+  kill_statements=$(
+    printf '%s\n' "$processlist" |
       awk -v ips="$worker_ips" 'BEGIN { count=split(ips, podIPs, " ") } { for (i=1; i<=count; i++) if (index($2, podIPs[i] ":") == 1) print "KILL " $1 ";" }'
   )
-  if [ -n "$kills" ]; then
-    printf '%s\n' "$kills" |
-      k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$root_password" mysql -uroot -N -B >/dev/null 2>&1 || true
+  if [ -n "$kill_statements" ]; then
+    if ! printf '%s\n' "$kill_statements" |
+      k -n middleware exec -i mysql-0 -- env MYSQL_PWD="$root_password" mysql -uroot -N -B >/dev/null; then
+      echo "failed to kill order-worker MySQL sessions" >&2
+      return 1
+    fi
   fi
 }
 
@@ -211,15 +265,28 @@ inject_api_errors() {
     echo "mysql service is not available" >&2
     return 1
   fi
-  if ! k -n business get pods -l app.kubernetes.io/name=order-worker >/dev/null 2>&1; then
+  if ! worker_pods=$(k -n business get pods -l app.kubernetes.io/name=order-worker -o json); then
+    echo "failed to list order-worker pods" >&2
+    return 1
+  fi
+  worker_ip_count=$(printf '%s' "$worker_pods" | jq '[.items[].status.podIP // empty] | map(select(. != "")) | length')
+  if [ "$worker_ip_count" -eq 0 ]; then
     echo "order-worker pods are not available" >&2
     return 1
   fi
-  target_port=$(k -n middleware get service mysql -o jsonpath='{.spec.ports[0].targetPort}')
-  k -n middleware annotate service mysql "fault-library/original-target-port=$target_port" --overwrite >/dev/null
+  if ! service_json=$(k -n middleware get service mysql -o json); then
+    echo "failed to read mysql service" >&2
+    return 1
+  fi
+  original_port=$(printf '%s' "$service_json" |
+    jq -r '.metadata.annotations["fault-library/original-target-port"] // .spec.ports[0].targetPort // empty')
+  case "$original_port" in
+    ''|*[!A-Za-z0-9-]*) echo "invalid mysql targetPort: $original_port" >&2; return 1 ;;
+  esac
+  k -n middleware annotate service mysql "fault-library/original-target-port=$original_port" --overwrite >/dev/null
   k -n middleware patch service mysql --type=json \
     -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":3307}]' >/dev/null
-  sleep 2
+  wait_mysql_endpoint_port 3307 30
   kill_order_worker_mysql_sessions
 }
 

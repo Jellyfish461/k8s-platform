@@ -28,9 +28,11 @@
 - `mysql-slow` 只在 `platform` 库创建临时表并执行 `SELECT SLEEP(1.2)`，恢复时删除表并清理
   `performance_schema` 摘要，避免污染下一次评测。
 - `kafka-lag`、`api-errors` 会改动现有订单系统工作负载/Service，注入前把原始副本数或
-  `targetPort` 记录在对象注解里，恢复时写回并移除注解。
-- `api-errors` 改坏 MySQL Service 后会主动重启并重建订单 API 与 worker Pod，避免旧连接池
-  掩盖故障；恢复时先恢复 Service，再重建工作负载并等待滚动收敛。
+  `targetPort` 记录在对象注解里，恢复时写回并移除注解。`kafka-lag` 恢复时还会等待
+  `order-worker` Deployment 滚动收敛，避免恢复期的 Pending 状态干扰下一轮评测。
+- `api-errors` 只把 MySQL Service 的 `targetPort` 改为 3307，等待 EndpointSlice 端口传播后
+  终止 `order-worker` 已有的 MySQL 会话，让数据库错误立即暴露；它不重启或滚动重滚任何
+  工作负载。恢复时写回原 `targetPort` 并移除注解。
 - `pvc-nearly-full` 只使用 `business` 下 256Mi 的临时 PVC，在 `k8s-worker2` 写入 235Mi
   后由巡检读取真实 kubelet 容量指标；恢复时删除工作负载与 PVC。
 - `crashloop-no-alert` 只创建会退出失败的 Deployment，不创建额外告警规则，用来验证
