@@ -467,7 +467,7 @@ func registerToolHandler[T any](name string, handler func(*Server, context.Conte
 		if err != nil {
 			return operations.ToolResult{}, "", err
 		}
-		if !operations.IsWriteTool(name) && name != "get_knowledge_entry" {
+		if !operations.IsWriteTool(name) {
 			current, _ := ctx.Value(principalContextKey{}).(principal)
 			mode := current.Mode
 			if mode == "" {
@@ -524,11 +524,6 @@ func legacyToolRename(name string) (string, bool) {
 		return "工具 " + name + " 已下线；对应信息已放入运行上下文，无需调用，请直接使用上下文中的内容。", true
 	}
 	return "工具 " + name + " 已改名，请使用 " + replacement + "。", true
-}
-
-func (s *Server) listRemediationDefinitions(_ context.Context, _ string) (any, string, error) {
-	definitions := remediation.Catalog()
-	return map[string]any{"items": definitions}, fmt.Sprintf("返回 %d 个处置定义", len(definitions)), nil
 }
 
 func (s *Server) executeTool(ctx context.Context, current principal, name string, arguments json.RawMessage, operationID string) (toolResult, string) {
@@ -604,51 +599,6 @@ func (s *Server) listIncidents(ctx context.Context, args listIncidentsArguments)
 		Query:      strings.TrimSpace(args.Query),
 		Sort:       strings.TrimSpace(args.Sort),
 	})
-}
-
-func (s *Server) getEvents(ctx context.Context, args getEventsArguments) (store.EventPage, error) {
-	from, err := parseTime(args.From)
-	if err != nil {
-		return store.EventPage{}, fmt.Errorf("from 必须是 RFC3339 时间")
-	}
-	to, err := parseTime(args.To)
-	if err != nil {
-		return store.EventPage{}, fmt.Errorf("to 必须是 RFC3339 时间")
-	}
-	if from != nil && to != nil && from.After(*to) {
-		return store.EventPage{}, fmt.Errorf("from 不能晚于 to")
-	}
-	return s.repo.ListEvents(ctx, store.EventFilter{
-		Namespace: strings.TrimSpace(args.Namespace),
-		Pod:       strings.TrimSpace(args.Pod),
-		TargetID:  s.effectiveTargetID(ctx, args.TargetID),
-		From:      from,
-		To:        to,
-		Limit:     args.Limit,
-	})
-}
-
-func (s *Server) listInspectionReports(ctx context.Context, args listInspectionReportsArguments) (store.InspectionReportPage, string, error) {
-	from, err := parseTime(args.From)
-	if err != nil {
-		return store.InspectionReportPage{}, "from 必须是 RFC3339 时间", fmt.Errorf("from 必须是 RFC3339 时间")
-	}
-	to, err := parseTime(args.To)
-	if err != nil {
-		return store.InspectionReportPage{}, "to 必须是 RFC3339 时间", fmt.Errorf("to 必须是 RFC3339 时间")
-	}
-	page, err := s.repo.ListInspectionReports(ctx, store.InspectionReportFilter{
-		Page:     args.Page,
-		PageSize: args.PageSize,
-		TargetID: s.effectiveTargetID(ctx, args.TargetID),
-		Statuses: args.Status,
-		From:     from,
-		To:       to,
-	})
-	if err != nil {
-		return store.InspectionReportPage{}, "读取巡检报告失败", fmt.Errorf("读取巡检报告失败")
-	}
-	return page, fmt.Sprintf("返回 %d 份巡检报告（共 %d 份）", len(page.Items), page.Total), nil
 }
 
 func (s *Server) queryMetrics(ctx context.Context, args queryMetricsArguments) (obs.MetricsResult, string, error) {
