@@ -14,8 +14,9 @@ func TestSchedulerRedisLockAgainstRealRedis(t *testing.T) {
 	client := testsupport.Redis(t)
 	repo := newFakeInspectionRepository()
 	inspector := &fakeInspector{
-		checks: []store.InspectionCheck{inspectionFinding("nginx.config", "ok", 0)},
-		delay:  100 * time.Millisecond,
+		started: make(chan struct{}),
+		checks:  []store.InspectionCheck{inspectionFinding("nginx.config", "ok", 0)},
+		delay:   100 * time.Millisecond,
 	}
 	ingestor := &fakeIngestor{}
 	first := newTestScheduler(t, repo, inspector, ingestor, client)
@@ -26,7 +27,7 @@ func TestSchedulerRedisLockAgainstRealRedis(t *testing.T) {
 		_, _, runErr := first.RunOnce(context.Background(), time.Now().UTC())
 		firstDone <- runErr
 	}()
-	time.Sleep(20 * time.Millisecond)
+	waitForInspectorStart(t, inspector)
 	_, _, secondErr := second.RunOnce(context.Background(), time.Now().UTC())
 	if !errors.Is(secondErr, ErrLocked) {
 		t.Fatalf("second replica error = %v, want ErrLocked", secondErr)

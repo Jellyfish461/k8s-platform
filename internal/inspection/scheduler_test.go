@@ -55,7 +55,7 @@ func TestSchedulerRedisLockAllowsOnlyOneReplica(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 
 	repo := newFakeInspectionRepository()
-	inspector := &fakeInspector{delay: 100 * time.Millisecond, checks: []store.InspectionCheck{
+	inspector := &fakeInspector{delay: 100 * time.Millisecond, started: make(chan struct{}), checks: []store.InspectionCheck{
 		inspectionFinding("nginx.config", "ok", 0),
 	}}
 	ingestor := &fakeIngestor{}
@@ -67,7 +67,7 @@ func TestSchedulerRedisLockAllowsOnlyOneReplica(t *testing.T) {
 		_, _, err := first.RunOnce(context.Background(), time.Now().UTC())
 		firstDone <- err
 	}()
-	time.Sleep(20 * time.Millisecond)
+	waitForInspectorStart(t, inspector)
 	_, _, secondErr := second.RunOnce(context.Background(), time.Now().UTC())
 	if !errors.Is(secondErr, ErrLocked) {
 		t.Fatalf("second replica error = %v, want ErrLocked", secondErr)
@@ -184,9 +184,14 @@ type fakeInspector struct {
 	details map[string]any
 	err     error
 	delay   time.Duration
+	started chan struct{}
+	once    sync.Once
 }
 
 func (inspector *fakeInspector) Inspect(ctx context.Context, _ store.Target, _ func(string) store.InspectionThreshold) ([]store.InspectionCheck, map[string]any, error) {
+	if inspector.started != nil {
+		inspector.once.Do(func() { close(inspector.started) })
+	}
 	if inspector.delay > 0 {
 		select {
 		case <-ctx.Done():
@@ -195,6 +200,15 @@ func (inspector *fakeInspector) Inspect(ctx context.Context, _ store.Target, _ f
 		}
 	}
 	return inspector.checks, inspector.details, inspector.err
+}
+
+func waitForInspectorStart(t *testing.T, inspector *fakeInspector) {
+	t.Helper()
+	select {
+	case <-inspector.started:
+	case <-time.After(time.Second):
+		t.Fatal("first replica did not start inspection")
+	}
 }
 
 func inspectionFinding(key, status string, observed float64) store.InspectionCheck {
