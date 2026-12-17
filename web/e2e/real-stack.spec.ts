@@ -44,12 +44,13 @@ interface CreatedConversation {
 async function listIncidentDetails(
   page: Page,
   query = "",
-  limit = 40,
+  limit = 100,
+  pageNumber = 1,
 ): Promise<IncidentDetailCase[]> {
   const suffix = query ? `&${query}` : "";
   const incidentPage = await apiJSON<IncidentPageCase>(
     page,
-    `/api/v1/incidents?page_size=${limit}${suffix}`,
+    `/api/v1/incidents?page=${pageNumber}&page_size=${limit}${suffix}`,
   );
   const details: IncidentDetailCase[] = [];
   for (const incident of incidentPage.items) {
@@ -69,8 +70,14 @@ async function findIncidentDetail(
   picker: (details: IncidentDetailCase[]) => IncidentDetailCase | undefined,
 ): Promise<IncidentDetailCase | undefined> {
   for (const query of queries) {
-    const found = picker(await listIncidentDetails(page, query));
-    if (found) return found;
+    let pageNumber = 1;
+    while (true) {
+      const details = await listIncidentDetails(page, query, 100, pageNumber);
+      const found = picker(details);
+      if (found) return found;
+      if (details.length < 100) break;
+      pageNumber += 1;
+    }
   }
   return undefined;
 }
