@@ -549,6 +549,8 @@ test_api_errors_waits_for_signal() {
 }
 
 test_pvc_nearly_full_injection() {
+  grep -q 'path: /metrics.txt' env/business/chaos/fault-pvc-nearly-full.yaml ||
+    fail 'pvc-nearly-full metrics endpoint must use a text content type'
   reset_case
   run_fault inject pvc-nearly-full >/dev/null
   assert_contains "$KUBECTL_LOG" 'apply -f ' 'pvc-nearly-full must apply its manifest'

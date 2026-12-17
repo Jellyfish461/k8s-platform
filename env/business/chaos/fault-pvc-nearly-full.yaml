@@ -57,7 +57,7 @@ spec:
               sync
               write_metrics() {
                 used=$(wc -c < /data/fill)
-                cat > /www/metrics.tmp <<EOF
+                cat > /www/metrics.txt.tmp <<EOF
               # HELP kubelet_volume_stats_used_bytes Fault-library volume usage in bytes.
               # TYPE kubelet_volume_stats_used_bytes gauge
               kubelet_volume_stats_used_bytes{namespace="business",persistentvolumeclaim="fault-pvc-nearly-full",source="fault-library",fault_instance="$POD_NAME"} $used
@@ -65,7 +65,7 @@ spec:
               # TYPE kubelet_volume_stats_capacity_bytes gauge
               kubelet_volume_stats_capacity_bytes{namespace="business",persistentvolumeclaim="fault-pvc-nearly-full",source="fault-library",fault_instance="$POD_NAME"} 268435456
               EOF
-                mv -f /www/metrics.tmp /www/metrics
+                mv -f /www/metrics.txt.tmp /www/metrics.txt
               }
               write_metrics
               (
@@ -80,7 +80,7 @@ spec:
               containerPort: 9090
           readinessProbe:
             httpGet:
-              path: /metrics
+              path: /metrics.txt
               port: metrics
             initialDelaySeconds: 3
             periodSeconds: 5
@@ -124,5 +124,5 @@ spec:
     matchLabels:
       app.kubernetes.io/name: fault-pvc-nearly-full
   podMetricsEndpoints:
-    - path: /metrics
+    - path: /metrics.txt
       port: metrics
